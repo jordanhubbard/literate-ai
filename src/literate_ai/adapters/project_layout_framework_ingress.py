@@ -812,10 +812,25 @@ def _bind_original_ingress(imported_originals):
                 _fail("original project observation required")
             # S6: the observation's issued predecessor (its own snapshot/context).
             predecessor = _invoke(require_observation_predecessor, observation)
+            # PARTIAL continuation (design §4.2): an observation whose chain
+            # starts at the metadata owner's APPLIED link plans over that
+            # owner's COMPLETED journal, admitted ONLY as that link's own
+            # (same plan identity) through the completed-placement decoder.
+            completed = False
             if predecessor is not None and (
                 metadata_journal is not None or lock_custody is not None
             ):
-                _fail("a prospective observation has no applied metadata journal")
+                first = predecessor
+                while first.previous is not None:
+                    first = first.previous
+                if (
+                    first.applied is not True
+                    or first.owner != "metadata"
+                    or metadata_journal not in (None, first.plan_identity)
+                    or lock_custody is None
+                ):
+                    _fail("a prospective observation has no applied metadata journal")
+                completed = True
             if lock_custody is not None:
                 lock_custody = _invoke(Path, lock_custody)
             if resources is None:
@@ -838,7 +853,10 @@ def _bind_original_ingress(imported_originals):
                 None
                 if metadata_journal is None
                 else _invoke(
-                    admit_metadata_coordination, snapshot.root, metadata_journal
+                    admit_metadata_coordination,
+                    snapshot.root,
+                    metadata_journal,
+                    completed=completed,
                 )
             )
             _invoke(require_current_framework_resources, resources)
@@ -972,6 +990,7 @@ def _bind_original_ingress(imported_originals):
                                 admit_metadata_coordination,
                                 snapshot.root,
                                 metadata_journal,
+                                completed=completed,
                             )
                             != admission
                         ):

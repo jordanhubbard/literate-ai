@@ -103,9 +103,10 @@ def framework_predecessor(public, selection):
     if (
         public != plan
         or not plan["applicable"]
-        or type(plan["framework_node"]) is not dict
         # The token names the chain link that CREATES ``litai`` (P_meta,
-        # also when a later link such as P_cat extends the chain).
+        # also when a later link such as P_cat extends the chain), or, under
+        # the metadata owner's APPLIED link (PARTIAL), the native node that
+        # link's custody vouches for (``planned_directory_token``).
         or plan["framework_node"] != planned_directory_token(previous, "litai")
     ):
         _fail("P_fw requires the applicable prospective public plan it issues")

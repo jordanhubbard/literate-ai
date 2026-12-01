@@ -237,7 +237,9 @@ def issue_predecessor(
     """Issue one predecessor from an owner's planner (internal to owners)."""
     if applied is not True and applied is not False:
         _fail("predecessor applied state must be a bool")
-    if applied and (created or contents or renamed or removed or rewritten or components):
+    if applied and (
+        created or contents or renamed or removed or rewritten or components
+    ):
         _fail("an applied predecessor states no prospective effect")
     if applied and previous is not None and not previous.applied:
         _fail("an applied predecessor cannot follow a prospective one")
@@ -374,11 +376,17 @@ def applied_root(predecessor) -> PlannedPredecessor | None:
     return link if link.applied else None
 
 
-def planned_directory_token(predecessor, path: str) -> dict:
+def planned_directory_token(predecessor, path: str) -> dict | list:
     """Public, plain token of a directory the chain CREATES (no native node).
 
     ``{"planned": <issuing link identity>, "mode": <planned mode>}``; refuses
     unless the latest link creating ``path`` creates it as a directory.
+
+    PARTIAL continuation: when NO link creates ``litai`` and the chain's
+    first link is the metadata owner's APPLIED link, the framework directory
+    is NATIVE; its token is then the plain native wire node
+    ``[dev, ino, mode]`` (exactly what a predecessor-free plan binds), read
+    only after the applied link's full journal custody is re-proved current.
     """
     require_original_predecessor(predecessor)
     link = predecessor
@@ -389,11 +397,18 @@ def planned_directory_token(predecessor, path: str) -> dict:
         if applied is not None and path == "litai":
             # The completed placement's NATIVE framework directory, re-proved
             # current through the applied link (journal custody) first.
+            from literate_ai._filesystem import stat_identity_value
             from literate_ai.adapters.exclusive_directory import directory_node
+            from literate_ai.projects import ProjectConfigurationStore
 
             applied.require_current()
             node = tuple(directory_node(applied.root / path))
-            return {"applied": applied.identity, "node": list(node)}
+            # The completed placement's LIVE binding (re-proved equal by the
+            # applied link's currentness) names exactly this directory.
+            binding = ProjectConfigurationStore.context(applied.root).directory_binding
+            if binding is None or tuple(binding[1][:3]) != node:
+                _fail("native framework directory is not the applied placement's")
+            return [stat_identity_value(value) for value in node]
     if link is None or link.created[path]["kind"] != "directory":
         _fail(f"not a planned predecessor directory: {path}")
     return {"planned": link.identity, "mode": link.created[path]["mode"]}
@@ -954,7 +969,9 @@ def admit_metadata_owner_locks(
     return tuple(admitted)
 
 
-def admit_metadata_coordination(root: Path, plan_identity: str) -> tuple:
+def admit_metadata_coordination(
+    root: Path, plan_identity: str, *, completed: bool = False
+) -> tuple:
     """The metadata owner's CURRENT root journal/envelope a source walk skips.
 
     Same coordination-ownership principle as F1 (Codex). Only for a
@@ -967,6 +984,13 @@ def admit_metadata_coordination(root: Path, plan_identity: str) -> tuple:
     record identity, project and plan binding). Never by name: any other
     container entry stays visible to the walk (and blocks), and a foreign or
     substituted container/journal/envelope refuses.
+
+    ``completed`` (PARTIAL planning only, design §4.2; the caller passes it
+    only under the metadata owner's APPLIED predecessor link): NO envelope
+    exists yet, and the journal must be the ORIGINAL owner's COMPLETED
+    placement with exactly this plan identity (``completed_metadata_placement``:
+    canonical decoder, completion marker, recorded nodes of the journal, the
+    placed ``litai`` and every record). Only the journal is then excluded.
 
     Returns ``(prefixes, nodes)``: the excluded relative subtrees and the
     native directory nodes the caller re-proves at every scan boundary. A Git
@@ -986,6 +1010,8 @@ def admit_metadata_coordination(root: Path, plan_identity: str) -> tuple:
     root = Path(root)
     if type(plan_identity) is not str:
         _fail("metadata journal admission needs the owner's plan identity")
+    if completed is not True and completed is not False:
+        _fail("metadata journal admission mode must be a bool")
     coordination = layout_coordination(root)
     if not coordination.project_scoped:
         return (), ()
@@ -998,18 +1024,26 @@ def admit_metadata_coordination(root: Path, plan_identity: str) -> tuple:
     container = coordination.container
     journal, intent = _load_journal(coordination, plan_identity)
     envelope_directory = envelope_path(coordination)
+    if completed:
+        from literate_ai.adapters.project_layout_migration import (
+            completed_metadata_placement,
+        )
+
+        if os.path.lexists(envelope_directory):
+            refuse("a completed-placement admission found a live envelope")
+        custody = completed_metadata_placement(root)
+        if custody is None or custody["plan_identity"] != plan_identity:
+            refuse("the journal is not this completed metadata placement")
+    owned = (
+        (container, journal) if completed else (container, journal, envelope_directory)
+    )
     # ORIGINAL owner-issued native custody first, before any exclusion: the
     # metadata journal's recorded container and journal nodes and the
     # envelope's own recorded node. A same-text copy has other nodes.
-    if not all(
-        os.path.lexists(path) for path in (container, journal, envelope_directory)
-    ):
+    if not all(os.path.lexists(path) for path in owned):
         refuse("an owner coordination directory is missing")
     try:
-        actual = [
-            list(directory_node(path))
-            for path in (container, journal, envelope_directory)
-        ]
+        actual = [list(directory_node(path)) for path in owned]
     except (OSError, ValueError):
         refuse("coordination directory is redirected")
     if (
@@ -1026,6 +1060,18 @@ def admit_metadata_coordination(root: Path, plan_identity: str) -> tuple:
         raise ProjectLayoutPlanError(
             "foreign_state", "metadata coordination container is not the owner's"
         ) from exc
+    retired = _preserved_compensated(coordination, root, plan_identity)
+    if completed:
+        record = (journal / "intent.json").lstat()
+        nodes = (
+            tuple(tuple(node) for node in actual)
+            + ((record.st_dev, record.st_ino, record.st_mode, record.st_size),)
+            + tuple(tuple(directory_node(path)) for path in retired)
+        )
+        return (
+            journal.relative_to(root).as_posix(),
+            *(path.relative_to(root).as_posix() for path in retired),
+        ), nodes
     envelope = load_envelope(coordination, root)
     if (
         envelope is None
@@ -1039,8 +1085,39 @@ def admit_metadata_coordination(root: Path, plan_identity: str) -> tuple:
     nodes = tuple(tuple(node) for node in actual)
     record = (journal / "intent.json").lstat()
     nodes += ((record.st_dev, record.st_ino, record.st_mode, record.st_size),)
-    prefixes = tuple(path.relative_to(root).as_posix() for path in directories[1:])
+    nodes += tuple(tuple(directory_node(path)) for path in retired)
+    prefixes = tuple(
+        path.relative_to(root).as_posix() for path in (*directories[1:], *retired)
+    )
     return prefixes, nodes
+
+
+def _preserved_compensated(coordination, root: Path, plan_identity: str) -> list:
+    """THIS completed placement's own retained COMPENSATED envelopes (earlier
+    PARTIAL attempts): each decoded by the envelope owner's decoder at its
+    named inode and binding exactly this metadata step as its PRESERVED
+    predecessor. Any other container entry stays visible (and blocks)."""
+    from literate_ai.adapters.project_layout_update_envelope import (
+        COMPENSATED_PREFIX,
+        require_retired_compensated,
+    )
+
+    container = coordination.container
+    retired = []
+    for name in sorted(os.listdir(container)):
+        if not name.startswith(COMPENSATED_PREFIX):
+            continue
+        value = require_retired_compensated(coordination, root, name)
+        if (
+            value.get("preserved_predecessors") == ["metadata"]
+            and {
+                "owner": "metadata",
+                "plan_identity": plan_identity,
+            }
+            in value["steps"]
+        ):
+            retired.append(container / name)
+    return retired
 
 
 _OWNER_LOCK_DECISION = "recorded owner lock custody"

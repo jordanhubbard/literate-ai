@@ -184,6 +184,21 @@ def _created_rows_valid(rows, project: str) -> bool:
     )
 
 
+def _preserved_valid(rows, steps) -> bool:
+    """PARTIAL: absent, or a non-empty list naming only the metadata step
+    (the one owner that issues an ALREADY-APPLIED predecessor) that the
+    record's own steps contain."""
+    if rows is None:
+        return True
+    return (
+        rows == ["metadata"]
+        and isinstance(steps, list)
+        and any(
+            isinstance(step, dict) and step.get("owner") == "metadata" for step in steps
+        )
+    )
+
+
 def _validated(directory: Path, root: Path) -> dict:
     """The ONE envelope decoder, for live and archived coordinates alike.
 
@@ -221,9 +236,8 @@ def _validated(directory: Path, root: Path) -> dict:
                 or not all(isinstance(item, int) for item in node)
                 for name, node in value.get("lock_directories", {}).items()
             )
-            or not _created_rows_valid(
-                value.get("created_coordination", {}), str(root)
-            )
+            or not _created_rows_valid(value.get("created_coordination", {}), str(root))
+            or not _preserved_valid(value.get("preserved_predecessors"), steps)
             or not isinstance(steps, list)
             or any(
                 not isinstance(step, dict)

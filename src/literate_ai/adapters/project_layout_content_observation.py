@@ -79,6 +79,23 @@ class PredecessorUpdateObservation:
         self._prefix = prefix
         if tuple(directory_node(self.root)) != tuple(predecessor.root_node):
             _changed("project root custody changed before content planning")
+        # PARTIAL continuation (design §4.2): under the metadata owner's
+        # APPLIED link the framework directory is NATIVE, never planned. Its
+        # native node is taken ONCE through that link's token (which
+        # re-proves the completed journal custody current first) and every
+        # read re-proves it is still that node; ``close`` re-proves the whole
+        # chain. Under a prospective chain it must stay ABSENT, as before.
+        from literate_ai.adapters.project_layout_predecessor import (
+            applied_root,
+            planned_directory_token,
+        )
+
+        self._native = None
+        if applied_root(predecessor) is not None:
+            token = planned_directory_token(predecessor, prefix)
+            if type(token) is not list:
+                _unsupported("applied predecessor framework token is not native")
+            self._native = tuple(token)
         observed = observe_project_layout(self.root, predecessor=predecessor)
         if require_observation_predecessor(observed) is not predecessor:
             _unsupported("observation is not bound to this predecessor")
@@ -108,6 +125,19 @@ class PredecessorUpdateObservation:
 
         if tuple(directory_node(self.root)) != tuple(self._predecessor.root_node):
             _changed("project root custody changed during content planning")
+        if self._native is not None:
+            from literate_ai._filesystem import stat_identity_value
+
+            try:
+                live = tuple(
+                    stat_identity_value(value)
+                    for value in directory_node(self.root / self._prefix)
+                )
+            except (OSError, ValueError):
+                live = None
+            if live != self._native:
+                _changed("native framework directory changed during content planning")
+            return
         if os.path.lexists(self.root / self._prefix):
             _changed("planned framework directory appeared during content planning")
 
@@ -202,9 +232,7 @@ class PredecessorUpdateObservation:
             descriptor = os.open(path, flags)
             try:
                 opened = os.fstat(descriptor)
-                if not stat.S_ISREG(opened.st_mode) or _stamp(opened) != _stamp(
-                    before
-                ):
+                if not stat.S_ISREG(opened.st_mode) or _stamp(opened) != _stamp(before):
                     _changed(f"content input changed while opened: {relative}")
                 if hasattr(os, "set_blocking"):
                     os.set_blocking(descriptor, True)
@@ -398,7 +426,9 @@ class PredecessorUpdateObservation:
 
     def component_paths(self, directory):
         return tuple(
-            path for path in self.paths_beneath(directory) if path.name == "component.md"
+            path
+            for path in self.paths_beneath(directory)
+            if path.name == "component.md"
         )
 
     def skill_sources(self, project):
@@ -452,8 +482,10 @@ class PredecessorUpdateObservation:
             row = self._rows.get(relative)
             if row is not None:
                 kind = row.get("kind")
-                return "file" if kind == "file" else (
-                    "directory" if kind in {"directory", "dir"} else "other"
+                return (
+                    "file"
+                    if kind == "file"
+                    else ("directory" if kind in {"directory", "dir"} else "other")
                 )
             if relative == self._prefix or any(
                 name.startswith(relative + "/") for name in self._rows
@@ -754,7 +786,7 @@ class PredecessorUpdateObservation:
         def child(name):
             if not name.startswith(prefix):
                 return None
-            rest = name[len(prefix):]
+            rest = name[len(prefix) :]
             return rest.split("/", 1)[0] if rest else None
 
         if directory and self._inside(directory):
@@ -868,9 +900,7 @@ class _RetainedPlannedView:
 
     def read(self, relative, *, optional=False):
         observation = self._observation
-        return observation.read(
-            f"{observation._prefix}/{relative}", optional=optional
-        )
+        return observation.read(f"{observation._prefix}/{relative}", optional=optional)
 
     def read_coordinate(self, relative, *, optional=False):
         return self._observation.read(relative, optional=optional)

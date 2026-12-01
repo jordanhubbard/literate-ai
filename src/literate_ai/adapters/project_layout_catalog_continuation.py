@@ -313,6 +313,30 @@ def select_contained_catalog_continuation(
         return unicodedata.normalize("NFC", path.casefold())
 
     aliases = {alias(path): path for path in observations}
+    # ONE whole import ownership graph (Codex nested-import counter): each
+    # recorded file is owned by exactly ONE current imported item (``owners``
+    # == 1); an item's own coordinate subtree then excludes the files a
+    # NESTED imported item of the same kind (its coordinate strictly inside
+    # this one) owns. Those files are that item's own, checked by its own
+    # rows (canonical bytes, source, escape, sentinel). A file claimed twice
+    # stays ambiguous for BOTH items; an unowned file is still local-extra.
+    item_coordinates = {}
+    for ordinal, item in enumerate(imports.imports):
+        if item.kind in CATALOG_PLACEMENT_ROOTS and item.files:
+            item_coordinates[ordinal] = (
+                item.kind,
+                catalog_placement_root(item.kind, item.files[0].path) + "/" + item.name,
+            )
+
+    def nested_owned(ordinal, kind, prefix):
+        return {
+            row.path
+            for other, (other_kind, coordinate) in item_coordinates.items()
+            if other != ordinal and other_kind == kind and coordinate.startswith(prefix)
+            for row in imports.imports[other].files
+            if owners[row.path] == 1 and row.path.startswith(coordinate + "/")
+        }
+
     for ordinal, item in enumerate(imports.imports):
         if item.kind not in CATALOG_PLACEMENT_ROOTS or not item.files:
             continue
@@ -369,6 +393,7 @@ def select_contained_catalog_continuation(
                 - owned
                 - producer_records
                 - coordination_paths
+                - nested_owned(ordinal, item.kind, prefix)
             )
             if extra:
                 reasons.append((coordinate, "mixed imported/local item contents"))
@@ -510,6 +535,48 @@ def select_contained_catalog_continuation(
     for ordinal in rejected:
         candidates.pop(ordinal, None)
 
+    # A link that is ALREADY unresolved inside a declared root (captured whole
+    # by the curated observation) stays unresolved when its byte-identical
+    # document moves, provided its moved spelling resolves to nothing either
+    # (not observed, not a placement destination): relocation changes no
+    # existing authority meaning, so no imported byte needs to change.
+    declared = tuple(
+        root
+        for field in (
+            "component_roots",
+            "flavor_roots",
+            "skill_roots",
+            "workflow_roots",
+            "routing_roots",
+            "mcp_roots",
+            "documentation_roots",
+        )
+        for root in getattr(snapshot.definition, field, ()) or ()
+    )
+
+    def _dangling_preserved(subject, moved, coordinates):
+        def captured(path):
+            return any(
+                path == root or path.startswith(root.rstrip("/") + "/")
+                for root in declared
+            )
+
+        def resolves(path):
+            return path in observations or any(
+                name.startswith(path + "/") for name in observations
+            )
+
+        destinations = set(coordinates.values())
+        return (
+            captured(subject)
+            and captured(posixpath.dirname(subject) or subject)
+            and not resolves(subject)
+            and not resolves(moved)
+            and moved not in destinations
+            and not any(name.startswith(moved + "/") for name in destinations)
+            and subject not in coordinates
+        )
+
     # A moved imported document remains BYTE-IDENTICAL. Drop entire item scopes
     # to a fixed point when a physical Markdown link would need changed bytes.
     while True:
@@ -529,7 +596,11 @@ def select_contained_catalog_continuation(
                             posixpath.dirname(new_document), unquote(target.path)
                         )
                     )
-                    if unchanged_subject != coordinates.get(subject, subject):
+                    if unchanged_subject != coordinates.get(
+                        subject, subject
+                    ) and not _dangling_preserved(
+                        subject, unchanged_subject, coordinates
+                    ):
                         block(
                             row.path,
                             item.name,

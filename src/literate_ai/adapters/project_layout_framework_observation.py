@@ -702,6 +702,44 @@ def prospective_framework_source_scope(predecessor, snapshot, context, live):
     while link is not None and created is None:
         created = link.created.get(framework)
         link = link.previous
+    from literate_ai.adapters.project_layout_predecessor import applied_root
+
+    if created is None and applied_root(predecessor) is not None:
+        # PARTIAL continuation (design §4.2): the chain's FIRST link is the
+        # metadata owner's APPLIED link for its COMPLETED placement, whose
+        # full journal custody ``prospective_view`` just re-proved current.
+        # The framework directory is then NATIVE (never planned): the live
+        # walk must hold it exactly once, by the same output policy, with
+        # nothing observed below it, and its native node must be the one the
+        # applied link's custody vouches for.
+        from literate_ai.adapters.project_layout_predecessor import (
+            planned_directory_token,
+        )
+
+        native = [
+            row
+            for row in held
+            if row["path"] == framework or row["path"].startswith(framework + "/")
+        ]
+        if native != [
+            {
+                "path": framework,
+                "kind": "unopened-output",
+                "reason": _OUTPUT_POLICY,
+                "source": False,
+            }
+        ] or any(
+            path == framework or path.startswith(framework + "/") for path in nodes
+        ):
+            _fail("native framework directory is not the applied placement's")
+        if type(planned_directory_token(predecessor, framework)) is not list:
+            _fail("native framework directory is not the applied placement's")
+        return (
+            nodes,
+            contents,
+            tuple(sorted(held, key=lambda row: (row["path"], row["kind"]))),
+            census,
+        )
     if (
         created is None
         or created["kind"] != "directory"

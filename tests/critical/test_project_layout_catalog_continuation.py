@@ -509,3 +509,175 @@ class CatalogContinuationTests(unittest.TestCase):
         self.write("README.md", b"Application command uses skills/demo\n")
         self.refresh()
         self.assertFalse(self.select().placements)
+
+
+class NestedImportOwnershipTests(CatalogContinuationTests):
+    """Codex nested-import ownership counter (codex-int5-nested-import-ownership
+    -counter.json): ``demo`` and ``demo/child`` are two exact, separately
+    recorded imported skills of the same inherited source. The import graph
+    is ONE unique ownership: every file is owned by exactly one current item;
+    the parent's subtree excludes only the files its nested item owns. Pure
+    selector evidence (modeled inventory); NOT a published-1.3.1 upgrade."""
+
+    def nest(self, *, child=b"# Imported child\n", record=None, extra=None):
+        self.write("skills/demo/child/SKILL.md", child)
+        if extra is not None:
+            self.write(extra, b"local ownership\n")
+        files = record or (
+            CatalogImportFile("skills/demo/child/SKILL.md", digest(child)),
+        )
+        parent = self.imports.imports[0]
+        self.imports = replace(
+            self.imports,
+            imports=(
+                parent,
+                replace(parent, name="demo/child", files=files),
+            ),
+        )
+        self.write(
+            "litai/.literate/imports.json",
+            canonical_json_bytes(self.imports.to_dict()) + b"\n",
+        )
+        bases = UpdateBases(self.root)
+        bases.remember_catalog(self.imports.imports)
+        bases.retain(b"# Imported demo\n")
+        bases.retain(child)
+        self.write("litai/.literate/update-bases.json", bases.serialized())
+        self.refresh()
+
+    def reasons(self, selected):
+        return {
+            (row["path"], row["reason"]) for row in selected.public_plan["blockers"]
+        }
+
+    def test_nested_imported_items_are_both_placed(self):
+        self.nest()
+        selected = self.select(approved_references=("docs/guide.md",))
+        self.assertTrue(selected.public_plan["applicable"], self.reasons(selected))
+        self.assertEqual(
+            sorted(selected.placements),
+            ["skills/demo/SKILL.md", "skills/demo/child/SKILL.md"],
+        )
+        self.assertNotIn(
+            ("skills/demo", "mixed imported/local item contents"),
+            self.reasons(selected),
+        )
+
+    def test_nested_item_with_a_local_extra_file_holds_both(self):
+        self.nest(extra="skills/demo/child/local.txt")
+        selected = self.select()
+        self.assertFalse(selected.placements)
+        reasons = self.reasons(selected)
+        self.assertIn(("skills/demo", "mixed imported/local item contents"), reasons)
+        self.assertIn(
+            ("skills/demo/child", "mixed imported/local item contents"), reasons
+        )
+
+    def test_a_file_claimed_by_both_items_is_ambiguous(self):
+        child = b"# Imported child\n"
+        claimed = CatalogImportFile("skills/demo/child/SKILL.md", digest(child))
+        self.nest(child=child)
+        parent = replace(
+            self.imports.imports[0],
+            files=(*self.imports.imports[0].files, claimed),
+        )
+        self.imports = replace(self.imports, imports=(parent, self.imports.imports[1]))
+        self.write(
+            "litai/.literate/imports.json",
+            canonical_json_bytes(self.imports.to_dict()) + b"\n",
+        )
+        self.refresh()
+        selected = self.select()
+        self.assertFalse(selected.placements)
+        self.assertIn(
+            ("skills/demo/child/SKILL.md", "ambiguous imported owner"),
+            self.reasons(selected),
+        )
+
+    def test_changed_nested_imported_bytes_refuse(self):
+        recorded = (
+            CatalogImportFile(
+                "skills/demo/child/SKILL.md", digest(b"# Imported child\n")
+            ),
+        )
+        self.nest(child=b"# Locally changed child\n", record=recorded)
+        selected = self.select(approved_references=("docs/guide.md",))
+        self.assertNotIn("skills/demo/child/SKILL.md", selected.placements)
+        self.assertIn(
+            (
+                "skills/demo/child/SKILL.md",
+                "current imported source bytes changed or unavailable",
+            ),
+            self.reasons(selected),
+        )
+
+
+class DanglingImportedLinkTests(CatalogContinuationTests):
+    """Published-1.3.1 S1 lead (preflight-host-toolchains): an imported
+    document's link that is ALREADY unresolved inside a declared root stays
+    byte-identical when the document moves, only while its moved spelling
+    resolves to nothing either. A link whose moved spelling WOULD resolve,
+    or whose subject exists, still holds the item (no waiver)."""
+
+    def link(self, target):
+        content = f"# Imported demo\n[evidence]({target})\n".encode()
+        self.write("skills/demo/SKILL.md", content)
+        item = self.imports.imports[0]
+        self.imports = replace(
+            self.imports,
+            imports=(
+                replace(
+                    item,
+                    files=(CatalogImportFile("skills/demo/SKILL.md", digest(content)),),
+                ),
+            ),
+        )
+        self.write(
+            "litai/.literate/imports.json",
+            canonical_json_bytes(self.imports.to_dict()) + b"\n",
+        )
+        bases = UpdateBases(self.root)
+        bases.remember_catalog(self.imports.imports)
+        bases.retain(content)
+        self.write("litai/.literate/update-bases.json", bases.serialized())
+        self.refresh()
+
+    def reasons(self, selected):
+        return {row["reason"] for row in selected.public_plan["blockers"]}
+
+    def test_already_dangling_link_in_a_declared_root_moves_byte_identical(self):
+        self.link("../../docs/user/installation.md")
+        selected = self.select(approved_references=("docs/guide.md",))
+        self.assertIn("skills/demo/SKILL.md", selected.placements)
+        self.assertNotIn(
+            "moved authority reference requires changed imported bytes",
+            self.reasons(selected),
+        )
+
+    def test_existing_subject_still_needs_changed_bytes(self):
+        self.write("docs/user/installation.md", b"# Installation\n")
+        self.link("../../docs/user/installation.md")
+        selected = self.select()
+        self.assertNotIn("skills/demo/SKILL.md", selected.placements)
+        self.assertIn(
+            "moved authority reference requires changed imported bytes",
+            self.reasons(selected),
+        )
+
+    def test_moved_spelling_that_would_resolve_still_holds(self):
+        self.write("litai/docs/user/installation.md", b"# Other\n")
+        self.link("../../docs/user/installation.md")
+        selected = self.select()
+        self.assertNotIn("skills/demo/SKILL.md", selected.placements)
+
+    def test_dangling_link_outside_declared_roots_still_holds(self):
+        self.link("../../unknown/installation.md")
+        selected = self.select()
+        self.assertNotIn("skills/demo/SKILL.md", selected.placements)
+
+
+# The nested counters reuse the fixture only; the inherited cases run once.
+for _name in [n for n in dir(CatalogContinuationTests) if n.startswith("test_")]:
+    setattr(NestedImportOwnershipTests, _name, None)
+    setattr(DanglingImportedLinkTests, _name, None)
+del _name

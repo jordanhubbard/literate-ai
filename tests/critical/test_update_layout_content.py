@@ -1649,10 +1649,12 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
     ladder) leaves its COMPLETED journal; plain ``litai update`` reports
     ``partial`` and the metadata step is the original owner's typed
     already-applied statement bound to that journal's own plan identity,
-    never the removed unconditional ``path: "."`` stub. The successors' issued
-    continuation over the completed state is NOT implemented yet (OPEN): each
-    reports its own typed refusal, so the plan is not applicable and nothing
-    is written.
+    never the removed unconditional ``path: "."`` stub. It ISSUES an APPLIED
+    predecessor link (completed journal custody); every successor plans over
+    it against the NATIVE framework directory, the bound apply completes the
+    containment in one envelope, a successor failure compensates exactly
+    while preserving the completed placement, and a changed retired original
+    or same-bytes new native node refuses typed with nothing written.
 
     RECOVERY_REQUIRED: an envelope interrupted inside the metadata move is a
     retained envelope (not ``partial``); plain ``update`` reports
@@ -1684,21 +1686,21 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
             ("project.layout.owner_planning_pending", "."),
             {(row.get("code"), row.get("path")) for row in layout["blockers"]},
         )
-        # The metadata owner's ISSUED applied predecessor is consumed by the
-        # successors' plan_after (int5 WIP); until every successor plans over
-        # it, the plan is not applicable and plain update writes nothing.
-        # WIP state, asserted exactly: the catalog owner plans its no-op over
-        # the applied link; the framework owner's typed refusal remains.
-        self.assertFalse(layout["applicable"])
+        # The metadata owner's ISSUED applied predecessor is consumed by every
+        # successor's plan_after (int6): the catalog owner plans its no-op,
+        # the framework owner plans over the NATIVE framework directory (its
+        # token is the native node the applied link vouches for), and the
+        # plan is applicable. A plain (read-only) update writes nothing.
+        self.assertTrue(layout["applicable"], layout["blockers"])
         steps = {step["owner"]: step for step in layout["steps"]}
         self.assertEqual(
             [row["kind"] for row in steps["catalog"]["effects"]], ["catalog-no-op"]
         )
-        self.assertEqual(
-            [row["code"] for row in steps["framework"]["blockers"]],
-            ["project.layout.framework_source_changed"],
-        )
-        self.assertNotEqual(code, 0)
+        self.assertEqual(steps["framework"]["blockers"], [])
+        token = steps["framework"]["effects"][0]["token"]
+        node = (self.root / "litai").lstat()
+        self.assertEqual(token, [node.st_dev, node.st_ino, node.st_mode])
+        self.assertEqual(code, 0, value)
         self.assertEqual(secure_census(self.root), before)
 
     def test_public_partial_metadata_prefix_resumes_and_completes(self):
@@ -1709,7 +1711,9 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
         from literate_ai.adapters import project_layout_update as composer
 
         applied = self.apply_metadata()
-        self.assertEqual(composer.detect_layout_state(self.root).state, composer.PARTIAL)
+        self.assertEqual(
+            composer.detect_layout_state(self.root).state, composer.PARTIAL
+        )
         code, value = self.invoke("update", str(self.root))
         self.assertEqual(code, 0, value)
         result = value["result"]
@@ -1733,6 +1737,146 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
             composer.detect_layout_state(self.root).state,
             {composer.CONTAINED, composer.NATIVE},
         )
+
+    def test_public_partial_failure_compensates_and_preserves_the_predecessor(self):
+        """PARTIAL apply/compensation of the APPLIED link: a successor failure
+        compensates every successor exactly (core-16 census, own envelope
+        decoded) while the metadata owner's completed placement is PRESERVED
+        (never rolled back by this envelope); the project stays PARTIAL."""
+        from unittest.mock import patch
+
+        from literate_ai.adapters import project_layout_update as composer
+        from literate_ai.adapters.project_layout_migration import (
+            completed_metadata_placement,
+        )
+
+        applied = self.apply_metadata()
+        custody = completed_metadata_placement(self.root)
+        code, value = self.invoke("update", str(self.root))
+        self.assertEqual(code, 0, value)
+        identity = value["result"]["update_plan_identity"]
+        before = secure_census(self.root)
+
+        def fail(root):
+            raise ProjectUpdateError("project.validation_failed", "injected")
+
+        with patch("literate_ai.adapters.project_layout_content_step._validator", fail):
+            code, value = self.invoke(
+                "update",
+                str(self.root),
+                "--apply",
+                "--acknowledge",
+                "--expect-plan",
+                identity,
+            )
+        self.assertNotEqual(code, 0)
+        result = value["result"]
+        self.assertEqual(result["status"], "compensated", value)
+        self.assertEqual(
+            result["compensation"][-1],
+            {"owner": "metadata", "status": "preserved_predecessor"},
+        )
+        self.assert_compensated_exactly(before, result)
+        self.assertEqual(completed_metadata_placement(self.root), custody)
+        self.assertEqual(custody["plan_identity"], applied["plan_identity"])
+        self.assertEqual(
+            composer.detect_layout_state(self.root).state, composer.PARTIAL
+        )
+
+    def test_compensated_partial_resumes_and_completes(self):
+        """OWED POSITIVE (int6, OPEN): after a compensated PARTIAL attempt the
+        same completed placement plans again (its own retained compensated
+        envelope and the successors' rolled-back journals are admitted by
+        their decoders) and the bound apply completes. Today the re-plan is
+        applicable but the framework owner's identity-named rolled-back
+        journal collides (``framework_transaction_conflict``)."""
+        from unittest.mock import patch
+
+        self.apply_metadata()
+        code, value = self.invoke("update", str(self.root))
+        self.assertEqual(code, 0, value)
+
+        def fail(root):
+            raise ProjectUpdateError("project.validation_failed", "injected")
+
+        with patch("literate_ai.adapters.project_layout_content_step._validator", fail):
+            code, value = self.invoke(
+                "update",
+                str(self.root),
+                "--apply",
+                "--acknowledge",
+                "--expect-plan",
+                value["result"]["update_plan_identity"],
+            )
+        self.assertEqual(value["result"]["status"], "compensated", value)
+        code, value = self.invoke("update", str(self.root))
+        self.assertEqual(code, 0, value)
+        self.assertTrue(value["result"]["layout"]["applicable"], value)
+        code, value = self.invoke(
+            "update",
+            str(self.root),
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            value["result"]["update_plan_identity"],
+        )
+        self.assertEqual(code, 0, value)
+        self.assertEqual(value["result"]["status"], "applied", value)
+        self.assert_merged_and_moved()
+
+    def _tamper_refuses(self, tamper):
+        """A changed completed placement refuses typed with NOTHING written,
+        both at plan time and between plan and apply."""
+        applied = self.apply_metadata()
+        self.assertTrue(applied["plan_identity"])
+        code, value = self.invoke("update", str(self.root))
+        self.assertEqual(code, 0, value)
+        identity = value["result"]["update_plan_identity"]
+        tamper()
+        after_tamper = secure_census(self.root)
+        code, value = self.invoke("update", str(self.root))
+        self.assertNotEqual(code, 0, value)
+        self.assertEqual(value["error"]["code"], "project.layout.recovery_conflict")
+        code, value = self.invoke(
+            "update",
+            str(self.root),
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            identity,
+        )
+        self.assertNotEqual(code, 0, value)
+        self.assertEqual(value["error"]["code"], "project.layout.recovery_conflict")
+        self.assertEqual(secure_census(self.root), after_tamper)
+
+    def test_partial_with_a_changed_retired_original_refuses(self):
+        from literate_ai.adapters.project_layout_migration import layout_coordination
+
+        def tamper():
+            journal = layout_coordination(self.root).journal
+            originals = sorted(
+                path for path in (journal / "original").rglob("*") if path.is_file()
+            )
+            self.assertTrue(originals)
+            target = originals[0]
+            mode = target.stat().st_mode
+            target.chmod(0o600)
+            target.write_bytes(target.read_bytes() + b"\nchanged\n")
+            target.chmod(stat.S_IMODE(mode))
+
+        self._tamper_refuses(tamper)
+
+    def test_partial_with_a_same_bytes_new_native_node_refuses(self):
+        def tamper():
+            # A placed after-image replaced by a same-bytes, same-mode NEW node.
+            target = self.root / "litai" / "literate.project.json"
+            data, mode = target.read_bytes(), target.stat().st_mode
+            replacement = target.with_name(target.name + ".new")
+            replacement.write_bytes(data)
+            replacement.chmod(stat.S_IMODE(mode))
+            os.replace(replacement, target)
+
+        self._tamper_refuses(tamper)
 
     def test_interrupted_envelope_is_recovered_by_update_recover(self):
         from unittest.mock import patch

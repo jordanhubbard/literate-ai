@@ -243,8 +243,13 @@ def _endpoints(root: Path, framework):
     value = require_original_predecessor(framework.predecessor)
     if value.owner != "framework" or value.previous is None:
         _fail("predecessor_invalid", "renewal needs the issued P_fw")
+    from literate_ai.adapters.project_layout_framework_step import (
+        applied_admissions,
+    )
+
     public, selection = observe_existing_framework_authority(
-        observe_project_layout(root, predecessor=value.previous)
+        observe_project_layout(root, predecessor=value.previous),
+        **applied_admissions(root, value.previous),
     )
     try:
         if public["plan_identity"] != framework.plan_identity or (

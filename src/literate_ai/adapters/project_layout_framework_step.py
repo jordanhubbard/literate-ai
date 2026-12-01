@@ -122,6 +122,19 @@ def _metadata_admissions(root: Path, metadata_identity: str) -> dict:
     return options
 
 
+def applied_admissions(root: Path, previous) -> dict:
+    """PARTIAL continuation: under the metadata owner's APPLIED link (the
+    chain's first link) a framework walk admits that owner's COMPLETED
+    journal and lock custody, by the link's own plan identity (never by
+    name); otherwise nothing."""
+    from literate_ai.adapters.project_layout_predecessor import applied_root
+
+    applied = applied_root(previous)
+    if applied is None:
+        return {}
+    return _metadata_admissions(Path(root), applied.plan_identity)
+
+
 def framework_step():
     from literate_ai.adapters.project_layout_update import OwnerStep, StepPlan
 
@@ -159,9 +172,11 @@ def framework_step():
                     "no issued predecessor to plan against",
                 )
                 return StepPlan(self.name, identity, (), False, blockers)
+            options = applied_admissions(Path(root), previous)
             try:
                 public, selection = observe_existing_framework_authority(
-                    observe_project_layout(Path(root), predecessor=previous)
+                    observe_project_layout(Path(root), predecessor=previous),
+                    **options,
                 )
             except ProjectLayoutPlanError as exc:
                 identity, blockers = _blocked(exc.code, str(exc))
@@ -221,6 +236,9 @@ def framework_step():
             try:
                 effects = list(_effects(live))
                 effects[0] = {**effects[0], "token": token}
+                # PARTIAL continuation: under the metadata owner's APPLIED
+                # link the bound token IS the native framework node and the
+                # declared normalization is the identity (``bound_plan_identity``).
                 if (
                     bound_plan_identity(live, token) != bound["plan_identity"]
                     or effects != bound["effects"]
@@ -286,4 +304,4 @@ def framework_step():
     return FrameworkStep()
 
 
-__all__ = ["OWNER", "framework_step"]
+__all__ = ["OWNER", "applied_admissions", "framework_step"]

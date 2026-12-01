@@ -1334,7 +1334,19 @@ def apply_update_layout(
                 issued_plan, framework_item, binding_item
             )
         coordination = layout_coordination(root)
-        container = _claim_container(coordination)
+        # PARTIAL continuation: the metadata step's ALREADY-APPLIED completed
+        # journal is admitted beside the new envelope only by its own plan
+        # identity through the completed-placement decoder.
+        already = [
+            row["plan_identity"]
+            for row in plan["steps"]
+            if row["owner"] == "metadata"
+            and [effect.get("kind") for effect in row.get("effects", ())]
+            == ["already-applied"]
+        ]
+        container = _claim_container(
+            coordination, completed=already[0] if already else None
+        )
         if container is not None:
             created[coordination.container.relative_to(root).as_posix()] = container
         declared = tuple(sorted(decisions.get("declare_application", ())))
@@ -1363,6 +1375,11 @@ def apply_update_layout(
                     {"owner": row["owner"], "plan_identity": row["plan_identity"]}
                     for row in plan["steps"]
                 ],
+                # PARTIAL continuation: the owners whose step is an
+                # ALREADY-APPLIED predecessor (preserved, never compensated by
+                # this envelope); recovery restores the same decision from
+                # here. Present only when non-empty (older records unchanged).
+                **({"preserved_predecessors": ["metadata"]} if already else {}),
             },
         )
         results: list[dict] = []
@@ -1453,6 +1470,11 @@ def apply_update_layout(
                 retained=compensation["retained"],
                 retained_coordination=compensation["retained_coordination"],
                 compensation=compensation["steps"],
+                **(
+                    {"retained_residue": compensation["retained_residue"]}
+                    if "retained_residue" in compensation
+                    else {}
+                ),
             )
         mark_envelope(coordination, root, "committed")
         if after_step is not None:
@@ -1648,7 +1670,11 @@ def _compensate(root, selected, plan, coordination, envelope, *, release=None) -
             (later.name, identities[later.name]) for later in ordered[index + 1 :]
         )
         bound_effects = next(
-            (row["effects"] for row in plan["steps"] if row["owner"] == step.name),
+            (
+                row.get("effects", [])
+                for row in plan["steps"]
+                if row["owner"] == step.name
+            ),
             [],
         )
         if [row.get("kind") for row in bound_effects] == ["already-applied"]:
@@ -1682,6 +1708,11 @@ def _compensate(root, selected, plan, coordination, envelope, *, release=None) -
         # evidence and is never deleted).
         retire_compensated_envelope(coordination, root)
     retained.extend(_retained_artifacts(coordination))
+    residue = (
+        _preserved_predecessor_residue(root, ordered, identities)
+        if complete and any(row["status"] == "preserved_predecessor" for row in rows)
+        else []
+    )
     # Created coordination is reported ONLY in ``retained_coordination``:
     # exact, non-recursive rows (``retained`` lists journals and envelopes,
     # whose subtrees the owner decoders vouch for); never a directory prefix.
@@ -1695,7 +1726,34 @@ def _compensate(root, selected, plan, coordination, envelope, *, release=None) -
         "steps": rows,
         "retained": retained,
         "retained_coordination": coordinates,
+        **({"retained_residue": residue} if residue else {}),
     }
+
+
+def _preserved_predecessor_residue(root, ordered, identities) -> list[str]:
+    """PARTIAL compensation (design §4.2): the metadata owner's completed
+    placement is PRESERVED, so the compensated successors' own retained
+    journals stay inside ``litai/`` as their evidence (the fresh flow's
+    metadata rollback carries them away instead). They are reported EXACTLY,
+    path by path, as admitted by the SAME canonical successor residue
+    decoders the metadata rollback uses (``_successor_residue``: bound
+    identity, rolled-back marker, recorded nodes and security, closing
+    membership; ``admit_output_config_residue``). Never a prefix."""
+    from literate_ai.adapters.project_layout_migration import _successor_residue
+    from literate_ai.adapters.project_layout_output_owner import (
+        admit_output_config_residue,
+    )
+
+    base = Path(root) / "litai"
+    journals = tuple(
+        (step.name, identities[step.name])
+        for step in ordered
+        if step.name != "metadata"
+    )
+    names = _successor_residue(Path(root), base, journals) | set(
+        admit_output_config_residue(Path(root), base)
+    )
+    return sorted("litai/" + name for name in names)
 
 
 def _create_lifecycle_coordinate(root: Path):
@@ -1994,9 +2052,18 @@ def recover_update_layout(
             envelope = found[0]
         if envelope["update_plan_identity"] != expected:
             _fail("plan_stale", "the retained envelope binds another update plan")
+        preserved = set(envelope.get("preserved_predecessors", ()))
         plan = {
             "steps": [
-                {"owner": row["owner"], "plan_identity": row["plan_identity"]}
+                {
+                    "owner": row["owner"],
+                    "plan_identity": row["plan_identity"],
+                    # The envelope's own record of an ALREADY-APPLIED
+                    # predecessor step (PARTIAL), never re-derived.
+                    "effects": [{"kind": "already-applied"}]
+                    if row["owner"] in preserved
+                    else [],
+                }
                 for row in envelope["steps"]
             ],
             "update_plan_identity": expected,
@@ -2062,6 +2129,11 @@ def recover_update_layout(
             retained=compensation["retained"],
             retained_coordination=compensation["retained_coordination"],
             compensation=compensation["steps"],
+            **(
+                {"retained_residue": compensation["retained_residue"]}
+                if "retained_residue" in compensation
+                else {}
+            ),
             **recorded,
         )
 

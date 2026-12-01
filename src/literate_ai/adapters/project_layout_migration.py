@@ -290,7 +290,10 @@ def publish_witnessed_directory(path: Path) -> dict:
 
 
 def _claim_container(
-    coordination: LayoutCoordination, expected: str | None = None
+    coordination: LayoutCoordination,
+    expected: str | None = None,
+    *,
+    completed: str | None = None,
 ) -> dict | None:
     """Create the project-scoped container exclusively, or admit an owned one.
 
@@ -304,7 +307,7 @@ def _claim_container(
         return None
     container = coordination.container
     if os.path.lexists(container):
-        _require_owned_container(coordination, expected)
+        _require_owned_container(coordination, expected, completed=completed)
         return None
     # Core-16: created with a creating witness (never "absent, then
     # captured"); the row is that witness, returned to the caller.
@@ -447,13 +450,29 @@ def _require_private_coordination(
 
 
 def _require_owned_container(
-    coordination: LayoutCoordination, expected: str | None = None
+    coordination: LayoutCoordination,
+    expected: str | None = None,
+    *,
+    completed: str | None = None,
 ) -> list[str]:
+    """``completed`` (PARTIAL continuation only; the composer passes the
+    metadata step's ALREADY-APPLIED plan identity): the live journal is then
+    admitted only as the ORIGINAL owner's COMPLETED placement with exactly
+    that plan identity (``completed_metadata_placement``: canonical decoder,
+    completion marker, every recorded node and record)."""
     container = coordination.container
     require_safe_directory(container)
     _require_private_coordination(container)
     names = sorted(os.listdir(container))
     for name in names:
+        if completed is not None and name == coordination.journal.name:
+            custody = completed_metadata_placement(coordination.root)
+            if custody is None or custody["plan_identity"] != completed:
+                _fail(
+                    "recovery_pending",
+                    "the live metadata journal is not the completed placement",
+                )
+            continue
         if name == "update" and expected is not None:
             # The composer's pending envelope beside this journal, naming this
             # exact metadata plan (design Q3), is admitted; nothing else is.
@@ -2619,6 +2638,32 @@ globals().update(_bind_native_identity_boundaries(globals(), ("_guard_git",)))
 del _bind_native_identity_boundaries
 
 
+def _compensated_successor_journals(
+    coordination: LayoutCoordination, identity: str
+) -> tuple:
+    """(owner, identity) of every successor step of each retained COMPENSATED
+    envelope (owner-decoded) whose metadata step is ``identity``."""
+    from literate_ai.adapters.project_layout_update_envelope import (
+        COMPENSATED_PREFIX,
+        require_retired_compensated,
+    )
+
+    container = coordination.container
+    if not os.path.lexists(container):
+        return ()
+    journals = []
+    for name in sorted(os.listdir(container)):
+        if not name.startswith(COMPENSATED_PREFIX):
+            continue
+        envelope = require_retired_compensated(coordination, coordination.root, name)
+        steps = [(row["owner"], row["plan_identity"]) for row in envelope["steps"]]
+        if ("metadata", identity) in steps and envelope.get(
+            "preserved_predecessors"
+        ) == ["metadata"]:
+            journals.extend(row for row in steps if row[0] != "metadata")
+    return tuple(journals)
+
+
 def completed_metadata_placement(root: Path) -> dict | None:
     """The ORIGINAL metadata owner's custody of an already-applied placement
     (design §4.2 "partially contained", §5.1 ``partial``): its completed
@@ -2665,8 +2710,21 @@ def completed_metadata_placement(root: Path) -> dict | None:
         if list(directory_node(root / target)) != node:
             _fail("recovery_conflict", f"created directory changed: {target}")
     # The owner's own post-placement guard over EVERY after-image it created
-    # in ``litai/`` (exact file set, modes, identities, Git boundary).
-    _inspect(root, root / "litai", intent["files"])
+    # in ``litai/`` (exact file set, modes, identities, Git boundary). A
+    # PARTIAL continuation that was COMPENSATED left its successors' own
+    # rolled-back journals in the preserved ``litai/``: they are admitted
+    # ONLY by the same canonical successor residue decoders the rollback
+    # uses, for exactly the successor steps a retained compensated envelope
+    # (decoded, ``require_retired_compensated``) bound beside THIS metadata
+    # identity. Nothing else is admitted.
+    journals = _compensated_successor_journals(coordination, identity)
+    _inspect(
+        root,
+        root / "litai",
+        intent["files"],
+        successors=bool(journals),
+        journals=journals,
+    )
     # The retired originals ARE the rollback authority: every recorded
     # original (moved files and reviewed reference backups), every placed
     # after-image and every edited live document must be its RECORDED native

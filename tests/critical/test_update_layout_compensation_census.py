@@ -136,6 +136,48 @@ def require_own_retained_journal(root: Path, result: dict, relative: str) -> Non
         raise AssertionError(f"rolled-back journal does not bind this project: {name}")
 
 
+def require_successor_residue(root: Path, result: dict) -> list[str]:
+    """Recompute the PARTIAL successor residue with the canonical decoders,
+    for exactly the successor steps the result's OWN retained envelope binds
+    (decoded by ``require_own_retained_journal`` first)."""
+    from literate_ai.adapters.project_layout_migration import (
+        _successor_residue,
+        layout_coordination,
+    )
+    from literate_ai.adapters.project_layout_output_owner import (
+        admit_output_config_residue,
+    )
+    from literate_ai.adapters.project_layout_update_envelope import (
+        COMPENSATED_PREFIX,
+        require_retired_compensated,
+    )
+
+    coordination = layout_coordination(root)
+    names = [
+        Path(entry).name
+        for entry in result.get("retained") or ()
+        if Path(entry).name.startswith(COMPENSATED_PREFIX)
+    ]
+    if len(names) != 1:
+        raise AssertionError("exactly one retained envelope is required")
+    require_own_retained_journal(
+        root,
+        result,
+        os.path.relpath(coordination.container / names[0], root).replace(os.sep, "/"),
+    )
+    envelope = require_retired_compensated(coordination, root, names[0])
+    journals = tuple(
+        (step["owner"], step["plan_identity"])
+        for step in envelope["steps"]
+        if step["owner"] != "metadata"
+    )
+    base = root / "litai"
+    admitted = _successor_residue(root, base, journals) | set(
+        admit_output_config_residue(root, base)
+    )
+    return sorted("litai/" + name for name in admitted)
+
+
 def census_delta(case, root: Path, before: dict, result: dict) -> list[str]:
     """Paths that differ from ``before`` outside the REPORTED retained set
     (the exact-census contract; spec for content's helper, see the log).
@@ -181,6 +223,17 @@ def census_delta(case, root: Path, before: dict, result: dict) -> list[str]:
         # ``compensated-update-*`` or ``rolled-back-*`` is refused).
         require_own_retained_journal(root, result, relative)
         subtrees.add(relative)
+    # PARTIAL compensation: the compensated successors' own retained
+    # journals inside the PRESERVED ``litai/`` are reported EXACTLY (path by
+    # path) and must equal what the canonical successor residue decoders
+    # admit for the successor steps THIS envelope bound; each is new. Exact
+    # paths only (never a prefix); anything else stays in the comparison.
+    residue = list(result.get("retained_residue") or [])
+    if residue:
+        case.assertEqual(residue, require_successor_residue(root, result), residue)
+        for path in residue:
+            case.assertNotIn(path, before, f"pre-existing residue reported: {path}")
+            exact.add(path)
     for row in result.get("retained_coordination") or []:
         for name in row.get("members", ()):
             member = f"{row['path']}/{name}"
@@ -309,12 +362,16 @@ class CoreCompensationCensusTests(LegacyFixture):
         self.assertEqual(rows[lifecycle]["members"], ["lifecycle.lock"])
         for path, row in rows.items():
             security = row["security"]
-            self.assertEqual((security["uid"], security["gid"]), (os.getuid(), os.getgid()))
+            self.assertEqual(
+                (security["uid"], security["gid"]), (os.getuid(), os.getgid())
+            )
             self.assertEqual(security["mode"], row["node"][2])
             self.assertIn("acl", security)
             witness = json.loads(Path(row["witness"]).read_bytes())
             if row["owner"] == "composer":
-                self.assertEqual(witness["created_coordination"][path]["node"], row["node"])
+                self.assertEqual(
+                    witness["created_coordination"][path]["node"], row["node"]
+                )
             else:
                 self.assertEqual(witness["rows"][path]["node"], row["node"])
         self.assertNotIn(_LINEAGE_LOCK, rows)
@@ -334,7 +391,8 @@ class CoreCompensationCensusTests(LegacyFixture):
 
         coordination = layout_coordination(self.root)
         (name,) = [
-            n for n in os.listdir(coordination.container)
+            n
+            for n in os.listdir(coordination.container)
             if n.startswith("compensated-update-")
         ]
         source = coordination.container / name
@@ -344,11 +402,13 @@ class CoreCompensationCensusTests(LegacyFixture):
         forged = {
             "application path": {**rows, "src/main.py": rows[lock]},
             "other project digest": {
-                **rows, ".litai-locks/" + "0" * 64 + "/lifecycle.lock": rows[lock]
+                **rows,
+                ".litai-locks/" + "0" * 64 + "/lifecycle.lock": rows[lock],
             },
             "wrong kind": {**rows, lock: {**rows[lock], "kind": "directory"}},
             "extra security field": {
-                **rows, lock: {**rows[lock], "security": {**rows[lock]["security"], "x": 1}}
+                **rows,
+                lock: {**rows[lock], "security": {**rows[lock]["security"], "x": 1}},
             },
             "security mode differs": {
                 **rows,
@@ -369,16 +429,24 @@ class CoreCompensationCensusTests(LegacyFixture):
                 value["identity"] = canonical_identity(value).uri
                 stage = coordination.container / "forge"
                 shutil.copytree(source, stage)
-                (stage / "envelope.json").write_bytes(canonical_json_bytes(value) + b"\n")
+                (stage / "envelope.json").write_bytes(
+                    canonical_json_bytes(value) + b"\n"
+                )
                 (stage / "compensated").write_bytes((value["identity"] + "\n").encode())
-                target = coordination.container / f"compensated-update-{stage.stat().st_ino}"
+                target = (
+                    coordination.container / f"compensated-update-{stage.stat().st_ino}"
+                )
                 stage.rename(target)
                 try:
                     if label == "control":
-                        require_retired_compensated(coordination, self.root, target.name)
+                        require_retired_compensated(
+                            coordination, self.root, target.name
+                        )
                         continue
                     with self.assertRaises(ProjectLayoutPlanError) as raised:
-                        require_retired_compensated(coordination, self.root, target.name)
+                        require_retired_compensated(
+                            coordination, self.root, target.name
+                        )
                     self.assertEqual(
                         raised.exception.code, "project.layout.recovery_conflict"
                     )
@@ -418,11 +486,12 @@ class CoreCompensationCensusTests(LegacyFixture):
         self.assertEqual(lineage.read_bytes(), b"foreign")
         kept = [
             path
-            for path in (self.root / "litai/.literate").rglob("*repository-lineage.lock")
+            for path in (self.root / "litai/.literate").rglob(
+                "*repository-lineage.lock"
+            )
             if path.lstat().st_ino == inode
         ]
         self.assertEqual(len(kept), 1, "the original stays in the owner journal")
-
 
     def test_foreign_member_in_a_created_directory_stays_visible(self):
         """Counter (Codex finding 1): a retained directory never hides its
@@ -514,7 +583,9 @@ class CoreCompensationCensusTests(LegacyFixture):
         self.assertFalse(os.path.lexists(lineage))  # never moved back
         kept = [
             path
-            for path in (self.root / "litai/.literate").rglob("*repository-lineage.lock")
+            for path in (self.root / "litai/.literate").rglob(
+                "*repository-lineage.lock"
+            )
             if path.lstat().st_ino == inode
         ]
         self.assertEqual(len(kept), 1)
@@ -774,8 +845,7 @@ class RenewCompensationCensusTests(unittest.TestCase):
         )
         stack.enter_context(
             patch(
-                "literate_ai.application.repository_lineage."
-                "resolve_repository_lineage",
+                "literate_ai.application.repository_lineage.resolve_repository_lineage",
                 lambda selection, _provider: self.lineage,
             )
         )
@@ -860,7 +930,6 @@ class RenewCompensationCensusTests(unittest.TestCase):
             [],
             "census differences outside the reported retained set",
         )
-
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX envelope fixture")
@@ -973,8 +1042,11 @@ class RetainedJournalAdmissionTests(unittest.TestCase):
                 foreign = self.relative(root, other["retained"][0])
                 with self.assertRaises(AssertionError):
                     require_own_retained_journal(
-                        root, {**result, "retained": [*result["retained"],
-                                                       *other["retained"]]},
+                        root,
+                        {
+                            **result,
+                            "retained": [*result["retained"], *other["retained"]],
+                        },
                         foreign,
                     )
                 with self.assertRaises(AssertionError):

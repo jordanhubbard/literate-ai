@@ -421,6 +421,13 @@ def bound_plan_identity(plan, token):
     normalization: ``framework_node`` -> the predecessor's planned token, the
     canonical plan identity RECOMPUTED (never copied)."""
     plan = decode_framework_authority_plan(plan)
+    if type(plan["framework_node"]) is not dict and type(token) is list:
+        # PARTIAL continuation: under the metadata owner's APPLIED link the
+        # bound token IS the native framework node; the normalization is
+        # then the identity, and only for EXACTLY this plan's node.
+        if token != plan["framework_node"]:
+            _fail("bound native framework token is not this plan's node")
+        return plan["plan_identity"]
     if type(plan["framework_node"]) is dict or type(token) is not dict:
         _fail("bound framework identity needs a native plan and a planned token")
     body = {
