@@ -523,6 +523,87 @@ class SharedParentStageTests(unittest.TestCase):
             )
         self.assertEqual(sorted(os.listdir(path)), ["after", "directories"])
 
+    def _swap_stage(self, stage, original):
+        nodes = {"original": stage.lstat().st_ino}
+        os.rename(stage, original)
+        stage.mkdir(mode=0o700)
+        nodes["foreign"] = stage.lstat().st_ino
+        return nodes
+
+    def _assert_swap_refused(self, nodes, stage, original, members=("after", "before")):
+        self.assertEqual(stage.lstat().st_ino, nodes["foreign"])
+        self.assertEqual(os.listdir(stage), [])  # the foreign node is untouched
+        self.assertEqual(stat.S_IMODE(stage.lstat().st_mode), 0o700)
+        self.assertEqual(original.lstat().st_ino, nodes["original"])
+        self.assertEqual(sorted(os.listdir(original)), sorted(members))
+
+    def test_codex_counter_stage_swapped_at_parent_close_is_never_written(self):
+        # Codex core15-stage-parent-counter.py, verbatim injection: a REAL
+        # substitution of the stage when the shared parent's descriptor is
+        # closed. No product function is patched.
+        parent, close, swapped = self.shared.lstat(), os.close, {}
+        original = self.base / "original"
+
+        def swap_at_close(fd):
+            try:
+                current = os.fstat(fd)
+                mine = (current.st_dev, current.st_ino) == (
+                    parent.st_dev,
+                    parent.st_ino,
+                )
+            except OSError:
+                mine = False
+            close(fd)
+            stages = list(self.shared.glob(".stage-*"))
+            if mine and not swapped and len(stages) == 1:
+                swapped.update(self._swap_stage(stages[0], original), path=stages[0])
+
+        with mock.patch.object(os, "close", swap_at_close):
+            try:
+                path, _parent, witnesses = filesystem.create_witnessed_staging(
+                    self.shared, ".stage-", ("before", "after")
+                )
+            except filesystem.DirectoryCreationCustodyError:
+                path = witnesses = None
+        self.assertTrue(swapped)
+        self._assert_swap_refused(swapped, swapped["path"], original)
+        if witnesses is not None:
+            # The swap came after the helper's last use of its descriptors:
+            # the caller's binding refuses before any path-based use.
+            with self.assertRaises(filesystem.DirectoryCreationCustodyError) as raised:
+                filesystem.require_stage_bound(path, witnesses)
+            self.assertEqual(
+                raised.exception.code, "project.layout.directory_creation_unproved"
+            )
+        self._assert_swap_refused(swapped, swapped["path"], original)
+
+    def test_stage_swapped_before_the_first_child_keeps_children_in_the_original(
+        self,
+    ):
+        real, swapped = os.mkdir, {}
+        original = self.base / "original"
+
+        def mkdir(name, mode=0o777, *, dir_fd=None):
+            if name == "before" and not swapped:
+                stages = list(self.shared.glob(".stage-*"))
+                swapped.update(self._swap_stage(stages[0], original), path=stages[0])
+            real(name, mode, dir_fd=dir_fd)
+
+        with mock.patch.object(filesystem.os, "mkdir", mkdir):
+            with self.assertRaises(filesystem.DirectoryCreationCustodyError) as raised:
+                filesystem.create_witnessed_staging(
+                    self.shared, ".stage-", ("before", "after")
+                )
+        self.assertEqual(
+            raised.exception.code, "project.layout.directory_creation_unproved"
+        )
+        # The child witness on the HELD stage sees the stage moved
+        # (IN_MOVE_SELF) and refuses at the first child, which was created
+        # in the ORIGINAL and is retained there; the foreign node is empty.
+        self._assert_swap_refused(
+            swapped, swapped["path"], original, members=("before",)
+        )
+
     def test_darwin_refuses_typed_before_creating_the_stage(self):
         calls = []
         with (
@@ -612,6 +693,83 @@ class WindowsSharedStageConstructionTests(unittest.TestCase):
         self.assertEqual(
             [call for call in self.kernel.calls if call[0] == "close"],
             [("close", 111)],
+        )
+
+
+class _StagingKernel:
+    """Mocked kernel for the Windows staging adapter: handles are allocated
+    per open/create; identities are distinct. CONSTRUCTION evidence only."""
+
+    def __init__(self):
+        self.next, self.identity, self.calls = 100, {}, []
+
+    def handle(self, identity):
+        self.next += 1
+        self.identity[self.next] = identity
+        return self.next
+
+    def open_reparse_aware(self, path, **sharing):
+        self.calls.append(("open", path))
+        return self.handle(("path", str(path)))
+
+    def file_identity(self, handle):
+        return self.identity[handle]
+
+    def close(self, handle):
+        self.calls.append(("close", handle))
+
+
+class WindowsStagingAdapterConstructionTests(unittest.TestCase):
+    """MOCKED KERNEL (NOT native Windows proof): the staging adapter creates
+    every child by ``NtCreateFile`` RELATIVE TO THE HELD STAGE HANDLE."""
+
+    def test_children_are_created_relative_to_the_held_stage_handle(self):
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(DirectoryCreationCustodyTests._remove, base)
+        kernel, created = _StagingKernel(), []
+
+        def nt_create_file(*arguments):
+            handle_out, _access, attributes = arguments[:3]
+            value = attributes._obj
+            name, root = value.name.contents.buffer, value.root
+            parent = base if not created else base / created[0][0]
+            if created:
+                self.assertEqual(root, created[0][1])  # the held stage handle
+            os.mkdir(parent / name)
+            handle = kernel.handle(("path", str(parent / name)))
+            created.append((name, handle))
+            handle_out._obj.value = handle
+            return 0
+
+        with (
+            mock.patch.object(filesystem, "_windows", lambda: True),
+            mock.patch(
+                "literate_ai.adapters.project_layout_held_controls._kernel",
+                lambda: kernel,
+            ),
+            mock.patch.object(filesystem, "_nt_create_file", lambda: nt_create_file),
+            mock.patch(
+                "literate_ai.adapters.project_layout_native_security."
+                "native_security_identity_of_handle",
+                lambda handle: {
+                    "kind": "nt",
+                    "handle_identity": kernel.identity[handle],
+                },
+            ),
+        ):
+            path, parent_node, witnesses = filesystem.create_witnessed_staging(
+                base, ".stage-", ("before", "after")
+            )
+        self.assertEqual([name for name, _h in created][1:], ["before", "after"])
+        self.assertEqual(path, base / created[0][0])
+        self.assertEqual(parent_node, ["path", str(base)])
+        self.assertEqual(set(witnesses), {".", "before", "after"})
+        stage_handle = created[0][1]
+        # The stage handle is closed only after every child was created.
+        closes = [call[1] for call in kernel.calls if call[0] == "close"]
+        self.assertLess(
+            max(closes.index(handle) for _n, handle in created[1:]),
+            closes.index(stage_handle),
         )
 
 
