@@ -34,6 +34,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from literate_ai._filesystem import stat_is_link_or_reparse
+from literate_ai.adapters.project_layout_observation import observable_state, observed
 from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
 from literate_ai.contracts import canonical_identity
 
@@ -81,7 +82,11 @@ class PlannedPredecessor:
             }
         ).uri
 
+    @observed("predecessor.require_current")
     def require_current(self) -> None:
+        """Re-prove the chain. Inside an observation this whole proof is ONE
+        owner call: a fresh OBSERVE re-runs it live (every link's own fresh
+        OBSERVE / full proof), never a recorded answer."""
         from literate_ai.adapters.retained_layout import RetainedLayoutError
 
         require_original_predecessor(self)
@@ -111,6 +116,9 @@ class PlannedPredecessor:
 
 
 _FIELDS = tuple(field.name for field in fields(PlannedPredecessor))
+# An issued predecessor is frozen and registry-bound: observations encode it
+# by identity (the record holds it alive), never by its callbacks.
+observable_state(PlannedPredecessor, reference=True)
 
 
 def _admissions():
@@ -604,6 +612,10 @@ def metadata_predecessor(root: Path, references: tuple[str, ...]):
     from literate_ai.adapters.project_layout_native_security import (
         native_security_identity,
     )
+    from literate_ai.adapters.project_layout_observation import (
+        current_identity,
+        recording,
+    )
     from literate_ai.adapters.project_layout_planning import _capture
     from literate_ai.projects import (
         ProjectConfigurationSnapshot,
@@ -612,7 +624,11 @@ def metadata_predecessor(root: Path, references: tuple[str, ...]):
     )
 
     root = Path(root).absolute()
-    plan, _coordination, content = _read_selection(root, references, False)
+    # The issue-time proof is recorded: its owner calls are M.OBSERVE (O_M0),
+    # everything else is the pure M.DERIVE whose identity this plan binds.
+    with recording() as record:
+        plan, _coordination, content = _read_selection(root, references, False)
+    observation = [record.observation(plan["plan_identity"])]
     if not plan["applicable"]:
         _fail("an inapplicable metadata plan issues no predecessor")
     if os.path.lexists(root / "litai"):
@@ -677,8 +693,13 @@ def metadata_predecessor(root: Path, references: tuple[str, ...]):
             raise ProjectLayoutPlanError(
                 "capture_changed", "the metadata predecessor's root changed"
             )
-        fresh, _, _ = _read_selection(root, references, False)
-        if fresh["plan_identity"] != identity:
+        # Fresh M.OBSERVE at this boundary; equal -> the issue-time DERIVE
+        # identity; else today's full _read_selection (its own errors).
+        fresh = current_identity(
+            observation,
+            lambda: _read_selection(root, references, False)[0]["plan_identity"],
+        )
+        if fresh != identity:
             raise ProjectLayoutPlanError(
                 "plan_stale", "the metadata predecessor's inputs changed"
             )

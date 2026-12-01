@@ -25,6 +25,8 @@ from literate_ai._filesystem import (
 )
 from literate_ai.adapters.builders._process import run_bounded_process
 from literate_ai.adapters.project_layout_held_controls import held_read
+from literate_ai.adapters.project_layout_observation import observed as _owner
+from literate_ai.adapters.project_layout_observation import observed_call as _owner_call
 from literate_ai.adapters.update_merge import UpdateBases
 from literate_ai.contracts import (
     CatalogImportsFile,
@@ -205,6 +207,7 @@ def legacy_framework_scopes(
     return tuple(sorted(scopes)), opaque
 
 
+@_owner("planning.legacy_provenance")
 def _legacy_provenance(
     root: Path, definition
 ) -> tuple[frozenset[str], str | None, dict[str, dict[str, Any]]]:
@@ -286,6 +289,12 @@ def _stamp(value: os.stat_result) -> tuple[int, ...]:
     )
 
 
+
+def _require_selected_directory(selected: Path) -> None:
+    """The selected start's directory custody (one read owner)."""
+    require_safe_directory(selected if selected.is_dir() else selected.parent)
+
+
 _CAPTURE_CHARGE = ContextVar("project_layout_capture_charge", default=None)
 
 
@@ -315,6 +324,7 @@ def charged_captures(charge):
         _CAPTURE_CHARGE.reset(token)
 
 
+@_owner("planning.capture")
 def _capture(
     root: Path,
     *,
@@ -600,6 +610,7 @@ def _json(contents: dict[str, bytes], relative: str) -> dict[str, Any]:
         ) from exc
 
 
+@_owner("planning.git_state")
 def _git_state(root: Path, *, pathspec: str | None = None) -> dict[str, str] | None:
     # Git itself resolves the applicable worktree. A canonical project may be
     # nested in a larger repository; absence of a local marker is not absence
@@ -812,7 +823,7 @@ def observe_project_layout(
             "a prospective observation has no applied owner lock custody",
         )
     selected = Path(start).absolute()
-    require_safe_directory(selected if selected.is_dir() else selected.parent)
+    _owner_call("planning.require_selected", _require_selected_directory, selected)
     native_framework = False
     if predecessor is not None:
         from literate_ai.adapters.project_layout_predecessor import (
@@ -831,18 +842,24 @@ def observe_project_layout(
             "litai" not in predecessor_created(predecessor)
             and not (
                 native_framework
-                and ProjectConfigurationStore.context(snapshot.root).framework_root
+                and _owner_call(
+                    "projects.context", ProjectConfigurationStore.context, snapshot.root
+                ).framework_root
                 == context.framework_root
             )
         ):
             _fail("predecessor_invalid", "predecessor does not create litai/")
     else:
-        snapshot = ProjectConfigurationStore.discover(selected)
+        snapshot = _owner_call(
+            "projects.discover", ProjectConfigurationStore.discover, selected
+        )
     if snapshot is None:
         _fail("project_missing", "no project authority found")
     root = snapshot.root
     if predecessor is None:
-        context = ProjectConfigurationStore.context(root)
+        context = _owner_call(
+            "projects.context", ProjectConfigurationStore.context, root
+        )
 
     def capture_git():
         state = _git_state(root)
@@ -859,7 +876,10 @@ def observe_project_layout(
         if predecessor is not None:
             predecessor.require_current()
             return True
-        return ProjectConfigurationStore.context(root) == context
+        return (
+            _owner_call("projects.context", ProjectConfigurationStore.context, root)
+            == context
+        )
 
     git_state, framework_git_state = capture_git()
     prefix = context.framework_root.relative_to(root).as_posix()
@@ -938,7 +958,7 @@ def observe_project_layout(
         # The root is live (bound by the predecessor's root custody); the
         # framework directory is CREATED with the predecessor's planned mode.
         modes = (
-            stat.S_IMODE(root.lstat().st_mode),
+            stat.S_IMODE(_owner_call("os.lstat", os.lstat, root).st_mode),
             predecessor_created(predecessor)["litai"]["mode"],
         )
     else:
@@ -948,7 +968,9 @@ def observe_project_layout(
             # convention); the LIVE binding is the one its currentness just
             # re-proved equal to the completed placement's.
             predecessor.require_current()
-            binding = ProjectConfigurationStore.context(root).directory_binding
+            binding = _owner_call(
+                "projects.context", ProjectConfigurationStore.context, root
+            ).directory_binding
         if binding is None:
             _fail("capture_changed", "project directory binding is unavailable")
         modes = (
@@ -1038,7 +1060,9 @@ def observe_project_layout(
 
         if context.framework_root == root:
             _fail("foreign_state", "owner lock custody needs the contained layout")
-        owner_locks = admit_metadata_owner_locks(
+        owner_locks = _owner_call(
+            "predecessor.admit_metadata_owner_locks",
+            admit_metadata_owner_locks,
             root, Path(lock_custody), observed, within=prefix or None
         )
 
@@ -1072,7 +1096,9 @@ def observe_project_layout(
     bases_path = prefix + ".literate/update-bases.json"
     if predecessor is not None:
         # Planned bytes of the checkpoint the predecessor creates.
-        bases = UpdateBases.from_observed(
+        bases = _owner_call(
+            "update_merge.bases_from_observed",
+            UpdateBases.from_observed,
             root,
             contents.get(bases_path),
             maximum_entries=8192,
@@ -1080,7 +1106,9 @@ def observe_project_layout(
             observe_once=True,
         )
     else:
-        bases = UpdateBases(root, observe_once=True)
+        bases = _owner_call(
+            "update_merge.bases", UpdateBases, root, observe_once=True
+        )
     if bases.original != contents.get(bases_path):
         _fail("capture_changed", "update provenance changed during capture")
     catalog_bases = bases.scopes["catalog"]
@@ -1090,7 +1118,12 @@ def observe_project_layout(
     if layout_path in contents:
         from literate_ai.adapters.retained_layout import resolve_structural_layout
 
-        layout = resolve_structural_layout(root, _json(contents, layout_path))
+        layout = _owner_call(
+            "retained_layout.resolve_structural_layout",
+            resolve_structural_layout,
+            root,
+            _json(contents, layout_path),
+        )
         implementation = layout.implementation_directory
     contained = context.framework_root != root
     native = baseline.profile == "native"
@@ -1404,7 +1437,9 @@ def observe_project_layout(
     ):
         _fail("capture_changed", "containment inputs changed during planning")
     if lock_custody is not None and (
-        admit_metadata_owner_locks(
+        _owner_call(
+            "predecessor.admit_metadata_owner_locks",
+            admit_metadata_owner_locks,
             root, Path(lock_custody), closing, within=prefix or None
         )
         != owner_locks

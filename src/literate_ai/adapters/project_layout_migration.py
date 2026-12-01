@@ -39,6 +39,8 @@ from literate_ai.adapters.project_layout_native_identity import (
 from literate_ai.adapters.project_layout_native_identity import (
     bind_native_identity_calls as _bind_native_identity_calls,
 )
+from literate_ai.adapters.project_layout_observation import observed as _owner
+from literate_ai.adapters.project_layout_observation import observed_call as _owner_call
 from literate_ai.adapters.project_layout_operation_custody import (
     hold_migration_namespaces,
 )
@@ -194,6 +196,7 @@ def _inside_git(root: Path) -> bool:
     return observed.returncode == 0 and observed.stdout.strip() == "true"
 
 
+@_owner("migration.layout_coordination")
 def layout_coordination(root: Path) -> LayoutCoordination:
     """Resolve the journal coordinate with the layout lease's own rule.
 
@@ -566,6 +569,7 @@ def bind_coordination_custody(namespace, coordination: LayoutCoordination) -> No
         namespace.hold_git_admin(coordination.container)
 
 
+@_owner("migration.require_worktree_members")
 def _require_worktree_members(root: Path, coordinates: tuple[str, ...]) -> None:
     gitlinks = set()
     if ProjectConfigurationStore.layout_metadata_directory(root) is not None or (
@@ -603,6 +607,7 @@ def _identity(content: bytes) -> str:
     return "sha256:" + hashlib.sha256(content).hexdigest()
 
 
+@_owner("migration.file")
 def _file(path: Path) -> tuple[list[int], bytes, int]:
     return read_migration_file(
         path, maximum_bytes=_MAX_FILE_BYTES, fail=_fail, stamp=_stamp
@@ -649,8 +654,12 @@ def _reference_framework_base_transition(root, files, rewritten, edits, document
         )
     checkpoint = ".literate/update-bases.json"
     old = original_record(checkpoint)
-    bases = UpdateBases.from_observed(
-        root, rewritten.get(checkpoint, old), observe_once=True
+    bases = _owner_call(
+        "update_merge.bases_from_observed",
+        UpdateBases.from_observed,
+        root,
+        rewritten.get(checkpoint, old),
+        observe_once=True,
     )
     initial = {row.path: row.identity.uri for row in baseline.files}
     imported = set()
@@ -691,7 +700,14 @@ def _documentation_edits(
     if len(approved) != len(requested):
         _fail("reference_authority", "duplicate reference approval")
     for document in sorted(
-        {project.agent_skill, *documentation_reference_files(project)}
+        {
+            project.agent_skill,
+            *_owner_call(
+                "projects.documentation_reference_files",
+                documentation_reference_files,
+                project,
+            ),
+        }
     ):
         if document.suffix.casefold() != ".md":
             continue
@@ -834,6 +850,7 @@ def _declared_placeholder_root(definition, name: str) -> bool:
     return definition.test_receipt == _LEGACY_RECEIPT
 
 
+@_owner("migration.charged_probe")
 def _charged(root: Path, relative: str, probe):
     """Charge the active operation ledger BEFORE one stat-family probe.
 
@@ -957,6 +974,16 @@ def _initializer_starter_oracle(root: Path, definition, files: dict) -> set[str]
     return {path}
 
 
+def _load_conversion_authority(root: Path):
+    """The conversion authority store's optional record (one read owner)."""
+    return FilesystemConversionAuthorityStore(root).load_optional()
+
+
+def _load_lineage(root: Path):
+    """The repository lineage store's record (one read owner)."""
+    return FilesystemRepositoryLineageStore(root).load()
+
+
 def _read_selection(
     root: Path,
     references: tuple[str, ...],
@@ -965,7 +992,9 @@ def _read_selection(
     place_release_policy: bool = False,
 ) -> tuple[dict, Path, dict]:
     inventory = plan_project_layout(root)
-    snapshot = ProjectConfigurationStore.discover(root)
+    snapshot = _owner_call(
+        "projects.discover", ProjectConfigurationStore.discover, root
+    )
     assert snapshot is not None
     root = snapshot.root
     coordination = layout_coordination(root)
@@ -986,7 +1015,7 @@ def _read_selection(
 
         plan, selection = plan_contained_catalog_continuation(root, references)
         return plan, coordination, {"catalog_continuation": selection}
-    if os.path.lexists(coordination.journal):
+    if _owner_call("os.path.lexists", os.path.lexists, coordination.journal):
         _fail("recovery_pending", "inspect or recover the existing migration journal")
     files = {item["path"]: item for item in inventory["members"]}
     required = _required_sources(files)
@@ -995,12 +1024,20 @@ def _read_selection(
             "migration_profile",
             "required retained-project producer records are missing",
         )
-    project = load_project(root)
+    project = _owner_call("projects.load_project", load_project, root)
     if required is _REQUIRED_SOURCES:
-        state = FilesystemConversionAuthorityStore(root).load_optional()
+        state = _owner_call(
+            "conversion_authority.load", _load_conversion_authority, root
+        )
         if state is None or state.project_id != snapshot.definition.project_id:
             _fail("migration_profile", "conversion authority does not own this project")
-        _require_qualified_parity(_load_retained_documents(project))
+        _require_qualified_parity(
+            _owner_call(
+                "retained_harness_receipts.load_retained_documents",
+                _load_retained_documents,
+                project,
+            )
+        )
     elif inventory.get("application_partition") != "generated":
         # Positive generated provenance is missing (for example a converted
         # project whose conversion records were lost): never bypass parity.
@@ -1009,11 +1046,11 @@ def _read_selection(
             "generated admission requires positive generated initializer "
             "provenance; converted provenance requires its conversion records",
         )
-    parent, lineage = FilesystemRepositoryLineageStore(root).load()
+    parent, lineage = _owner_call("repository_lineage.load", _load_lineage, root)
     if _IMPORTS in files:
         _contained_catalog_records(json.loads(_file(root / _IMPORTS)[1]))
     else:
-        bases = UpdateBases(root, observe_once=True)
+        bases = _owner_call("update_merge.bases", UpdateBases, root, observe_once=True)
         if (
             parent.mode.value != "root"
             or bases.scopes["catalog"]

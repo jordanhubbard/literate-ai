@@ -23,6 +23,7 @@ from literate_ai.projects import (
 )
 
 from .initialized_records import ProjectUpdateError as _ProjectUpdateError
+from .project_layout_observation import observable_state, observed
 
 CHECKPOINT = ".literate/update-bases.json"
 SCHEMA = "literate-ai/update-bases@1"
@@ -136,6 +137,7 @@ def _operation_charge():
     return _CAPTURE_CHARGE.get()
 
 
+@observed("update_merge.safe_path")
 def safe_path(
     root: Path, relative: str, custody: ObservedPathCustody | None = None
 ) -> Path:
@@ -740,3 +742,7 @@ def parse_resolutions(content: bytes, files):
         return selected
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise ProjectUpdateError("project.update_resolution_invalid", str(exc)) from exc
+
+
+# OBSERVE outcome encoding: an update-base decode's complete value state.
+observable_state(UpdateBases)
