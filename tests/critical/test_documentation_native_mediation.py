@@ -222,6 +222,49 @@ class MediatedObservationTests(_MediatedCase):
         with self.assertRaises(owner.DevelopmentEvidenceUnknown):
             custody.require_current()
 
+    def test_held_projection_refuses_an_actual_startup_input_mutation(self):
+        """The SAME held projection (no rebind): unchanged it stays current;
+        an ACTUAL mutation of a startup source it holds, after projection and
+        before acceptance, refuses. The runtime's startup sources are copied
+        (same approved bytes) so the mutation never touches the host."""
+        import dataclasses
+        import shutil
+
+        from literate_ai.adapters.roadmap_runtime import select_supported_runtime
+        from literate_ai.contracts.roadmap_unit import STARTUP_ARCHIVE_MODULES
+
+        runtime = select_supported_runtime(self.toolchain)
+        copy = self.tmp / "stdlib"
+        for _name, member in STARTUP_ARCHIVE_MODULES:
+            (copy / member).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(Path(runtime.stdlib_dir) / member, copy / member)
+        custody = hold_consumer_projection(
+            dataclasses.replace(runtime, stdlib_dir=str(copy)),
+            owner.DevelopmentEvidenceDeadline(60),
+            self.tmp,
+        )
+        self.addCleanup(custody.close)
+        custody.require_current()
+        custody.require_current()
+        with open(copy / STARTUP_ARCHIVE_MODULES[0][1], "ab") as handle:
+            handle.write(b"\n# drift\n")
+        with self.assertRaises(owner.DevelopmentEvidenceUnknown):
+            custody.require_current()
+
+    def test_held_projection_refuses_namespace_loss(self):
+        from literate_ai.adapters.roadmap_runtime import select_supported_runtime
+
+        custody = hold_consumer_projection(
+            select_supported_runtime(self.toolchain),
+            owner.DevelopmentEvidenceDeadline(60),
+            self.tmp,
+        )
+        self.addCleanup(custody.close)
+        custody.require_current()
+        custody.namespace.close()
+        with self.assertRaises(owner.DevelopmentEvidenceUnknown):
+            custody.require_current()
+
     def test_an_unmediated_subject_keeps_the_documentation_residuals(self):
         observed = observe_project_documentation_unit(
             self.project, toolchain=self.toolchain, timeout_seconds=600
