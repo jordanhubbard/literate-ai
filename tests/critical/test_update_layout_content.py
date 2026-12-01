@@ -1684,13 +1684,55 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
             ("project.layout.owner_planning_pending", "."),
             {(row.get("code"), row.get("path")) for row in layout["blockers"]},
         )
+        # The metadata owner's ISSUED applied predecessor is consumed by the
+        # successors' plan_after (int5 WIP); until every successor plans over
+        # it, the plan is not applicable and plain update writes nothing.
+        # WIP state, asserted exactly: the catalog owner plans its no-op over
+        # the applied link; the framework owner's typed refusal remains.
         self.assertFalse(layout["applicable"])
-        self.assertIn(
-            "project.layout.predecessor_unavailable",
-            {row.get("code") for row in layout["blockers"]},
+        steps = {step["owner"]: step for step in layout["steps"]}
+        self.assertEqual(
+            [row["kind"] for row in steps["catalog"]["effects"]], ["catalog-no-op"]
+        )
+        self.assertEqual(
+            [row["code"] for row in steps["framework"]["blockers"]],
+            ["project.layout.framework_source_changed"],
         )
         self.assertNotEqual(code, 0)
         self.assertEqual(secure_census(self.root), before)
+
+    def test_public_partial_metadata_prefix_resumes_and_completes(self):
+        """PUBLIC-PARTIAL POSITIVE (design §4.2): after the real metadata owner
+        applied ALONE, plain ``litai update`` plans every remaining owner over
+        the metadata owner's ISSUED applied predecessor and the bound apply
+        completes the containment, merging content in one envelope."""
+        from literate_ai.adapters import project_layout_update as composer
+
+        applied = self.apply_metadata()
+        self.assertEqual(composer.detect_layout_state(self.root).state, composer.PARTIAL)
+        code, value = self.invoke("update", str(self.root))
+        self.assertEqual(code, 0, value)
+        result = value["result"]
+        layout = result["layout"]
+        self.assertEqual(layout["state"], "partial", value)
+        self.assertTrue(layout["applicable"], layout["blockers"])
+        self.assertEqual(layout["steps"][0]["plan_identity"], applied["plan_identity"])
+        self.assertEqual(layout["steps"][-1]["owner"], "content")
+        code, value = self.invoke(
+            "update",
+            str(self.root),
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            result["update_plan_identity"],
+        )
+        self.assertEqual(code, 0, value)
+        self.assertEqual(value["result"]["status"], "applied", value)
+        self.assert_merged_and_moved()
+        self.assertIn(
+            composer.detect_layout_state(self.root).state,
+            {composer.CONTAINED, composer.NATIVE},
+        )
 
     def test_interrupted_envelope_is_recovered_by_update_recover(self):
         from unittest.mock import patch

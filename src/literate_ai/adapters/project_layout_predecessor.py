@@ -65,6 +65,11 @@ class PlannedPredecessor:
     # source namespaces its plan leaves for the finalization owner to close
     # (design §5.2 "finalization: planned with them"). Never a name list.
     components: object = ()
+    # PARTIAL continuation (design §4.2): an APPLIED link states the issuing
+    # owner's COMPLETED native placement (its canonical journal custody is
+    # ``_current``). It has no prospective effects: successors observe the
+    # live native state, re-proved through this link at every boundary.
+    applied: bool = False
 
     @property
     def identity(self) -> str:
@@ -227,8 +232,15 @@ def issue_predecessor(
     rewritten: dict | None = None,
     previous: PlannedPredecessor | None = None,
     components: tuple = (),
+    applied: bool = False,
 ) -> PlannedPredecessor:
     """Issue one predecessor from an owner's planner (internal to owners)."""
+    if applied is not True and applied is not False:
+        _fail("predecessor applied state must be a bool")
+    if applied and (created or contents or renamed or removed or rewritten or components):
+        _fail("an applied predecessor states no prospective effect")
+    if applied and previous is not None and not previous.applied:
+        _fail("an applied predecessor cannot follow a prospective one")
     if previous is not None:
         require_original_predecessor(previous)
         if previous.root != root:
@@ -255,6 +267,7 @@ def issue_predecessor(
         previous,
         current,
         _freeze(list(components)),
+        applied,
     )
     return _register(value)
 
@@ -351,6 +364,16 @@ def _apply_link(link, observations, contents, census) -> None:
         _census_add(census, path)
 
 
+def applied_root(predecessor) -> PlannedPredecessor | None:
+    """The chain's FIRST link when it is an APPLIED link (completed native
+    placement of the framework directory), else ``None``."""
+    require_original_predecessor(predecessor)
+    link = predecessor
+    while link.previous is not None:
+        link = link.previous
+    return link if link.applied else None
+
+
 def planned_directory_token(predecessor, path: str) -> dict:
     """Public, plain token of a directory the chain CREATES (no native node).
 
@@ -361,6 +384,16 @@ def planned_directory_token(predecessor, path: str) -> dict:
     link = predecessor
     while link is not None and path not in link.created:
         link = link.previous
+    if link is None:
+        applied = applied_root(predecessor)
+        if applied is not None and path == "litai":
+            # The completed placement's NATIVE framework directory, re-proved
+            # current through the applied link (journal custody) first.
+            from literate_ai.adapters.exclusive_directory import directory_node
+
+            applied.require_current()
+            node = tuple(directory_node(applied.root / path))
+            return {"applied": applied.identity, "node": list(node)}
     if link is None or link.created[path]["kind"] != "directory":
         _fail(f"not a planned predecessor directory: {path}")
     return {"planned": link.identity, "mode": link.created[path]["mode"]}

@@ -804,6 +804,7 @@ def observe_project_layout(
         )
     selected = Path(start).absolute()
     require_safe_directory(selected if selected.is_dir() else selected.parent)
+    native_framework = False
     if predecessor is not None:
         from literate_ai.adapters.project_layout_predecessor import (
             require_original_predecessor,
@@ -814,9 +815,16 @@ def observe_project_layout(
         snapshot, context = predecessor.snapshot, predecessor.context
         if selected != snapshot.root:
             _fail("predecessor_invalid", "predecessor belongs to another project")
-        if (
-            context.framework_root != snapshot.root / "litai"
-            or "litai" not in predecessor_created(predecessor)
+        from literate_ai.adapters.project_layout_predecessor import applied_root
+
+        native_framework = applied_root(predecessor) is not None
+        if context.framework_root != snapshot.root / "litai" or (
+            "litai" not in predecessor_created(predecessor)
+            and not (
+                native_framework
+                and ProjectConfigurationStore.context(snapshot.root).framework_root
+                == context.framework_root
+            )
         ):
             _fail("predecessor_invalid", "predecessor does not create litai/")
     else:
@@ -829,7 +837,7 @@ def observe_project_layout(
 
     def capture_git():
         state = _git_state(root)
-        if predecessor is not None:
+        if predecessor is not None and not native_framework:
             return state, _prospective_framework_git_state(root, state)
         return (
             state,
@@ -917,7 +925,7 @@ def observe_project_layout(
             _fail(
                 "capture_changed", "contained authority changed before curated capture"
             )
-    if predecessor is not None:
+    if predecessor is not None and not native_framework:
         # The root is live (bound by the predecessor's root custody); the
         # framework directory is CREATED with the predecessor's planned mode.
         modes = (
@@ -926,6 +934,12 @@ def observe_project_layout(
         )
     else:
         binding = context.directory_binding
+        if native_framework:
+            # The applied link's context carries no binding (chain
+            # convention); the LIVE binding is the one its currentness just
+            # re-proved equal to the completed placement's.
+            predecessor.require_current()
+            binding = ProjectConfigurationStore.context(root).directory_binding
         if binding is None:
             _fail("capture_changed", "project directory binding is unavailable")
         modes = (

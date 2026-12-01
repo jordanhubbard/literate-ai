@@ -483,6 +483,65 @@ class OwnerStep:
         return False
 
 
+def _completed_predecessor(root: Path, custody: dict):
+    """The metadata owner ISSUES, through the same predecessor registry as a
+    fresh plan, an APPLIED link for its COMPLETED native placement: no
+    prospective effect, bound to the completed journal's own plan identity,
+    the live root node and the contained snapshot/context. Its currentness is
+    the ORIGINAL owner's full completed custody (canonical journal, intent
+    bytes, journal/litai/created-directory nodes, every retired original and
+    after-image by recorded node/bytes/mode) re-proved EQUAL, plus the same
+    project authority bytes and context."""
+    from literate_ai.adapters.exclusive_directory import directory_node
+    from literate_ai.adapters.project_layout_migration import (
+        completed_metadata_placement,
+    )
+    from literate_ai.adapters.project_layout_predecessor import issue_predecessor
+
+    snapshot = ProjectConfigurationStore.discover(root)
+    if snapshot is None or snapshot.root != root:
+        _fail("predecessor_invalid", "completed placement lost its project")
+    live = ProjectConfigurationStore.context(root)
+    if live.framework_root != root / "litai" or live.directory_binding is None:
+        _fail("predecessor_invalid", "completed placement is not contained")
+    # The chain's context convention (every issued link): the framework root
+    # with NO live binding; observers take the live binding only through this
+    # link's currentness (``live`` re-proved equal below).
+    from literate_ai.projects import ProjectContext
+
+    context = ProjectContext(root, live.framework_root, None)
+    expected = dict(custody)
+    root_node = tuple(directory_node(root))
+
+    def current():
+        if completed_metadata_placement(root) != expected:
+            _fail("plan_stale", "the completed metadata placement changed")
+        again = ProjectConfigurationStore.discover(root)
+        if (
+            again is None
+            or again.content != snapshot.content
+            or ProjectConfigurationStore.context(root) != live
+            or tuple(directory_node(root)) != root_node
+        ):
+            _fail("plan_stale", "the completed placement's project changed")
+
+    current()
+    return issue_predecessor(
+        owner="metadata",
+        plan_identity=custody["plan_identity"],
+        root=root,
+        root_node=root_node,
+        created={},
+        contents={},
+        renamed={},
+        removed={},
+        snapshot=snapshot,
+        context=context,
+        current=current,
+        applied=True,
+    )
+
+
 class MetadataStep(OwnerStep):
     """The metadata owner (``project_layout_migration``), proof P1/P6/D."""
 
@@ -590,7 +649,7 @@ class MetadataStep(OwnerStep):
             True,
             (),
             {"already_applied": custody, "move": {}, "held": []},
-            None,
+            _completed_predecessor(Path(root), custody),
         )
 
     def apply(self, root: Path, plan: StepPlan, decisions: dict) -> dict:
