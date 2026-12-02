@@ -32,6 +32,7 @@ import struct
 from pathlib import Path
 
 from literate_ai._filesystem import stat_is_link_or_reparse
+from literate_ai.adapters.project_layout_filesystem import charge_access
 from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
 
 _SE_SELF_RELATIVE = 0x8000
@@ -191,6 +192,7 @@ def native_security_identity(path: Path, *, descriptor=None) -> dict:
     returns ``(owner, group, control, raw_dacl_bytes_or_None)``.
     """
     path = Path(path)
+    charge_access(path)
     node = path.lstat()
     if stat_is_link_or_reparse(node) or not (
         stat.S_ISREG(node.st_mode) or stat.S_ISDIR(node.st_mode)

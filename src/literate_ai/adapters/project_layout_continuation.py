@@ -22,6 +22,10 @@ from literate_ai.adapters.exclusive_directory import directory_node
 from literate_ai.adapters.project_layout_component_transition import (
     require_original_inherited_component_transition as _admit_inherited_component,
 )
+from literate_ai.adapters.project_layout_filesystem import (
+    charge_access,
+    charged_lexists,
+)
 from literate_ai.adapters.project_layout_held_controls import (
     held_view,
     registered,
@@ -200,7 +204,7 @@ def _entries(plan):
 
 def _view(path):
     require_safe_directory(path.parent, allow_missing=True)
-    if not os.path.lexists(path):
+    if not charged_lexists(path):
         return None
     node, content, mode = _owner()._file(path)
     return node, _owner()._identity(content), mode
@@ -302,12 +306,15 @@ def _directory_inventory(selection, entries):
 
 
 def _names(path):
+    charge_access(path)
     require_safe_directory(path)
     with os.scandir(path) as children:
         result = set()
         for entry in children:
             if len(result) >= _MAX_ENTRIES + 5:
                 _fail("entry_limit", "catalog journal directory exceeds limit")
+            # Each listed child is charged before any caller touches it.
+            charge_access(Path(path) / entry.name)
             result.add(entry.name)
         return result
 
@@ -841,7 +848,7 @@ def _coordination_view(path):
     from literate_ai._filesystem import stat_is_link_or_reparse
 
     require_safe_directory(path.parent, allow_missing=True)
-    if not os.path.lexists(path):
+    if not charged_lexists(path):
         return None
     before = path.lstat()
     if (
@@ -1200,7 +1207,7 @@ def marker_present(journal, intent, name):
         # The marker binds THIS intent: its document must be the owner node.
         _fail("recovery_conflict", "catalog intent is not its owner-issued node")
     path = journal / name
-    if not os.path.lexists(path):
+    if not charged_lexists(path):
         return False
     content = _owner()._file(path)[1]
     if intent["schema"] != _JOURNAL_V3:
@@ -2523,7 +2530,7 @@ def admit_catalog_residue(root, base, expected):
     """
     root, base = Path(root), Path(base)
     journal = base / ".literate" / journal_path(root, expected).name
-    if not os.path.lexists(journal):
+    if not charged_lexists(journal):
         return set()
     journal, intent = _decode_intent(root, expected, journal)
     if intent["schema"] != _JOURNAL_V3:
@@ -2565,7 +2572,7 @@ def admit_catalog_residue(root, base, expected):
         )
     for row in intent["entries"].values():
         path = journal / "after" / row["slot"]
-        if not os.path.lexists(path):
+        if not charged_lexists(path):
             continue
         if not _matches(_view(path), row, original=False):
             _fail("recovery_conflict", "catalog residue payload is not its node")
@@ -2579,7 +2586,7 @@ def admit_catalog_residue(root, base, expected):
         admitted.add("history/" + row["slot"])
     for row in intent["new_directories"].values():
         path = journal / "directories" / row["slot"]
-        if not os.path.lexists(path):
+        if not charged_lexists(path):
             continue
         same(path, row["node"], witnesses["directories"][row["slot"]], directory=True)
         if _names(path):
@@ -2587,7 +2594,7 @@ def admit_catalog_residue(root, base, expected):
         admitted.add("directories/" + row["slot"])
     for row in intent["coordination"].values():
         path = journal / "coordination" / row["slot"]
-        if row["preexisting"] or not os.path.lexists(path):
+        if row["preexisting"] or not charged_lexists(path):
             continue
         if not _coord_matches(_coordination_view(path), row):
             _fail("recovery_conflict", "catalog residue coordination slot differs")
@@ -2602,7 +2609,7 @@ def admit_catalog_residue(root, base, expected):
     retained = set()
     for path, row in intent["coordination"].items():
         live = base / local(path)
-        if row["preexisting"] or not os.path.lexists(live):
+        if row["preexisting"] or not charged_lexists(live):
             continue
         if not _coord_matches(_coordination_view(live), row):
             _fail("recovery_conflict", "catalog residue coordination differs")
@@ -2614,7 +2621,7 @@ def admit_catalog_residue(root, base, expected):
         reverse=True,
     ):
         live = base / local(path)
-        if not os.path.lexists(live):
+        if not charged_lexists(live):
             continue
         same(live, row["node"], witnesses["directories"][row["slot"]], directory=True)
         if not {f"{local(path)}/{name}" for name in _names(live)} <= retained:

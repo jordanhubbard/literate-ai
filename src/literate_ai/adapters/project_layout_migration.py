@@ -28,6 +28,7 @@ from literate_ai.adapters.exclusive_directory import (
 )
 from literate_ai.adapters.forward_skill_placement import plan_forward_skill_placement
 from literate_ai.adapters.project_layout_filesystem import (
+    charge_access,
     flush_migration_directory,
     read_migration_file,
     write_migration_file,
@@ -207,6 +208,11 @@ def layout_coordination(root: Path) -> LayoutCoordination:
     never creates anything.
     """
     root = Path(root)
+    # Inside a ``charging_reads`` ledger (a decoder re-resolving the
+    # coordinate), the root, its Git marker probe and the container probe
+    # are charged before they happen.
+    for probe in (root, root / ".git", root / ROOT_COORDINATION):
+        charge_access(probe)
     require_safe_directory(root)
     # S4: the POSIX-only gate is removed; Windows writers run under
     # ``hold_migration_namespaces`` custody bound by ``bind_coordination_custody``.
@@ -519,6 +525,7 @@ def _require_rolled_back(coordination: LayoutCoordination, name: str) -> dict:
     try:
         if not name.startswith("rolled-back-"):
             raise ValueError("not a rolled-back journal")
+        charge_access(path)
         require_safe_directory(path)
         if str(path.lstat().st_ino) != name.removeprefix("rolled-back-"):
             raise ValueError("rolled-back journal was replaced")
@@ -580,17 +587,20 @@ def retained_recovery_history(
     ledger's bound) propagates; it is never swallowed as a decoder
     rejection.
 
-    Custody: the container is walked ONCE before any decoder runs, through
-    held no-follow directory descriptors (``_open_readonly_directory_component``
-    openat with ``O_NOFOLLOW``, ``scandir`` on the held fd, ``fstatat``
-    without following): every node is charged before any access to it, a
-    symlink is recorded and never descended, and a directory swapped for a
-    link refuses typed. At most ``limit`` nodes are walked (each charged
-    node counts; no read-ahead). The same walk runs again after the
-    decoders; any difference (a node added, removed or replaced meanwhile)
-    refuses typed, so a decoder access to a node the first walk did not
-    charge never yields an admission."""
-    from literate_ai._filesystem import _open_readonly_directory_component
+    Custody: the container is walked ONCE before any decoder runs
+    (``_walk_recovery_history``: POSIX held no-follow descriptors, or on
+    Windows the held NT namespace of ``project_layout_historical_native``):
+    every node is charged before any access to it, a link or reparse point is
+    recorded and never descended, and a directory swapped for a link refuses
+    typed. At most ``limit`` nodes are walked (each charged node counts; no
+    read-ahead). The decoders then run inside ``charging_reads``: every
+    original read owner they use charges AT ACCESS (``charge_access``: file
+    reads, stat-family probes including ABSENT names, listings, and each
+    listed child before it is touched), so a node that appears after the
+    walk is charged before any stat, open or listing of it. The same walk
+    runs again after the decoders; any difference (a node added, removed or
+    replaced meanwhile) refuses typed, so such a node never yields an
+    admission either."""
     from literate_ai.adapters.project_layout_filesystem import charging_reads
     from literate_ai.adapters.project_layout_output_owner import (
         admit_output_config_residue,
@@ -632,81 +642,27 @@ def retained_recovery_history(
             else str(path)
         )
 
-    def drift(message: str):
-        return ProjectLayoutPlanError("framework_source_changed", message)
+    drift = _history_drift
 
     def walk(base: str) -> dict:
         """One held, no-follow, charged walk of the container: ``{relative:
-        native facts}`` for every node below it."""
+        native facts}`` for every node below it (POSIX descriptors or the
+        held NT namespace)."""
         counted = [0]
-        facts: dict = {}
 
-        def descend(descriptor: int, relative: str) -> None:
-            with os.scandir(descriptor) as stream:
-                for child in stream:
-                    counted[0] += 1
-                    if counted[0] > limit:
-                        exc = ProjectLayoutPlanError(
-                            "reference_consumers_unresolved",
-                            "retained recovery history exceeds its node bound "
-                            f"of {limit}",
-                        )
-                        refused.append(exc)
-                        raise exc
-                    path = f"{relative}/{child.name}"
-                    charge(path)
-                    info = os.stat(child.name, dir_fd=descriptor, follow_symlinks=False)
-                    if not stat.S_ISDIR(info.st_mode):
-                        facts[path] = (
-                            info.st_dev,
-                            info.st_ino,
-                            info.st_mode,
-                            info.st_size,
-                            info.st_mtime_ns,
-                        )
-                        continue
-                    try:
-                        held, opened = _open_readonly_directory_component(
-                            descriptor, child.name
-                        )
-                    except (OSError, RuntimeError) as exc:
-                        raise drift(
-                            f"retained recovery history node changed: {path}"
-                        ) from exc
-                    try:
-                        if (opened.st_dev, opened.st_ino) != (
-                            info.st_dev,
-                            info.st_ino,
-                        ):
-                            raise drift(
-                                f"retained recovery history node replaced: {path}"
-                            )
-                        facts[path] = (opened.st_dev, opened.st_ino, opened.st_mode)
-                        descend(held, path)
-                    finally:
-                        os.close(held)
+        def step(path: str) -> None:
+            # Counted and charged BEFORE the node is stat'ed or opened.
+            counted[0] += 1
+            if counted[0] > limit:
+                exc = ProjectLayoutPlanError(
+                    "reference_consumers_unresolved",
+                    f"retained recovery history exceeds its node bound of {limit}",
+                )
+                refused.append(exc)
+                raise exc
+            charge(path)
 
-        charge(".")
-        try:
-            top, _ = _open_readonly_directory_component(None, str(root))
-        except (OSError, RuntimeError) as exc:
-            raise drift("the project root could not be held") from exc
-        try:
-            charge(base)
-            try:
-                held, opened = _open_readonly_directory_component(top, base)
-            except FileNotFoundError:
-                return {}
-            except (OSError, RuntimeError) as exc:
-                raise drift("the layout coordinate could not be held") from exc
-            try:
-                facts[base] = (opened.st_dev, opened.st_ino, opened.st_mode)
-                descend(held, base)
-            finally:
-                os.close(held)
-        finally:
-            os.close(top)
-        return facts
+        return _walk_recovery_history(root, base, step=step, charge=charge)
 
     try:
         coordination = layout_coordination(root)
@@ -787,6 +743,167 @@ def retained_recovery_history(
         for path, identity in admitted.items()
         if path in walked and stat.S_ISREG(walked[path][2])
     }
+
+
+def _history_drift(message: str) -> ProjectLayoutPlanError:
+    return ProjectLayoutPlanError("framework_source_changed", message)
+
+
+def _walk_recovery_history(root: Path, base: str, *, step, charge) -> dict:
+    """The custody walk of ``retained_recovery_history``. ``charge(".")`` and
+    ``charge(base)`` precede holding the root and the container;
+    ``step(relative)`` counts and charges each node below it before it is
+    stat'ed or opened. A missing container is ``{}``. POSIX holds no-follow
+    directory descriptors; Windows has no portable ``openat``/``fstatat``/
+    ``scandir(fd)`` (the reason ``require_safe_directory`` branches), so it
+    walks the held NT namespace instead (never a POSIX-only primitive)."""
+    from literate_ai.adapters import project_layout_historical_native as native
+
+    if native.windows():
+        return _walk_recovery_history_nt(root, base, step=step, charge=charge)
+    return _walk_recovery_history_posix(root, base, step=step, charge=charge)
+
+
+def _walk_recovery_history_posix(root: Path, base: str, *, step, charge) -> dict:
+    """Held no-follow descriptors: ``openat(O_NOFOLLOW)``, ``scandir`` on the
+    held fd and ``fstatat`` without following."""
+    from literate_ai._filesystem import _open_readonly_directory_component
+
+    facts: dict = {}
+
+    def descend(descriptor: int, relative: str) -> None:
+        with os.scandir(descriptor) as stream:
+            for child in stream:
+                path = f"{relative}/{child.name}"
+                step(path)
+                info = os.stat(child.name, dir_fd=descriptor, follow_symlinks=False)
+                if not stat.S_ISDIR(info.st_mode):
+                    facts[path] = (
+                        info.st_dev,
+                        info.st_ino,
+                        info.st_mode,
+                        info.st_size,
+                        info.st_mtime_ns,
+                    )
+                    continue
+                try:
+                    held, opened = _open_readonly_directory_component(
+                        descriptor, child.name
+                    )
+                except (OSError, RuntimeError) as exc:
+                    raise _history_drift(
+                        f"retained recovery history node changed: {path}"
+                    ) from exc
+                try:
+                    if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                        raise _history_drift(
+                            f"retained recovery history node replaced: {path}"
+                        )
+                    facts[path] = (opened.st_dev, opened.st_ino, opened.st_mode)
+                    descend(held, path)
+                finally:
+                    os.close(held)
+
+    charge(".")
+    try:
+        top, _ = _open_readonly_directory_component(None, str(root))
+    except (OSError, RuntimeError) as exc:
+        raise _history_drift("the project root could not be held") from exc
+    try:
+        charge(base)
+        try:
+            held, opened = _open_readonly_directory_component(top, base)
+        except FileNotFoundError:
+            return {}
+        except (OSError, RuntimeError) as exc:
+            raise _history_drift("the layout coordinate could not be held") from exc
+        try:
+            facts[base] = (opened.st_dev, opened.st_ino, opened.st_mode)
+            descend(held, base)
+        finally:
+            os.close(held)
+    finally:
+        os.close(top)
+    return facts
+
+
+def _walk_recovery_history_nt(root: Path, base: str, *, step, charge) -> dict:
+    """The held NT namespace (``project_layout_historical_native``): every
+    directory is opened AS ITSELF (``FILE_FLAG_OPEN_REPARSE_POINT``, a
+    reparse point refuses) and held WITHOUT delete sharing, so no held
+    component can be renamed, deleted or replaced by a junction while its
+    children are read; children are STREAMED from the held directory
+    (``FindFirstFileW``/``FindNextFileW``, no read-ahead, the held identity
+    re-bound around the enumeration) and each child is ``lstat``'ed by its
+    name below the held directory; a child directory's handle identity must
+    be the node its ``lstat`` named. Native failures refuse typed."""
+    from contextlib import closing
+
+    from literate_ai._filesystem import stat_is_link_or_reparse
+    from literate_ai.adapters import project_layout_historical_native as native
+
+    code = "framework_source_changed"
+    facts: dict = {}
+
+    def descend(held, relative: str) -> None:
+        with closing(native.children(held, code=code)) as stream:
+            for name in stream:
+                path = f"{relative}/{name}"
+                step(path)
+                info = native.entry(held, name)
+                if info is None:
+                    raise _history_drift(
+                        f"retained recovery history node changed: {path}"
+                    )
+                if stat_is_link_or_reparse(info) or not stat.S_ISDIR(info.st_mode):
+                    facts[path] = (
+                        info.st_dev,
+                        info.st_ino,
+                        info.st_mode,
+                        info.st_size,
+                        info.st_mtime_ns,
+                    )
+                    continue
+                try:
+                    child = native.open_node(
+                        held.path / name, directory=True, code=code
+                    )
+                except OSError as exc:
+                    raise _history_drift(
+                        f"retained recovery history node changed: {path}"
+                    ) from exc
+                try:
+                    if child.identity != native.stat_identity(info):
+                        raise _history_drift(
+                            f"retained recovery history node replaced: {path}"
+                        )
+                    facts[path] = (info.st_dev, info.st_ino, info.st_mode)
+                    descend(child, path)
+                finally:
+                    native.close(child)
+
+    charge(".")
+    try:
+        top = native.open_node(root, directory=True, code=code)
+    except OSError as exc:
+        raise _history_drift("the project root could not be held") from exc
+    try:
+        charge(base)
+        try:
+            held = native.open_node(top.path / base, directory=True, code=code)
+        except FileNotFoundError:
+            return {}
+        except OSError as exc:
+            raise _history_drift("the layout coordinate could not be held") from exc
+        try:
+            opened = native.stat_of(held, code=code)
+            facts[base] = (opened.st_dev, opened.st_ino, opened.st_mode)
+            descend(held, base)
+        finally:
+            native.close(held)
+    finally:
+        native.close(top)
+    return facts
 
 
 def _recovery_journal_rows(
@@ -3554,6 +3671,7 @@ def _load_journal(
     coordination: LayoutCoordination, expected: str, journal: Path | None = None
 ) -> tuple[Path, dict]:
     journal = coordination.journal if journal is None else journal
+    charge_access(journal)
     if not journal.is_dir():
         _fail("recovery_unavailable", "no retained migration intent exists")
     try:

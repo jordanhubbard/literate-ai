@@ -44,6 +44,36 @@ def charging_reads(hook):
         _READ_CHARGE.reset(token)
 
 
+def charge_access(path) -> None:
+    """Charge ONE access to ``path`` (a stat-family probe, a listing, an
+    open or a read; an ABSENT name included) to the active ``charging_reads``
+    ledger BEFORE it happens. The original read owners call this at access,
+    so a node that appeared after any earlier walk is charged before it is
+    touched. No ledger (the default): nothing happens."""
+    hook = _READ_CHARGE.get()
+    if hook is not None:
+        hook(Path(path))
+
+
+def charged_lexists(path) -> bool:
+    """``os.path.lexists`` charged first (absent-name probes included)."""
+    charge_access(path)
+    return os.path.lexists(path)
+
+
+def charged_listdir(path) -> list[str]:
+    """``os.listdir`` charged at access: the directory before the listing,
+    then EACH listed child before the caller can touch it (a child that
+    appeared after an earlier walk is charged here, before its first
+    stat, open or listing)."""
+    charge_access(path)
+    names = os.listdir(path)
+    if _READ_CHARGE.get() is not None:
+        for name in names:
+            charge_access(Path(path) / name)
+    return names
+
+
 def _windows():
     return os.name == "nt"
 
@@ -94,9 +124,7 @@ def _read(path, *, maximum_bytes, fail, stamp):
 def read_migration_file(path: Path, *, maximum_bytes, fail, stamp):
     """Return the existing wire identity; add native Windows custody, not a new ID."""
     path = Path(path)
-    hook = _READ_CHARGE.get()
-    if hook is not None:
-        hook(path)
+    charge_access(path)
     if not _windows():
         return _read(path, maximum_bytes=maximum_bytes, fail=fail, stamp=stamp)
     from literate_ai._cache_lock import _Kernel32Windows

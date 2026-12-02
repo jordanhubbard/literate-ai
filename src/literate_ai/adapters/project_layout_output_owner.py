@@ -43,6 +43,9 @@ from literate_ai.adapters.exclusive_directory import (
     publish_directory_between_owned_parents_exclusive,
 )
 from literate_ai.adapters.project_layout_filesystem import (
+    charge_access,
+    charged_lexists,
+    charged_listdir,
     flush_migration_directory,
     write_migration_file,
 )
@@ -113,10 +116,11 @@ def _fail(suffix: str, message: str) -> None:
 
 
 def _exists(path: Path) -> bool:
-    return os.path.lexists(path)
+    return charged_lexists(path)
 
 
 def _file_node(path: Path) -> list[int]:
+    charge_access(path)
     node = path.lstat()
     if (
         stat_is_link_or_reparse(node)
@@ -1834,7 +1838,7 @@ def _issued_records(
     from literate_ai.adapters.project_layout_migration import _file
     from literate_ai.contracts.paths import canonical_relative_posix_path
 
-    names = sorted(os.listdir(directory))
+    names = sorted(charged_listdir(directory))
     if len(names) > 2 * _MAX_CUSTODY_RECORDS:
         _fail("recovery_conflict", "output/config custody records exceed the bound")
     sequences: dict[int, set[str]] = {}
@@ -1897,6 +1901,7 @@ def _issued_records(
 
 
 def _read_bounded_file(path: Path) -> bytes:
+    charge_access(path)
     node = path.lstat()
     if (
         stat_is_link_or_reparse(node)
@@ -1957,7 +1962,7 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
     )
     from literate_ai.adapters.project_layout_rolled_back import chain
 
-    for journal in sorted(literate.iterdir()):
+    for journal in sorted(literate / name for name in charged_listdir(literate)):
         canonical = journal.name.split(_CHAIN_INFIX, 1)[0]
         if not _JOURNAL_NAME.fullmatch(canonical):
             continue
@@ -1978,7 +1983,7 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
         intent = _load_intent(journal, root, identity)
         if _node(journal, "directory") != intent["journal_node"]:
             _fail("recovery_conflict", "the output/config journal was replaced")
-        names = set(os.listdir(journal))
+        names = set(charged_listdir(journal))
         required = {"intent.json", _RETIRED, _LOCKS, _CUSTODY, _CREATED}
         if not required <= names <= _JOURNAL_MEMBERS:
             _fail("recovery_conflict", "output/config journal membership differs")
@@ -2006,13 +2011,14 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
                 _fail("recovery_conflict", "invalid retired lock record")
 
         def issued_at(path: Path, allowed, by_node=by_node) -> None:
+            charge_access(path)
             node = path.lstat()
             record = by_node.get((node.st_dev, node.st_ino, node.st_mode))
             if record is None or not allowed(record):
                 _fail("foreign_state", f"{path.name} has no owner-issued custody here")
             _require_issued(path, record)
 
-        custody = sorted(os.listdir(journal / _CUSTODY))
+        custody = sorted(charged_listdir(journal / _CUSTODY))
         if len(custody) > _MAX_CUSTODY_RECORDS:
             _fail("recovery_conflict", "custody area exceeds its bound")
         for member in custody:
@@ -2030,7 +2036,7 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
             for row in retired_rows
             if type(row) is dict and row.get("state") == "retired"
         }
-        locks = sorted(os.listdir(journal / _LOCKS))
+        locks = sorted(charged_listdir(journal / _LOCKS))
         if len(locks) > 2 * _MAX_LOCK_ENTRIES:
             _fail("recovery_conflict", "retired lock area exceeds its bound")
         for member in locks:
@@ -2049,7 +2055,7 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
                 _fail("recovery_conflict", "invalid retired lock row")
             if _node(path, row["kind"]) != _vector(row.get("node")):
                 _fail("foreign_state", f"retired lock {member} was replaced")
-            if row["kind"] == "directory" and os.listdir(path):
+            if row["kind"] == "directory" and charged_listdir(path):
                 _fail(
                     "foreign_state", f"retired lock directory {member} gained members"
                 )
@@ -2060,13 +2066,13 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
             for effect in intent["plan"]["effects"]
             if effect["kind"] == "retire-directory"
         ]
-        for member in sorted(os.listdir(journal / _RETIRED)):
+        for member in sorted(charged_listdir(journal / _RETIRED)):
             path = journal / _RETIRED / member
             if not retire or member != CODEGRAPH_DIRECTORY:
                 _fail("foreign_state", f"unexpected retired member {member}")
             if _node(path, "directory") != retire[0]["node"]:
                 _fail("foreign_state", "the retired CodeGraph directory was replaced")
-            for inner in sorted(os.listdir(path)):
+            for inner in sorted(charged_listdir(path)):
                 issued_at(
                     path / inner,
                     lambda record, inner=inner: (
@@ -2074,8 +2080,12 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
                         and inner == CODEGRAPH_WRITER_LOCK_NAME
                     ),
                 )
+        charge_access(journal)
         for current, directories, files in os.walk(journal):
             for name in (*directories, *files):
+                # Top-down: each entry is charged before ``os.walk`` lists a
+                # directory entry's own members (its next step).
+                charge_access(Path(current) / name)
                 admitted.add((Path(current) / name).relative_to(base).as_posix())
         admitted.add(journal.relative_to(base).as_posix())
         # Created coordinates OUTSIDE the journal and inside ``base``: only

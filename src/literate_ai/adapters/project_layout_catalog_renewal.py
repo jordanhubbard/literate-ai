@@ -26,6 +26,10 @@ from literate_ai.adapters.exclusive_directory import (
     move_file_between_owned_parents_exclusive,
     publish_directory_between_owned_parents_exclusive,
 )
+from literate_ai.adapters.project_layout_filesystem import (
+    charge_access,
+    charged_lexists,
+)
 from literate_ai.adapters.project_layout_lease import (
     current_layout_lease,
     require_layout_lease,
@@ -1164,7 +1168,7 @@ def _owner_decoded(root, base=None):
     # int17 (Codex): the owners' BUDGETED safe scan (``native._names``: safe
     # no-link directory, incremental entry cap, typed ``entry_limit``), never
     # an unbounded listing; an absent coordinate holds no journal.
-    if not os.path.lexists(directory):
+    if not charged_lexists(directory):
         return
     try:
         names = sorted(native._names(directory))
@@ -1178,6 +1182,7 @@ def _owner_decoded(root, base=None):
             continue
         candidate = directory / name
         try:
+            charge_access(candidate)
             if not stat.S_ISDIR(os.lstat(candidate).st_mode):
                 raise ValueError("not a directory")
             record = json.loads(

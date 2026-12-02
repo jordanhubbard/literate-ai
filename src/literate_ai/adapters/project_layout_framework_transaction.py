@@ -28,6 +28,7 @@ from literate_ai.adapters.project_layout_component_transition import (
     require_current_component_transition,
     require_original_component_transition,
 )
+from literate_ai.adapters.project_layout_filesystem import charged_lexists
 from literate_ai.adapters.project_layout_framework_ingress import (
     close_observed_framework_selection,
     read_existing_framework_authority,
@@ -1571,7 +1572,7 @@ def admit_framework_residue(root, base, expected):
         if (
             index
             and index == len(members) - 1
-            and not os.path.lexists(journal / "rolled-back")
+            and not charged_lexists(journal / "rolled-back")
         ):
             # A resumed chain's ACTIVE successor attempt (never the canonical
             # first one, whose non-rolled-back journal still refuses) is the
@@ -1715,7 +1716,7 @@ def _renewal_moved_on(root, journal, source, row):
             native._view(journal / "before" / row["slot"]), row, original=True
         )
         and native._view(journal / "after" / row["slot"]) is None
-        and not os.path.lexists(root / source)
+        and not charged_lexists(root / source)
         and not native._matches(
             native._view(root / row["destination"]), row, original=False
         )
@@ -1775,9 +1776,9 @@ def _admit_one(root, base, expected, journal):
         {**intent, "identity": canonical_identity(intent).uri}
     ) + b"\n":
         _fail("framework residue intent is not its owner-issued node")
-    if not os.path.lexists(journal / "rolled-back"):
+    if not charged_lexists(journal / "rolled-back"):
         _fail("framework residue requires the owner's rolled-back journal")
-    markers = {name for name in _MARKERS if os.path.lexists(journal / name)}
+    markers = {name for name in _MARKERS if charged_lexists(journal / name)}
     for marker in markers:
         marker_witness(journal, intent, marker)
     areas = intent["journal_directories"]
@@ -1808,7 +1809,7 @@ def _admit_one(root, base, expected, journal):
         )
     for row in intent["entries"].values():
         path = journal / "after" / row["slot"]
-        if not os.path.lexists(path):
+        if not charged_lexists(path):
             continue
         node, content, mode = filesystem._file(path)
         if (node, filesystem._identity(content), mode) != (
@@ -1820,7 +1821,7 @@ def _admit_one(root, base, expected, journal):
         admitted.add("after/" + row["slot"])
     for row in intent["new_directories"].values():
         path = journal / "directories" / row["slot"]
-        if not os.path.lexists(path):
+        if not charged_lexists(path):
             continue
         same(path, row["node"], witnesses["directories"][row["slot"]], directory=True)
         if native._names(path):
@@ -1828,7 +1829,7 @@ def _admit_one(root, base, expected, journal):
         admitted.add("directories/" + row["slot"])
     for row in intent["coordination"].values():
         path = journal / "coordination" / row["slot"]
-        if row["preexisting"] or not os.path.lexists(path):
+        if row["preexisting"] or not charged_lexists(path):
             continue
         if not native._coord_matches(native._coordination_view(path), row):
             _fail("framework residue coordination slot is not its recorded inode")
@@ -1843,7 +1844,7 @@ def _admit_one(root, base, expected, journal):
     retained = set()
     for path, row in intent["coordination"].items():
         live = base / local(path)
-        if row["preexisting"] or not os.path.lexists(live):
+        if row["preexisting"] or not charged_lexists(live):
             continue
         if not native._coord_matches(native._coordination_view(live), row):
             _fail("framework residue coordination is not its recorded inode")
@@ -1855,7 +1856,7 @@ def _admit_one(root, base, expected, journal):
         reverse=True,
     ):
         live = base / local(path)
-        if not os.path.lexists(live):
+        if not charged_lexists(live):
             continue
         same(live, row["node"], witnesses["directories"][row["slot"]], directory=True)
         if not {f"{local(path)}/{name}" for name in native._names(live)} <= retained:

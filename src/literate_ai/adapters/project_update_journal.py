@@ -50,6 +50,10 @@ from typing import Any
 
 from literate_ai._filesystem import stat_is_link_or_reparse
 from literate_ai.adapters.initialized_records import ProjectUpdateError
+from literate_ai.adapters.project_layout_filesystem import (
+    charged_lexists,
+    charged_listdir,
+)
 from literate_ai.contracts import canonical_json_bytes
 
 SCHEMA = "literate-ai/content-update-journal@1"
@@ -1024,9 +1028,9 @@ def admit_content_residue(root: Path, base: Path) -> set[str]:
     root, base = Path(root), Path(base)
     literate = base / ".literate"
     admitted: set[str] = set()
-    if not os.path.lexists(literate):
+    if not charged_lexists(literate):
         return admitted
-    for journal in sorted(literate.iterdir()):
+    for journal in sorted(literate / name for name in charged_listdir(literate)):
         if journal.name.startswith((_PREFIX, _STAGE)):
             admitted |= _admit_journal(base, journal, None)
     return admitted
@@ -1056,7 +1060,7 @@ def admit_content_step_residue(root: Path, base: Path, expected: str) -> set[str
         *chain(literate, canonical),
         literate / (_STAGE + _digest(expected)),
     ):
-        if os.path.lexists(journal):
+        if charged_lexists(journal):
             admitted |= _admit_journal(base, journal, expected)
     return admitted
 

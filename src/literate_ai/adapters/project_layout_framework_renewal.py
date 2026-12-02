@@ -34,6 +34,10 @@ from literate_ai.adapters.exclusive_directory import (
     directory_node,
     publish_directory_between_owned_parents_exclusive,
 )
+from literate_ai.adapters.project_layout_filesystem import (
+    charge_access,
+    charged_lexists,
+)
 from literate_ai.adapters.project_layout_lease import require_layout_lease
 from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
 from literate_ai.contracts import (
@@ -1129,7 +1133,7 @@ def _rolled_back(selected):
     for journal, decoded in selected:
         markers = set()
         for marker in _MARKERS:
-            if os.path.lexists(journal / marker):
+            if charged_lexists(journal / marker):
                 _marker_current(journal, decoded, marker)
                 markers.add(marker)
         if "rolled-back" not in markers:
@@ -1176,7 +1180,7 @@ def _owner_decoded(root, base=None):
     # int17 (Codex): the owners' BUDGETED safe scan (``native._names``: safe
     # no-link directory, incremental entry cap, typed ``entry_limit``), never
     # an unbounded listing; an absent coordinate holds no journal.
-    if not os.path.lexists(directory):
+    if not charged_lexists(directory):
         return
     try:
         names = sorted(native._names(directory))
@@ -1189,6 +1193,7 @@ def _owner_decoded(root, base=None):
         if not name.startswith("framework-renewal-"):
             continue
         candidate = directory / name
+        charge_access(candidate)
         if not stat.S_ISDIR(os.lstat(candidate).st_mode):
             _fail("foreign data under the normal producer journal prefix")
         try:

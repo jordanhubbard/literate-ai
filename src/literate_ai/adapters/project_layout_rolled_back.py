@@ -39,6 +39,12 @@ import os
 import re
 from pathlib import Path
 
+from literate_ai.adapters.project_layout_filesystem import (
+    charge_access,
+    charged_lexists,
+    charged_listdir,
+)
+
 INFIX = "-after-"
 _SUFFIX = re.compile(r"[1-9][0-9]{0,19}")
 
@@ -76,6 +82,7 @@ def _directory_node(path: Path) -> tuple[int, int]:
 
     from literate_ai._filesystem import stat_is_link_or_reparse
 
+    charge_access(path)
     named = path.lstat()
     # The shared link/reparse policy (Windows junctions and every reparse
     # point included), never the lstat mode alone.
@@ -109,7 +116,7 @@ def chain(parent: Path, canonical: str) -> list[Path]:
     members: list[Path] = []
     seen_nodes: set[tuple[int, int]] = set()
     path = parent / canonical
-    while os.path.lexists(path):
+    while charged_lexists(path):
         if len(members) >= MAX_ATTEMPTS:
             _refuse("more attempts than the owner policy bounds (preserved)")
         node = _directory_node(path)
@@ -117,7 +124,7 @@ def chain(parent: Path, canonical: str) -> list[Path]:
             _refuse(f"{path.name} repeats a chain node (cycle; preserved)")
         seen_nodes.add(node)
         members.append(path)
-        if not os.path.lexists(path / "rolled-back"):
+        if not charged_lexists(path / "rolled-back"):
             break
         path = parent / successor_name(canonical, node[1])
     return members
@@ -132,13 +139,13 @@ def active(parent: Path, canonical: str) -> Path:
 def unchained(parent: Path, canonical: str) -> list[Path]:
     """Siblings carrying the chain prefix that are NOT chain members."""
     parent = Path(parent)
-    if not os.path.lexists(parent):
+    if not charged_lexists(parent):
         return []
     members = {path.name for path in chain(parent, canonical)}
     prefix = canonical + INFIX
     return [
         parent / name
-        for name in sorted(os.listdir(parent))
+        for name in sorted(charged_listdir(parent))
         if name.startswith(prefix) and name not in members
     ]
 
