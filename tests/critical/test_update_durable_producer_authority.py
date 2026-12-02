@@ -13,6 +13,9 @@ durable producer authority:
   and is kept exactly (preserved-dynamic, never selected, same node);
 - an UNAVAILABLE-proof negative: the producer's binding and, separately, its
   audit store read fail with I/O errors (modelled); the pair is kept;
+- a REFUSAL: the placement facts themselves cannot be read (modelled lstat
+  EIO): the plan refuses typed
+  ``project.update_producer_authority_unavailable`` before any write;
 - a POSITIVE: a genuine unrelated catalog retirement still retires, and the
   pair beside it is kept.
 
@@ -206,6 +209,77 @@ class DurableProducerAuthorityTests(unittest.TestCase):
                 self.assert_pair_kept(plan)
                 result = self._apply(plan)
                 self.assert_pair_kept(plan, result)
+
+    def _census(self):
+        """Every node beneath the fixture's private temporary parent: kind,
+        mode, device/inode, size, mtime and bytes of regular files and link
+        targets. A refusal before any write leaves this census identical."""
+        base = self.root.parent
+        census = {}
+        for directory, names, files in os.walk(base, followlinks=False):
+            for name in (*names, *files):
+                path = Path(directory) / name
+                metadata = os.lstat(path)
+                content = None
+                if os.path.islink(path):
+                    content = os.readlink(path)
+                elif path.is_file():
+                    content = path.read_bytes()
+                census[path.relative_to(base).as_posix()] = (
+                    metadata.st_mode,
+                    metadata.st_dev,
+                    metadata.st_ino,
+                    metadata.st_size,
+                    metadata.st_mtime_ns,
+                    content,
+                )
+        return census
+
+    def test_unreadable_placement_refuses_typed_before_any_write(self):
+        """Placement facts themselves cannot be read: an ``lstat`` I/O error
+        other than absence (modelled EIO) on the lock endpoint, the audit
+        endpoint, or the Component's ``component.md`` while the durable
+        producer authority decides placement. The public plan refuses with
+        exactly ``project.update_producer_authority_unavailable`` and nothing
+        is written: the whole census is identical before and after."""
+        import errno
+
+        real_authority = updates._producer_record_authority
+        real_lstat = Path.lstat
+        for target in (*_PAIR, f"{_COMPONENT}/component.md"):
+            faulted = self.root / target
+            hits = []
+
+            def failing_lstat(path, *args, _faulted=faulted, _hits=hits, **kwargs):
+                if Path(path) == _faulted:
+                    _hits.append(str(path))
+                    raise OSError(errno.EIO, "modelled I/O error", str(path))
+                return real_lstat(path, *args, **kwargs)
+
+            def faulty_authority(path, _failing=failing_lstat):
+                # Only the authority's own placement read is faulted; every
+                # other observer of the same node is untouched.
+                with mock.patch.object(Path, "lstat", _failing):
+                    return real_authority(path)
+
+            with self.subTest(faulted=target):
+                before = self._census()
+                with (
+                    mock.patch.object(
+                        updates, "_producer_record_authority", faulty_authority
+                    ),
+                    self.assertRaises(updates.ProjectUpdateError) as raised,
+                ):
+                    self._plan()
+                self.assertEqual(
+                    raised.exception.code,
+                    "project.update_producer_authority_unavailable",
+                )
+                self.assertTrue(hits, f"the modelled fault on {target} was not reached")
+                self.assertEqual(self._census(), before)
+                self.assertEqual(self._pair_state(), self.held)
+        # Without the fault the same root plans and keeps the pair.
+        self.assert_pair_kept(self._plan())
 
     # -- positive ---------------------------------------------------------
     def test_unrelated_catalog_retirement_still_retires(self):
