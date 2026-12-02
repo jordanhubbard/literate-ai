@@ -1194,6 +1194,9 @@ def observe_project_layout(
         }
     ):
         _fail("target_occupied", "the litai target is already occupied or aliased")
+    # The opening capture as observed (Q included): the closing stability
+    # check compares RAW captures, so a changed Q member also refuses here.
+    opening = observed
     if retained:
         # Invisible to ownership (never a member, blocker or residue);
         # visible only to the I3 change detector that A3 already ran.
@@ -1477,7 +1480,7 @@ def observe_project_layout(
         )
     closing, _ = capture()
     if (
-        observed != closing
+        opening != closing
         or not context_current()
         or capture_git() != (git_state, framework_git_state)
     ):
