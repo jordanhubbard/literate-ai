@@ -59,6 +59,27 @@ class _Snapshot:
         self.calls += 1
 
 
+def _cache_definition(configuration):
+    """Carry the fields declared-target binding reads for authority separation."""
+    return SimpleNamespace(
+        source_cache=configuration,
+        agent_skill="SKILL.md",
+        source_intelligence=SimpleNamespace(artifact_path=None, provider_id="none"),
+        test_receipt=None,
+        **{
+            f"{catalog}_roots": ()
+            for catalog in (
+                "component",
+                "flavor",
+                "skill",
+                "workflow",
+                "routing",
+                "documentation",
+            )
+        },
+    )
+
+
 class FilesystemStandardRebuildAdapterTests(unittest.TestCase):
     def test_retained_authorization_and_checkpoint_invalidation(self):
         from literate_ai.adapters.retained_source import (
@@ -530,7 +551,7 @@ class FilesystemStandardRebuildAdapterTests(unittest.TestCase):
         )
         project = LoadedProject(
             self.project_root,
-            SimpleNamespace(source_cache=configuration),
+            _cache_definition(configuration),
         )
 
         resolved, caches = _resolved_source_cache(project, runtime_root)
@@ -557,7 +578,7 @@ class FilesystemStandardRebuildAdapterTests(unittest.TestCase):
         )
         project = LoadedProject(
             self.project_root,
-            SimpleNamespace(source_cache=configuration),
+            _cache_definition(configuration),
         )
 
         _resolved, caches = _resolved_source_cache(project, runtime_root)
@@ -593,7 +614,7 @@ class FilesystemStandardRebuildAdapterTests(unittest.TestCase):
         )
         project = LoadedProject(
             self.project_root,
-            SimpleNamespace(source_cache=configuration),
+            _cache_definition(configuration),
         )
 
         _resolved, caches = _resolved_source_cache(project, runtime_root)

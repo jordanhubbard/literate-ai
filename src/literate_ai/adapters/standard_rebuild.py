@@ -737,27 +737,25 @@ def _resolved_source_cache(
             },
         )
 
-    caches: dict[str, FileSystemSourceCache] = {}
     for target in declared.targets:
-        if target.root_kind is SourceCacheRootKind.PROJECT_RELATIVE:
-            root = project.root.joinpath(*Path(target.root_reference).parts)
-        elif target.target_id == _RUNTIME_TARGET_ID:
-            root = runtime_root
-        else:
+        if (
+            target.root_kind is SourceCacheRootKind.OPERATOR_BOUND
+            and target.target_id != _RUNTIME_TARGET_ID
+        ):
             # An operator-bound root the caller never supplied cannot be invented.
             raise FilesystemStandardRebuildError(
                 "rebuild.source_cache_root_unbound",
                 f"source-cache target {target.target_id!r} is operator-bound but no "
                 "root was supplied for this run",
             )
-        caches[target.target_id] = FileSystemSourceCache(
-            target.target_id,
-            root,
-            writable=(
-                declared.mode.can_write and target.target_id == declared.write_target_id
-            ),
-        )
-    return declared, caches
+    # Bind exactly as accepted-source discovery does: same store format, authority
+    # separation and overlap refusal; only the write target is opened writable.
+    from .cache.lookup import declared_standard_source_cache_resolver
+
+    resolver = declared_standard_source_cache_resolver(
+        project, runtime_root, read_only=False
+    )
+    return declared, dict(resolver.stores)
 
 
 def _configured_python_wheelhouse(

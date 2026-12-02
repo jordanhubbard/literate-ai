@@ -479,6 +479,91 @@ class SourceCacheResolverTests(unittest.TestCase):
         self.assertFalse(fallback.exists())
         self.assertFalse((self.root / "cache").exists())
 
+    def _declared_project(self, *targets, write_target_id):
+        definition = ProjectDefinition(
+            project_id="lookup",
+            version="1.0.0",
+            profile="canonical",
+            agent_skill="SKILL.md",
+            component_roots=("components",),
+            flavor_roots=("flavors",),
+            skill_roots=("skills",),
+            workflow_roots=("workflows",),
+            routing_roots=(),
+            documentation_roots=("docs",),
+            source_intelligence=_source_intelligence_policy(),
+            source_cache=SourceCacheConfiguration(
+                mode=SourceCacheMode.READ_WRITE,
+                targets=tuple(targets),
+                write_target_id=write_target_id,
+                require_unique=True,
+            ),
+        )
+        return LoadedProject(self.root, definition)
+
+    def test_standard_composition_refuses_authority_overlap_like_lookup(self):
+        # ACCEPTED-CACHE-DISCOVERY-001: composition must bind declared targets
+        # exactly as discovery does instead of opening a raw directory.
+        from literate_ai.adapters.cache.lookup import readonly_standard_source_caches
+        from literate_ai.adapters.standard_rebuild import _resolved_source_cache
+
+        project = self._declared_project(
+            SourceCacheTarget(
+                "committed", SourceCacheRootKind.PROJECT_RELATIVE, ".git/source-cache"
+            ),
+            write_target_id="committed",
+        )
+        runtime = self.root / "runtime"
+        with self.assertRaises(SourceCacheError) as lookup:
+            readonly_standard_source_caches(project, runtime)
+        self.assertEqual(lookup.exception.code, "source-cache.authority-overlap")
+        with self.assertRaises(SourceCacheError) as composed:
+            _resolved_source_cache(project, runtime)
+        self.assertEqual(composed.exception.code, "source-cache.authority-overlap")
+        self.assertFalse((self.root / ".git").exists())
+        self.assertFalse(runtime.exists())
+
+    def test_standard_composition_reads_legacy_target_like_lookup(self):
+        from literate_ai.adapters.cache.filesystem import LegacyFileSystemV1SourceCache
+        from literate_ai.adapters.cache.lookup import readonly_standard_source_caches
+        from literate_ai.adapters.standard_rebuild import _resolved_source_cache
+
+        legacy = self.root / "legacy-cache"
+        for relative in ("entries/sha256", "keys/sha256", "cas/blobs/sha256"):
+            (legacy / relative).mkdir(parents=True)
+        format_bytes = canonical_json_bytes(
+            {"schema": "literate-ai/source-cache-layout@1", "format": "filesystem-v1"}
+        )
+        (legacy / "format.json").write_bytes(format_bytes)
+        project = self._declared_project(
+            SourceCacheTarget("current", SourceCacheRootKind.PROJECT_RELATIVE, "cache"),
+            SourceCacheTarget(
+                "legacy",
+                SourceCacheRootKind.PROJECT_RELATIVE,
+                "legacy-cache",
+                format="filesystem-v1",
+            ),
+            write_target_id="current",
+        )
+        runtime = self.root / "runtime"
+        looked_up = {
+            cache.target_id: cache
+            for cache in readonly_standard_source_caches(project, runtime)
+        }
+        _configuration_used, composed = _resolved_source_cache(project, runtime)
+        self.assertEqual(set(composed), set(looked_up))
+        for target_id, cache in looked_up.items():
+            self.assertIs(type(composed[target_id]), type(cache))
+            self.assertEqual(composed[target_id].root, cache.root)
+        # Only the sole write target may be created; read targets stay as found.
+        self.assertEqual(composed["legacy"].available, looked_up["legacy"].available)
+        self.assertIsInstance(composed["legacy"], LegacyFileSystemV1SourceCache)
+        self.assertTrue(composed["legacy"].available)
+        self.assertFalse(composed["legacy"].writable)
+        self.assertTrue(composed["current"].writable)
+        self.assertEqual((legacy / "format.json").read_bytes(), format_bytes)
+        self.assertFalse(runtime.exists())
+
 
 class SourceCacheMaterializerTests(unittest.TestCase):
     def setUp(self) -> None:
