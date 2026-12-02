@@ -3429,6 +3429,7 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
         plan = result["layout"]
         self.assertTrue(plan["applicable"], plan["blockers"])
         self.assertEqual(plan["steps"][-1]["owner"], "content")
+        self.plan_result = result
         return result["update_plan_identity"], result["provenance_time"]
 
     def test_local_edit_to_an_imported_catalog_file_is_a_typed_refusal(self):
@@ -3487,6 +3488,54 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
             [],
             "census differences outside the reported retained set",
         )
+        # The compensation RETAINS its evidence (rolled-back journals and the
+        # compensated envelope, never deleted; int7 chain coordinates), and
+        # the next attempt's owners plan over it, so the plan reviewed BEFORE
+        # the failed attempt is stale by contract (DESIGN §6.2 step 1): the
+        # old identity refuses plan_stale with nothing written. Re-planned
+        # under the SAME reviewed instant, a real owner closure differs (not
+        # the instant); the fresh review then applies.
+        reviewed = self.plan_result
+        after_compensation = secure_census(self.root)
+        code, value = self.invoke(
+            "--rewrite-reference",
+            _REFERENCE,
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            identity,
+            "--provenance-time",
+            stamp,
+        )
+        self.assertNotEqual(code, 0, value)
+        self.assertEqual(value["error"]["code"], "project.layout.plan_stale", value)
+        self.assertEqual(secure_census(self.root), after_compensation)
+        code, value = self.invoke(
+            "--rewrite-reference", _REFERENCE, "--provenance-time", stamp
+        )
+        self.assertEqual(code, 0, value)
+        self.assertEqual(value["result"]["provenance_time"], stamp, value)
+        self.assertNotEqual(value["result"]["update_plan_identity"], identity)
+        changed = [
+            old["owner"]
+            for old, new in zip(
+                reviewed["layout"]["steps"], value["result"]["layout"]["steps"]
+            )
+            if old["owner"] == new["owner"] and old["closure"] != new["closure"]
+        ]
+        self.assertTrue(changed, "a stale plan names a changed owner closure")
+        # Not nondeterminism: the same inputs and instant re-plan identically.
+        code, again = self.invoke(
+            "--rewrite-reference", _REFERENCE, "--provenance-time", stamp
+        )
+        self.assertEqual(code, 0, again)
+        self.assertEqual(
+            again["result"]["update_plan_identity"],
+            value["result"]["update_plan_identity"],
+            changed,
+        )
+        self.assertEqual(secure_census(self.root), after_compensation)
+        identity, stamp = self.plan()
         code, value = self.invoke(
             "--rewrite-reference",
             _REFERENCE,
