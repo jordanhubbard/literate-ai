@@ -1736,6 +1736,21 @@ class PerOpenLockKey(unittest.TestCase):
             self.assertIsNotNone(d.sticky)
         self.assertEqual(len(m.locks), 1)
 
+    def test_lock_statuses_and_win32_errors(self):
+        # NTSTATUS values and their RtlNtStatusToDosError equivalents (winerror.h):
+        # 33 ERROR_LOCK_VIOLATION, 158 ERROR_NOT_LOCKED, 307 ERROR_INVALID_LOCK_RANGE.
+        expected = {
+            nt.STATUS_LOCK_NOT_GRANTED: (0xC0000055, 33),
+            nt.STATUS_RANGE_NOT_LOCKED: (0xC000007E, 158),
+            nt.STATUS_INVALID_LOCK_RANGE: (0xC00001A1, 307),
+        }
+        for status, (value, winerror) in expected.items():
+            with self.subTest(status=hex(status)):
+                self.assertEqual(status, value)
+                self.assertEqual(nt.NTSTATUS_TO_WINERROR[status], winerror)
+                self.assertEqual(nt.classify_status(winerror), "error")  # never a denial
+                self.assertEqual(nt.io_status_block(status, 0)[:4], struct.pack("<I", value))
+
     def test_lock_stubs_are_mediated_and_decoded(self):
         self.assertTrue({"NtLockFile", "NtUnlockFile"} <= set(nt.MEDIATED_STUBS))
         stack = bytearray(0x60)
