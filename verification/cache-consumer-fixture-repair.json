@@ -1,0 +1,54 @@
+{
+  "schema": "literate-ai/scoped-source-verification@1",
+  "owner": "TEST-CACHE-001",
+  "base_commit": "e2a6ab9289e5b7c6975be8407cd1b43189846ec2",
+  "classification": "Test-fixture correction and isolated owner-model checks; native-input module queued, no production or release qualification",
+  "files": [
+    {
+      "path": "tests/critical/test_development_evidence.py",
+      "sha256": "371e6de0cb7470237ef924f018b1b1274aa384948898ec87d28293bcca25a255",
+      "test_methods_retained": 49,
+      "assertion_calls_retained": 220
+    },
+    {
+      "path": "tests/critical/test_mediated_input_selection.py",
+      "sha256": "86173374928aa3510f28fe4afc7576f99d4246423e0ff064fa747debdc8d8538",
+      "test_methods_retained": 39,
+      "assertion_calls_retained": 175
+    }
+  ],
+  "production_unchanged": {
+    "path": "src/literate_ai/adapters/development_evidence.py",
+    "sha256": "ecf33c261e94223c98428c7b692cda583ce59f325917416333be6994c21c4b56",
+    "all_src_paths_unchanged": true
+  },
+  "reason": "BoundUnitDocuments requires consumer_contract and all three production issuers supply it. Existing synthetic roadmap documents omitted it; complete them with their existing non-documentation consumer identities so the original barrier assertions execute.",
+  "owner_check": {
+    "command": [
+      "make",
+      "python-check",
+      "PYTHON_TEST_START_DIRECTORY=tests/critical",
+      "PYTHON_TEST_PATTERN=test_development_evidence.py",
+      "PYTHON_TEST_WORKERS=1"
+    ],
+    "summary": {
+      "executed": 49,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 49,
+      "selected": 49,
+      "skipped": 0
+    },
+    "report_sha256": "5354def4a188b6d266ad243d3447ea6cc994b792412416cce63c3ae882a5686c"
+  },
+  "native_input_check": {
+    "state": "queued",
+    "module": "tests.critical.test_mediated_input_selection",
+    "reason": "Waiting for the authoritative local heavy-runner resource; no lease or execution claimed."
+  },
+  "remaining": [
+    "Complete native-input module and collect both planned results before further repairs",
+    "Full combined source, installed/native and release qualification",
+    "All existing TEST-CACHE-001 implementation and acceptance obligations"
+  ]
+}

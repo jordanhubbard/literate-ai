@@ -2170,6 +2170,7 @@ class ConsumerInputClosurePolicyTests(unittest.TestCase):
 
         from literate_ai.adapters import development_evidence as owner
         from literate_ai.adapters.roadmap_unit import (
+            roadmap_bound_unit_consumer_identity,
             roadmap_mediated_profile_target_identity,
         )
         from literate_ai.contracts import mediated_consumer_closure as closure
@@ -2185,6 +2186,9 @@ class ConsumerInputClosurePolicyTests(unittest.TestCase):
         ]
         documents = SimpleNamespace(
             open_residuals=frozenset(),
+            consumer_contract=roadmap_bound_unit_consumer_identity(
+                mediation=self.SECTION
+            ),
             target=roadmap_mediated_profile_target_identity(runtime),
             mediated_subject=SimpleNamespace(
                 closed=owner.NATIVE_RESIDUALS_PENDING_REVIEW

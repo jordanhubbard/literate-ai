@@ -7776,6 +7776,29 @@ the reported failure.
 <a id="test-cache-001-checkpointgate-skip-logic-is-not-dependency-aware-it-only-detects-a-changed-test-file-not-a-changed-dependency"></a>
 ### [~] TEST-CACHE-001 — Complete dependency-bound qualification reuse
 
+- **Consumer-fixture repair batch (in progress):** The retained 538-pass,
+  two-failure focused run stops in two synthetic `SimpleNamespace` documents
+  without `consumer_contract`. The production `BoundUnitDocuments` dataclass
+  requires that field, and the roadmap bridge, mediated input owner and
+  documentation owner all supply it. This establishes incomplete test fixtures,
+  not a reproduced public runtime defect. Complete each fixture with its existing
+  non-documentation consumer identity so the original native-policy and
+  unbound-input barrier assertions execute. This agent owns only the two test
+  files, this record and scoped evidence; no production guard, closure table,
+  approval, key or reuse setting changes. Dependency order is fixture correction,
+  unchanged assertion/source audit, both maintained module checks on the frozen
+  source, then one consolidated result review. The isolated owner module passes
+  all 49 cases, including the original native-policy barrier regression. The
+  native-input module is queued behind the occupied local test runner; no
+  resource lease is held yet.
+  [Partial scoped evidence](../../verification/cache-consumer-fixture-repair.json)
+  records the source audit and completed owner check; the second check is pending.
+  - [x] Complete the two fixtures' required consumer-contract fields.
+  - [x] Preserve every original test method/assertion and production source byte.
+  - [ ] Run both affected maintained modules, collecting their complete outcomes
+    under the original per-command fail-fast and timeout policies.
+  - [ ] Bind scoped evidence and retain broader installed/native/reuse acceptance.
+
 - **Independent release review (source partial):** Real callback reproducers show
   that membership retirement can delete a same-inode rewrite after its final
   original-byte check, and public publication can adopt a replacement store
@@ -24643,6 +24666,19 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
 <a id="release-integration-005"></a>
 
 ### [ ] RELEASE-INTEGRATION-005 — Resolve the outstanding tracker backlog and publish 1.4.0
+
+- **Windows wait repair (hosted controls passed; full workflow pending):** PR
+  [#527](https://github.com/jordanhubbard/literate-ai/pull/527) at
+  `a144a0dcf2a40fda0493d38821d6221641f7495d` has completed Windows shard artifacts
+  containing 2,421 passes, 501 declared skips and no failures across 2,922 unique
+  cases. The original failing watchdog case and all four new wait-cache controls
+  explicitly pass in their XML records. These results bind the PR's runtime
+  helper and tests; the integration branch's expanded helper and stronger
+  bootstrap regression have different bytes and still need their own native
+  qualification. The full workflow remains nonterminal, and landing is pending.
+  [Hosted artifact evidence](../../verification/windows-kernel-wait-hosted-controls.json)
+  records the exact source, artifact identities and per-case controls. Skips
+  remain uncovered, and this does not qualify the release.
 
 - **Contained release eligibility (release-blocker fix; installed E2E passes locally):** After new projects became contained by default (`04d77d04c`), the installed-project smoke's fresh `litai init` project was refused with `release.native_profile_unsupported`. Release also required conversion authority, which only converted or natively adopted projects record. This failed `make installed-e2e` in CI run 46291490993. ADR 0071 requires init to produce the contained layout and qualifies release-policy discovery there. A contained generated project is now eligible with conversion authority naming it, or when its origin-bound initialization baseline records the contained manifest and origin coordinates and no conversion output. Missing conversion authority alone admits nothing: a project moved under `litai/`, whose baseline keeps root coordinates, and a converted project whose authority was deleted are still refused as `release.contained_profile_unavailable`. The native profile still refuses first. The baseline and origin records must agree; this checks internal consistency, not which framework source was used. Source regressions use real initializer and conversion output, including the public `release state` command. Release support for moved projects without conversion authority remains with [PROJECT-LAYOUT-001](#project-layout-001-contain-derived-project-literate-ai-files-under-litai). This is not supported-platform qualification.
 

@@ -397,7 +397,9 @@ class InactiveProductionTests(DevelopmentEvidenceTestCase):
 
         from literate_ai.contracts import roadmap_unit as contract
 
-        closed = SimpleNamespace(open_residuals=frozenset())
+        closed = SimpleNamespace(
+            open_residuals=frozenset(), consumer_contract=CONSUMER_CONTRACT
+        )
         gate = owner.production_residual_gate(closed)
         self.assertEqual(
             gate,

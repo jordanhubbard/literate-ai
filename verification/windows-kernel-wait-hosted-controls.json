@@ -1,0 +1,128 @@
+{
+  "schema": "literate-ai/scoped-source-verification@1",
+  "owner": "RELEASE-INTEGRATION-005",
+  "source_commit": "a144a0dcf2a40fda0493d38821d6221641f7495d",
+  "classification": "Completed native Windows hosted test artifacts; not full workflow or release qualification",
+  "run_url": "https://github.com/jordanhubbard/literate-ai/actions/runs/46981232710",
+  "artifacts": [
+    {
+      "id": 15662825747,
+      "name": "windows-conformance-profile-1"
+    },
+    {
+      "id": 15664222380,
+      "name": "windows-conformance-profile-2"
+    },
+    {
+      "id": 15661364185,
+      "name": "windows-conformance-profile-3"
+    }
+  ],
+  "files": [
+    {
+      "path": "src/literate_ai/adapters/_processes.py",
+      "tested_head_sha256": "d04649fb5cf82f983f2949295232381be51c71a0404a424b74d7804b71219a47",
+      "current_integration_file_identical": false
+    },
+    {
+      "path": "tests/critical/test_windows_job_fallback.py",
+      "tested_head_sha256": "e95322e970fa3e098cb1474b62706823d4181387eeb2df86f16ebf8090c4ff60",
+      "current_integration_file_identical": true
+    },
+    {
+      "path": "tests/critical/test_windows_exit_cache.py",
+      "tested_head_sha256": "d91e69a8aff8ed64d5ee80a89f0803d6a13f451992b9d0c11b30e4cd33720a5a",
+      "current_integration_file_identical": false
+    },
+    {
+      "path": "tests/critical/test_windows_gate_isolation.py",
+      "tested_head_sha256": "a944e3f532a23aff62a385e2470ab0d9902f1feb9b5702b647dff94f1b401937",
+      "current_integration_file_identical": false
+    }
+  ],
+  "summary": {
+    "cases": 2922,
+    "passed": 2421,
+    "skipped": 501,
+    "failed_or_error": 0
+  },
+  "unique_test_cases": 2922,
+  "duplicate_test_cases": 0,
+  "xml_census": [
+    {
+      "artifact_file": "windows-conformance-profile-1/test-results-1.xml",
+      "sha256": "2cc53d70d961b2f66c47880051395ffca43ba1e1d6321f6cda5b95fb4dcb8490",
+      "cases": 1049,
+      "failed_or_error": 0,
+      "skipped": 172,
+      "passed": 877
+    },
+    {
+      "artifact_file": "windows-conformance-profile-2/test-results-2.xml",
+      "sha256": "c6d9816c300693df5f05571531f84cbb9fe6edd873ec9fb9eafb95945d34143f",
+      "cases": 1037,
+      "failed_or_error": 0,
+      "skipped": 217,
+      "passed": 820
+    },
+    {
+      "artifact_file": "windows-conformance-profile-3/test-results-3-receiver.xml",
+      "sha256": "f3f6732ab78704c76167c9f2fb5a11ba57fb40683e0a5390efd12fc71a01e4ba",
+      "cases": 1,
+      "failed_or_error": 0,
+      "skipped": 0,
+      "passed": 1
+    },
+    {
+      "artifact_file": "windows-conformance-profile-3/test-results-3.xml",
+      "sha256": "681d60be78e0fb7bd4f86cc5ebe73fdefc2af20ef124f6c112bbb5d448399688",
+      "cases": 835,
+      "failed_or_error": 0,
+      "skipped": 112,
+      "passed": 723
+    }
+  ],
+  "specific_controls": [
+    {
+      "artifact_file": "windows-conformance-profile-1/test-results-1.xml",
+      "classname": "tests.critical.test_windows_exit_cache.NativeWindowsExitCacheTests",
+      "name": "test_caller_wait_returns_only_after_the_owned_kernel_object_signals",
+      "status": "passed",
+      "seconds": "0.003"
+    },
+    {
+      "artifact_file": "windows-conformance-profile-1/test-results-1.xml",
+      "classname": "tests.critical.test_windows_exit_cache.WindowsExitCacheTests",
+      "name": "test_confirmed_job_preserves_the_callers_actual_kernel_wait",
+      "status": "passed",
+      "seconds": "0.002"
+    },
+    {
+      "artifact_file": "windows-conformance-profile-1/test-results-1.xml",
+      "classname": "tests.critical.test_windows_exit_cache.WindowsExitCacheTests",
+      "name": "test_unconfirmed_job_preserves_root_fallback_and_caller_wait",
+      "status": "passed",
+      "seconds": "0.001"
+    },
+    {
+      "artifact_file": "windows-conformance-profile-1/test-results-1.xml",
+      "classname": "tests.critical.test_windows_exit_cache.WindowsExitCacheTests",
+      "name": "test_exit_cache_without_kernel_completion_is_a_model_counterexample",
+      "status": "passed",
+      "seconds": "0.000"
+    },
+    {
+      "artifact_file": "windows-conformance-profile-3/test-results-3.xml",
+      "classname": "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests",
+      "name": "test_whole_script_watchdog_cancels_its_real_child",
+      "status": "passed",
+      "seconds": "4.993"
+    }
+  ],
+  "limits": [
+    "Full workflow still has nonterminal jobs; no merge or release acceptance inferred.",
+    "501 declared skips remain skips, not successful coverage.",
+    "Main test scope covers the runtime helper; integration branch retains a separate stronger bootstrap-helper regression.",
+    "Source, artifacts and test outcomes bind only the recorded revision and exact file identities."
+  ]
+}
