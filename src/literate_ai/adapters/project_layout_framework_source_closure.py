@@ -163,6 +163,65 @@ def records(root, journal, intent):
     return tuple(result)
 
 
+def restored_closure_records(root, journal, intent):
+    """Names in ``retired-source`` a ROLLED-BACK framework journal still
+    carries as evidence after its recovery restored every closed source
+    namespace (the metadata rollback's successor-residue census).
+
+    Only THIS owner's original journal facts decide (``_expected``,
+    ``_paths``, ``records``): each published closure record is the exact
+    canonical encoding of those facts, its source is live again at the
+    recorded directory/parent nodes with its COMPLETE restored payload
+    (every recorded payload at its exact node/bytes/mode, nothing else
+    besides the recorded coordination) and its archive is absent.
+
+    An interrupted staging leaf of ``close_component_source`` is NEVER
+    residue: this intent records no node or reservation for it, and a
+    ``.pending-*`` name plus canonical bytes is no publication or ownership
+    proof, so it refuses typed as unsupported residue (never adopted by
+    observation or by its bytes). Anything else (an archived or partly
+    restored source, an unknown or foreign member) refuses typed too;
+    unknown names are never returned."""
+    if "retired-source" not in intent["journal_directories"]:
+        return set()
+    container = journal / "retired-source"
+
+    def restored(record):
+        source, archive, _ = _paths(root, journal, record)
+        if not os.path.lexists(source) or os.path.lexists(archive):
+            _fail("source closure is not restored; its record is not residue")
+        if (
+            list(directory_node(source)) != record["source_node"]
+            or list(directory_node(source.parent)) != record["source_parent_node"]
+        ):
+            _fail("original source directory identity changed")
+        _residual(source, record, live=True)
+        for name, row in record["payloads"].items():
+            if native._view(source / name) != (
+                row["node"],
+                row["identity"],
+                row["mode"],
+            ):
+                _fail("restored original source payload changed")
+
+    names = set()
+    for record, _actual, archived in records(root, journal, intent):
+        if archived:
+            _fail("source closure is not restored; its record is not residue")
+        restored(record)
+        names.add(_paths(root, journal, record)[2].name)
+    for name in native._names(container):
+        if name in names:
+            continue
+        if re.fullmatch(r"\.[0-9a-f]{64}\.pending-[A-Za-z0-9_-]+", name):
+            _fail(
+                "interrupted source closure staging is unsupported residue: "
+                "the framework journal records no custody fact for it"
+            )
+        _fail("source archive gained unknown data")
+    return names
+
+
 def locations(root, journal, intent):
     return {
         record["source_root"]: actual

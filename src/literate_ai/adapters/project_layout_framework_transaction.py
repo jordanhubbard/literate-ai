@@ -1750,11 +1750,15 @@ def _admit_one(root, base, expected, journal):
     if native._names(journal / "retired-source"):
         # As the catalog owner (int4): only the closing owner's validated
         # source-closure RECORDS, every source restored; else refused below.
-        # The checker ITSELF was bound at this module's trusted
-        # initialization (``_restored_closure_records``), never late-imported.
+        # THIS journal's closing owner is the framework source-closure owner
+        # (``framework-component-source-closure`` records at its own
+        # ``_paths``); the catalog closing decoder names only
+        # ``catalog-placement-`` journals and can never decode them. Its
+        # checker ITSELF was bound at this module's trusted initialization
+        # (``_restored_source_closure``), never late-imported.
         admitted.update(
             "retired-source/" + name
-            for name in _restored_closure_records(root, journal, intent)
+            for name in _restored_source_closure()(root, journal, intent)
         )
     for row in intent["entries"].values():
         path = journal / "after" / row["slot"]
@@ -2195,6 +2199,30 @@ def _bind_restored_controls():
 
 _restored_controls = _bind_restored_controls()
 del _bind_restored_controls
+
+
+def _bind_restored_source_closure():
+    from literate_ai.adapters import project_layout_framework_source_closure as owner
+
+    checker = vars(owner)["restored_closure_records"]
+    code = checker.__code__
+
+    def restored_source_closure():
+        if (
+            sys.modules.get(owner.__name__) is not owner
+            or vars(owner).get("restored_closure_records") is not checker
+            or checker.__code__ is not code
+            or vars(sys.modules[__name__]).get("_restored_source_closure")
+            is not restored_source_closure
+        ):
+            _fail("original source closure residue decoder changed")
+        return checker
+
+    return restored_source_closure
+
+
+_restored_source_closure = _bind_restored_source_closure()
+del _bind_restored_source_closure
 
 
 # int17: register the ORIGINAL residue decoder with the metadata owner from

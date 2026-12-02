@@ -14,8 +14,10 @@ from literate_ai.adapters import project_layout_framework_source_closure as clos
 from literate_ai.adapters import project_layout_framework_transaction as framework
 from literate_ai.adapters.component_locks import ComponentLockStoreError
 from literate_ai.adapters.lifecycle_lock import hold_project_lifecycle_lock
+from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
 from literate_ai.projects import ProjectConfigurationStore
 from tests.critical import test_project_layout_framework_producer_renewal as support
+from tests.critical.test_update_layout_compensation_census import secure_census
 
 
 @unittest.skipUnless(
@@ -79,3 +81,67 @@ class FrameworkSourceFinalizationTests(unittest.TestCase):
 
     def test_actually_renewed_pair_closes_controls_and_recovers_original_history(self):
         self.journey(renew=True)
+
+
+@unittest.skipUnless(
+    os.name == "posix", "POSIX source handle coverage; Windows remains required"
+)
+class FrameworkSourceClosureResidueTests(unittest.TestCase):
+    """A ROLLED-BACK framework journal's ``retired-source`` evidence is the
+    metadata rollback's successor residue ONLY through this owner's durable
+    facts. The intent records no node or reservation for an interrupted
+    staging leaf, so a ``.pending-*`` leaf holding the EXACT canonical record
+    bytes still refuses typed as unsupported residue, and nothing changes."""
+
+    def rolled_back(self):
+        helper = support.FrameworkProducerRenewalTests("runTest")
+        self.addCleanup(helper.doCleanups)
+        project, public, _endpoint, original = helper.fixture(alternate=False)
+        with ProjectConfigurationStore.layout_lock(project.root):
+            finalization.finalize_framework_components(
+                project.root, public["plan_identity"]
+            )
+        helper.recover(project, public, original)
+        journal, intent = framework._decode(project.root, public["plan_identity"])
+        record = closing._expected(
+            project.root, journal, intent, intent["components"][0]
+        )
+        return project, public, journal, intent, closing._paths(
+            project.root, journal, record
+        )
+
+    def test_restored_published_record_is_the_owners_residue(self):
+        project, _public, journal, intent, (source, archive, path) = (
+            self.rolled_back()
+        )
+        self.assertTrue(source.is_dir())
+        self.assertFalse(archive.exists())
+        self.assertTrue(path.is_file())
+        self.assertEqual(
+            closing.restored_closure_records(project.root, journal, intent),
+            {path.name},
+        )
+
+    def test_exact_bytes_pending_leaf_is_unsupported_residue(self):
+        project, public, journal, intent, (_source, archive, path) = (
+            self.rolled_back()
+        )
+        pending = path.parent / ("." + archive.name + ".pending-forged0")
+        pending.write_bytes(path.read_bytes())
+        os.chmod(pending, 0o600)
+        census = secure_census(project.root)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            closing.restored_closure_records(project.root, journal, intent)
+        self.assertEqual(
+            raised.exception.code, "project.layout.framework_source_closure_conflict"
+        )
+        self.assertIn("unsupported residue", str(raised.exception))
+        # The metadata rollback's successor-residue decoder refuses the same.
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            framework.admit_framework_residue(
+                project.root, project.root / "litai", public["plan_identity"]
+            )
+        self.assertEqual(
+            raised.exception.code, "project.layout.framework_source_closure_conflict"
+        )
+        self.assertEqual(secure_census(project.root), census)
