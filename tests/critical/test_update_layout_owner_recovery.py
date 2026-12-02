@@ -1160,6 +1160,8 @@ class StandaloneUnderBoundFrameworkTests(
     STALE = True
 
     def test_standalone_framework_renewal_under_a_bound_journal_refuses(self):
+        import hashlib
+
         from literate_ai.adapters import project_layout_renewal_step as step
         from literate_ai.adapters.lifecycle_lock import project_lifecycle_lock
         from literate_ai.adapters.project_layout_framework_renewal import (
@@ -1168,6 +1170,25 @@ class StandaloneUnderBoundFrameworkTests(
         from literate_ai.adapters.project_layout_lease import current_layout_lease
 
         self.fresh_update()
+        # The bound renewal RENEWED the stale genuine pair; the content owner
+        # of the same update keeps exactly those recorded after-images
+        # (producer-owned, local-only), never retires them.
+        (renewal,) = [
+            row for row in self.update_plan["steps"] if row["owner"] == "renewal"
+        ]
+        renewed = [
+            effect
+            for effect in renewal["effects"]
+            if effect["action"] == "renew"
+            and effect["path"] == "litai/samples/hello-component"
+        ]
+        self.assertEqual(len(renewed), 1, renewal["effects"])
+        for path, after in renewed[0]["after"].items():
+            self.assertNotEqual(after, renewed[0]["before"][path])
+            self.assertEqual(
+                "sha256:" + hashlib.sha256((self.root / path).read_bytes()).hexdigest(),
+                after,
+            )
         framework = next(
             row["plan_identity"]
             for row in self.update_plan["steps"]

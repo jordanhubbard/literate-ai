@@ -25,7 +25,11 @@ producer:
   own original-producer placement rows for this Component and target;
 - ``before``: the bytes identity each output will hold when the framework
   owner has placed it (P_fw's planned bytes, equal to the live pair);
-- ``action``: ``current`` or ``renew``, the producer's own check result.
+- ``action``: ``current`` or ``renew``, the producer's own check result;
+- ``after``: the bytes identity each output holds once the action ran
+  (``before`` for ``current``; the original publication's exact after-images
+  for ``renew``). The content owner of the same update classifies a renewed
+  output by this record (``renewed_producer_records``), never by its name.
 
 The preparation runs over the LIVE (pre-placement) Component nodes the
 framework owner will place; the prepared object is marked prospective, so the
@@ -206,7 +210,47 @@ def _bytes_identity(path: Path) -> str:
     return filesystem._identity(filesystem._file(path)[1])
 
 
-def _row(*, destination, source, target, prepared, definition, outputs, before, action):
+def _after(prepared, *, lock: str, audit: str, before: dict, action: str) -> dict:
+    """The bytes identity each output holds once this owner's action ran.
+
+    ``current``: the producer writes nothing, so each output keeps ``before``.
+    ``renew``: the exact after-images the ORIGINAL renewal publication stages
+    for this preparation (``renew_placed_framework_component`` /
+    ``renew_placed_catalog_component``: the canonical lock and catalog-audit
+    bytes plus one newline; their publication refuses any other bytes). The
+    preparation is the one ``derived_lock``/``derived_audit`` bind, so the
+    prospective and native rows agree exactly. A later owner of the SAME
+    update (content) reads these post-renewal identities from this row, never
+    from names; the live pair is re-proved against them at its apply."""
+    if action == "current":
+        return dict(sorted(before.items()))
+    from literate_ai.contracts import canonical_json_bytes
+
+    payloads = {
+        lock: canonical_json_bytes(prepared.result.lock.to_dict()) + b"\n",
+        audit: canonical_json_bytes(prepared.result.catalog_audit.to_dict()) + b"\n",
+    }
+    if set(payloads) != set(before):
+        _fail("closure_changed", "the producer pair is not this row's outputs")
+    return {
+        path: "sha256:" + hashlib.sha256(payload).hexdigest()
+        for path, payload in sorted(payloads.items())
+    }
+
+
+def _row(
+    *,
+    destination,
+    source,
+    target,
+    prepared,
+    definition,
+    outputs,
+    before,
+    action,
+    lock,
+    audit,
+):
     return {
         "kind": "producer-renewal",
         "schema": _EFFECT,
@@ -219,6 +263,8 @@ def _row(*, destination, source, target, prepared, definition, outputs, before, 
         "outputs": sorted(outputs),
         "before": dict(sorted(before.items())),
         "action": action,
+        # The post-renewal identity of every output (``_after``).
+        "after": _after(prepared, lock=lock, audit=audit, before=before, action=action),
         "proof": _PROOF,
     }
 
@@ -470,6 +516,8 @@ def plan_renewal(root: Path, planned, decisions=None):
                         )
                     outputs.append(placed)
                     before[placed] = identity
+                lock_at = producer[lock.relative_to(root).as_posix()]["destination"]
+                audit_at = producer[audit.relative_to(root).as_posix()]["destination"]
                 effects.append(
                     {
                         **_row(
@@ -481,6 +529,8 @@ def plan_renewal(root: Path, planned, decisions=None):
                             outputs=outputs,
                             before=before,
                             action=_check(prepared, planner, roots, target),
+                            lock=lock_at,
+                            audit=audit_at,
                         ),
                         "placed_by": owner,
                     }
@@ -604,6 +654,8 @@ def native_renewal_rows(
                     outputs=outputs,
                     before=before,
                     action=_check(prepared, planner, roots, target),
+                    lock=outputs[0],
+                    audit=outputs[1],
                 ),
                 "placed_by": owner,
             }

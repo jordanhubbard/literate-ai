@@ -24,6 +24,13 @@ work-item recording) are joined to that real owner here, before any write:
 The prospective plan is marked prospective (the mutator refuses it). Its
 identity binds the whole public plan, the choices and the selected effects.
 
+The renewal owner issues no predecessor: a Component lock/audit record it
+RENEWS in the same update is classified at the renewal row's recorded
+post-renewal identity (``renewed_producer_records``: joined exactly to the
+framework owner's original-component-producer placement rows), prospectively
+and natively alike, and is kept as producer-owned (``local-only``), never
+retired as untouched framework authority.
+
 APPLY (successor; the composer holds L1 and L2): the owner re-plans NATIVELY
 after its predecessors published; the fresh plan's identity and effects must
 equal the bound ones exactly (no normalization: the content plan carries no
@@ -288,6 +295,108 @@ def _require_issued_placement(item, chain, source, destination, effect) -> None:
         )
 
 
+_RENEWAL_OWNER = "renewal"
+_RENEWAL_KIND = "producer-renewal"
+_PRODUCER_OWNER = "original-component-producer"
+_PRODUCER_GROUPS = ("placements", "owned_placements")
+
+
+def _owner_effects(item) -> tuple[str | None, tuple]:
+    if type(item) is dict:
+        return item.get("owner"), tuple(item.get("effects", ()))
+    return getattr(item, "owner", None), tuple(getattr(item, "effects", ()))
+
+
+def _sha256_uri(value) -> bool:
+    return (
+        type(value) is str
+        and value.startswith("sha256:")
+        and len(value) == 71
+        and all(c in "0123456789abcdef" for c in value[7:])
+    )
+
+
+def renewed_producer_records(steps) -> dict[str, tuple[str, str]]:
+    """The Component producer records the renewal owner of THIS update
+    RENEWS, as ``{placed coordinate: (before, after)}`` bytes identities.
+
+    The authority is the bound chain itself, never a name: each output of a
+    framework-placed ``renew`` row of the renewal step (its own recorded
+    ``before``/``after``, ``project_layout_renewal_step._after``) must be the
+    ``destination`` of exactly one ORIGINAL-COMPONENT-PRODUCER placement row of
+    the framework step of the same chain (the same join the renewal owner
+    planned under, ``_producer_rows``), and must not be a successor consumer
+    the framework owner requires this owner to retire. ``current`` rows write
+    nothing and bind nothing (their records stay untouched framework
+    authority). ``steps`` are the planned StepPlans (``plan_after``) or the
+    bound update plan's step dicts (``apply_bound``; the composer re-planned
+    and identity-checked them). A malformed or ambiguous row refuses typed."""
+    producer: dict[str, int] = {}
+    consumers: set[str] = set()
+    rows = []
+    for item in steps or ():
+        owner, effects = _owner_effects(item)
+        if owner == "framework":
+            for effect in effects:
+                if type(effect) is not dict:
+                    continue
+                if effect.get("kind") == "successor-consumer":
+                    consumers.add(effect.get("path"))
+                    continue
+                row = effect.get("row")
+                if (
+                    effect.get("kind") in _PRODUCER_GROUPS
+                    and type(row) is dict
+                    and row.get("owner") == _PRODUCER_OWNER
+                    and type(row.get("destination")) is str
+                ):
+                    destination = row["destination"]
+                    producer[destination] = producer.get(destination, 0) + 1
+        elif owner == _RENEWAL_OWNER:
+            rows.extend(
+                effect
+                for effect in effects
+                if type(effect) is dict and effect.get("kind") == _RENEWAL_KIND
+            )
+    out: dict[str, tuple[str, str]] = {}
+    for effect in rows:
+        if effect.get("placed_by") != "framework" or effect.get("action") != "renew":
+            continue
+        outputs = effect.get("outputs")
+        before, after = effect.get("before"), effect.get("after")
+        if (
+            type(outputs) is not list
+            or not outputs
+            or type(before) is not dict
+            or type(after) is not dict
+            or set(before) != set(outputs)
+            or set(after) != set(outputs)
+            or len(set(outputs)) != len(outputs)
+            or not all(
+                _sha256_uri(before[path]) and _sha256_uri(after[path])
+                for path in outputs
+            )
+        ):
+            raise ProjectLayoutPlanError(
+                "producer_renewal_binding_invalid",
+                f"malformed producer renewal row: {effect.get('path')!r}",
+            )
+        for path in outputs:
+            if producer.get(path) != 1:
+                raise ProjectLayoutPlanError(
+                    "producer_renewal_binding_invalid",
+                    f"renewed {path} is not exactly one original Component "
+                    "producer placement of the framework owner",
+                )
+            if path in consumers or path in out:
+                raise ProjectLayoutPlanError(
+                    "producer_renewal_binding_invalid",
+                    f"renewed {path} has another binding in this update",
+                )
+            out[path] = (before[path], after[path])
+    return dict(sorted(out.items()))
+
+
 def local_edit_coordinates(steps) -> frozenset[str]:
     """The old source coordinates of the chain's P2-local placements (the
     composer's required keys)."""
@@ -383,17 +492,27 @@ def _issued_dispositions(plan) -> dict[str, str]:
     return dispositions
 
 
-def _local_record(local_edits, placements) -> dict:
-    # Bound only when the chain carries P2-local placements, so every other
-    # content identity is unchanged.
+def _local_record(local_edits, placements, renewals=None) -> dict:
+    # Bound only when the chain carries P2-local placements (or renewed
+    # producer records), so every other content identity is unchanged.
     record = {"local_edit_dispositions": dict(local_edits or {})}
     if placements:
         record["local_edit_placements"] = dict(placements)
+    if renewals:
+        record["producer_renewals"] = {
+            path: list(pair) for path, pair in sorted(renewals.items())
+        }
     return record
 
 
 def _identity(
-    plan, choices: dict, effects, pending=(), local_edits=None, placements=None
+    plan,
+    choices: dict,
+    effects,
+    pending=(),
+    local_edits=None,
+    placements=None,
+    renewals=None,
 ) -> str:
     return canonical_identity(
         {
@@ -402,7 +521,7 @@ def _identity(
             "choices": choices,
             "effects": list(effects),
             "pending_qualification": list(pending),
-            **_local_record(local_edits, placements),
+            **_local_record(local_edits, placements, renewals),
         }
     ).uri
 
@@ -652,7 +771,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
 
             return origin_provider or discover_installed_initialization_origin
 
-        def _adapter(self, observation=None):
+        def _adapter(self, observation=None, renewals=None):
             from literate_ai.adapters.project_updates import (
                 FilesystemProjectUpdateAdapter,
             )
@@ -660,6 +779,8 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
             options = {"origin_provider": self._origin()}
             if observation is not None:
                 options["_observation"] = observation
+            if renewals:
+                options["_producer_renewals"] = dict(renewals)
             return FilesystemProjectUpdateAdapter(**options)
 
         def plan(self, root: Path, decisions: dict) -> StepPlan:
@@ -749,6 +870,10 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 )
                 pending = () if pending is None else (pending,)
                 placements = local_edit_placements(planned, previous)
+                # The producer records the renewal owner of this chain renews
+                # (it issues no predecessor): classified at its recorded
+                # post-renewal identity, as the native re-plan sees them.
+                renewals = renewed_producer_records(planned)
                 if refused:
                     observation.close()
                     identity = canonical_identity(
@@ -818,7 +943,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                         "selectors or create generation work: " + ", ".join(refused),
                     )
                     return StepPlan(self.name, identity, (), False, blockers)
-                plan = self._adapter(observation).plan(Path(root))
+                plan = self._adapter(observation, renewals).plan(Path(root))
                 resolutions = {} if raw is None else parse_resolutions(raw, plan.files)
                 effects = _effects(plan, root, choices, resolutions, observation)
                 observation.close()
@@ -844,12 +969,13 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 return _local_edit_conflict_blocked(StepPlan, unresolved)
             local_edits = local_edit_dispositions(plan.files, resolutions, placements)
             identity = _identity(
-                plan, choices, effects, pending, local_edits, placements
+                plan, choices, effects, pending, local_edits, placements, renewals
             )
 
             plan_choices = dict(choices)
             plan_resolutions = dict(resolutions)
             plan_placements = dict(placements)
+            plan_renewals = dict(renewals)
 
             def recompute(
                 private,
@@ -867,7 +993,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     placements = plan_placements
                 mine = local_edit_dispositions(private.files, resolutions, placements)
                 return mine, _identity(
-                    private, choices, effects, pending, mine, placements
+                    private, choices, effects, pending, mine, placements, plan_renewals
                 )
 
             _issue(plan, identity, recompute)
@@ -900,7 +1026,11 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 _require_custody(root)
                 if _live_parents(root):
                     return self._apply_composite(root, bound, choices, raw, plan)
-                live = self._adapter().plan(root)
+                # The bound renewal step's recorded post-renewal identities
+                # (re-planned and identity-checked by the composer): the live
+                # renewed records must already BE them (else typed refusal).
+                renewals = renewed_producer_records((plan or {}).get("steps"))
+                live = self._adapter(None, renewals).plan(root)
                 resolutions = {} if raw is None else parse_resolutions(raw, live.files)
                 effects = _effects(live, root, choices, resolutions)
                 # The bound (re-planned, identity-checked) framework rows; the
@@ -914,6 +1044,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     _live_pending(root),
                     local_edit_dispositions(live.files, resolutions, placements),
                     placements,
+                    renewals,
                 ) != bound["plan_identity"] or list(effects) != list(bound["effects"]):
                     raise ProjectLayoutPlanError(
                         "closure_changed",

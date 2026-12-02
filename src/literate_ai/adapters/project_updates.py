@@ -781,6 +781,7 @@ def _framework_classification(
     upstream: ContentIdentity | None,
     *,
     catalog_roots: tuple[str, ...],
+    renewed: bool = False,
 ) -> ProjectUpdateClassification:
     """Retire untouched framework catalog authority without guessing dynamic files.
 
@@ -789,6 +790,12 @@ def _framework_classification(
     declared catalog root supplies the missing fact: it is authority that the framework
     can retire when the current template no longer contains it.  Files outside those
     taxonomic roots retain the conservative identity-only behavior.
+
+    ``renewed``: the composer's renewal owner rewrites this exact record through the
+    original Component producer in the SAME update (its bound ``renew`` row).  That
+    record is not untouched authority even when the producer's output happens to equal
+    the baseline bytes: it is producer-owned, so it is kept (``local-only``), never
+    retired by the content owner that runs after the renewal.
     """
 
     in_catalog = any(
@@ -797,7 +804,7 @@ def _framework_classification(
     if baseline is not None and upstream is None and in_catalog:
         if local is None:
             return ProjectUpdateClassification.ALREADY_CURRENT
-        if local == baseline:
+        if local == baseline and not renewed:
             return ProjectUpdateClassification.UPSTREAM_ONLY
         return ProjectUpdateClassification.LOCAL_ONLY
     return _classification(baseline, local, upstream)
@@ -941,8 +948,13 @@ class FilesystemProjectUpdateAdapter:
         adopt_added=False,
         resolutions=None,
         _observation=None,
+        _producer_renewals=None,
     ):
         self._observation = _observation
+        # {coordinate: (before, after)} bytes identities of the Component
+        # producer records the composer's renewal owner renews in the SAME
+        # update (``project_layout_content_step.renewed_producer_records``).
+        self._producer_renewals = dict(_producer_renewals or {})
         self._base_reader = base_reader
         self._origin_provider = origin_provider
         self._protected_paths = frozenset(protected_paths)
@@ -1080,13 +1092,38 @@ class FilesystemProjectUpdateAdapter:
         ):
             inherited |= {"literate.release.json", "litai/literate.release.json"}
         paths = sorted((set(baseline_by_path) | set(upstream_content)) - inherited)
+        renewals = self._producer_renewals
+
+        def local_identity(relative: str) -> ContentIdentity | None:
+            """The record's identity as the content owner applies over it.
+
+            A record the same update's renewal owner renews is classified at
+            its RECORDED post-renewal identity: natively the live bytes must
+            already be that identity; against a layout predecessor (which
+            never carries renewal bytes) the predecessor shows the recorded
+            pre-renewal identity and the renewal row supplies the after
+            identity. Any other state refuses typed."""
+            local = _local_identity(root, relative, observation)
+            renewal = renewals.get(relative)
+            if renewal is None:
+                return local
+            before, after = renewal
+            if local is not None and local.uri == after:
+                return local
+            if observation is not None and local is not None and local.uri == before:
+                return ContentIdentity.parse_uri(after)
+            raise ProjectUpdateError(
+                "project.update_producer_renewal_changed",
+                f"{relative} is not the renewal owner's recorded producer record",
+            )
+
         files = tuple(
             ProjectUpdateFile(
                 relative,
                 _framework_classification(
                     relative,
                     baseline_by_path.get(relative),
-                    local := _local_identity(root, relative, observation),
+                    local := local_identity(relative),
                     current := (
                         _identity(upstream_content[relative])
                         if relative in upstream_content
@@ -1102,6 +1139,7 @@ class FilesystemProjectUpdateAdapter:
                             *project.definition.mcp_roots,
                         }
                     ),
+                    renewed=relative in renewals,
                 ),
                 baseline_by_path.get(relative),
                 local,
