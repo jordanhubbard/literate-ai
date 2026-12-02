@@ -9,9 +9,12 @@ CLOSED/EMPTY (section 6 lists them). Branch `work/test-cache-r136`
 (tc-r136-wt); contract text: ADR 0081 (`docs/decisions/0081-covered-semantic-composition.md`),
 PTD (`docs/roadmap/pinned-test-dispatch.md`) rows :84-98, `TC-R13-DESIGN.md`.
 
-Status words: the C_D/C_C contracts are PROPOSED (built inactive) until this
-review accepts the exact bytes listed in section 2. R1/R3 are NOT closed by
-inactive wiring; R9 (measured benefit) is open.
+Status words: the C_D/C_C contracts and counters are ACCEPTED (A1/A2, Codex,
+section 8) for 626662706 with the section 1 identities; they stay built
+INACTIVE, and A3-A9 are NOT granted. R1/R3 are NOT closed by inactive
+wiring; R9 (measured benefit) is open. What closes R1/R3, and the scoped
+in-process `C_C` TCB proof that A5/A6 need, are in
+`TC-R1R3-SCOPED-ACTIVATION.md` (implemented INACTIVE after 9d4bf5762).
 
 ## 1. Exact identities at the bundle's source (compute again after any edit)
 
@@ -34,9 +37,12 @@ re-pin commits after it (section 7) change no source bytes.
 | Shared coordinates | `framework-release-policy`, `goal-manifest`, `selected-queues`, `project-definition` |
 | Composition residuals | `composition-participant-residual`, `composition-participant-not-current`, `composition-snapshot-mismatch`, `composition-contract-unreviewed` |
 
-The `C_C` approval artifact (section 6) must name exactly these TCB digests of
+The `C_C` approval artifact (section 6) must name exactly the TCB digests of
 the FINAL reviewed bytes; any later byte change invalidates it by
-construction (`_module_digest` at final linearization).
+construction (`_module_digest` at final linearization). A4 edits
+`contracts.documentation_composition` (a TCB module), so A5 is generated
+AFTER A4 and the digest above for that module will change then. The TC-R1R3
+batch changes no TCB module: all three digests above are unchanged.
 
 ## 2. Closure inputs and invalidation rules (the contract under review)
 
@@ -180,16 +186,19 @@ environment or CI dominates; composed only for `development` AND a reviewed,
 configured profile. Review question: is extending the blast radius to
 `project validate` accepted (ADR 0081 open question 5)?
 
-## 6. Activation steps and who must act (all CLOSED in source)
+## 6. Activation steps and who must act (A3-A9 CLOSED in source)
+
+The exact proof each remaining step needs, and their order, is in
+`TC-R1R3-SCOPED-ACTIVATION.md` section 4.
 
 | # | Step | Location | Who | Notes |
 |---|---|---|---|---|
-| A1 | Accept the exact `C_D`, `C_C` contracts and counters (sections 2-3) | this bundle | independent reviewer | may require the extra counters in 3 |
-| A2 | Accept `DOCUMENTATION_CONSUMER_INPUT_CLOSURES` and the documentation mediated unit / bootstrap digest | `contracts/mediated_consumer_closure.py`, `contracts/documentation_unit.py` | reviewer | FOR REVIEW today |
+| A1 | Accept the exact `C_D`, `C_C` contracts and counters (sections 2-3) | this bundle | independent reviewer | ACCEPTED at 626662706 (section 8) |
+| A2 | Accept `DOCUMENTATION_CONSUMER_INPUT_CLOSURES` and the documentation mediated unit / bootstrap digest | `contracts/mediated_consumer_closure.py`, `contracts/documentation_unit.py` | reviewer | ACCEPTED at 626662706 (section 8) |
 | A3 | Register `DOCUMENTATION_PIN_SHAPE`, `COMPOSITION_PIN_SHAPE` | `adapters/development_evidence.py` `REGISTERED_PIN_SHAPES` | maintainer commit after A1 | NOT `:386`; separate line |
-| A4 | Add the profile to `REVIEWED_COMPOSITION_PROFILES` | `contracts/documentation_composition.py` | maintainer after A1 | |
-| A5 | Add the `C_C` TCB approval artifact over the final bytes | `contracts/documentation_composition_approval.py` | reviewer produces, maintainer commits | |
-| A6 | Close `NATIVE_RESIDUALS_PENDING_REVIEW` / `KEY_PURPOSE_RESIDUALS_PENDING_REVIEW`, open the key-purpose gate | `adapters/development_evidence.py` | reviewer decision | production gate is never empty until then |
+| A4 | Add the profile to `REVIEWED_COMPOSITION_PROFILES` | `contracts/documentation_composition.py` | maintainer after A1 | a `C_C` TCB module: precedes A5 |
+| A5 | Add the `C_C` TCB approval artifact over the final bytes | `contracts/documentation_composition_approval.py` `REVIEWED_TCB_APPROVALS` | reviewer produces (`documentation_composition_gate tcb-approval`), maintainer commits | generated after A4 |
+| A6 | Add the scoped `C_C` gate-closure record naming the A5 artifact's identity | `contracts/documentation_composition_approval.py` `REVIEWED_GATE_CLOSURES` | reviewer decision and artifact (`gate-closure`), maintainer commits | the universal `NATIVE_RESIDUALS_PENDING_REVIEW` / `KEY_PURPOSE_RESIDUALS_PENDING_REVIEW` constants are NOT blanked: the production gate subtracts the closable names only for a live `C_C` subject whose in-process TCB proof re-derives; the key-purpose gate needs no source change (it is already empty for A7's validated purpose-bound configuration) |
 | A7 | Create the ADR 0078 purpose-bound development key and trust policy; write `development-evidence.json` with `composition_profile` | operator's private config | the OPERATOR only | never an agent; K0 untouched and unrelated |
 | A8 | R2 `development_evidence.py:386` applicability guard | denied edit | the USER | external blocker, not reclassified |
 | A9 | Production run under the legitimate operator configuration; R9 measurement | candidate | qualification owner | |
@@ -235,4 +244,6 @@ snapshot); the later real on-disk load/edit/capture race subcase passes on
 Review decision (Codex): A1/A2 source + counter review ACCEPTED for
 626662706 with the TCB digests in section 1. A3-A9 are NOT granted. Residual
 `NATIVE`/`KEY_PURPOSE` constants stay; a C_C gate closure needs exact scoped
-in-process TCB proof, not universal constant removal.
+in-process TCB proof, not universal constant removal. That proof is
+proposed and implemented INACTIVE in `TC-R1R3-SCOPED-ACTIVATION.md`
+(section 6 rows A5/A6 updated to match); it is FOR REVIEW and grants nothing.
