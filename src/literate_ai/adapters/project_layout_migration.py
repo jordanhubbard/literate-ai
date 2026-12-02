@@ -578,8 +578,19 @@ def retained_recovery_history(
     ``charge(relative)`` is the caller's ORIGINAL read ledger: it is called
     BEFORE each read this function performs, and a refusal it raises (the
     ledger's bound) propagates; it is never swallowed as a decoder
-    rejection. The container is enumerated as a stream with ``limit``
-    entries at most (no read-ahead)."""
+    rejection.
+
+    Custody: the container is walked ONCE before any decoder runs, through
+    held no-follow directory descriptors (``_open_readonly_directory_component``
+    openat with ``O_NOFOLLOW``, ``scandir`` on the held fd, ``fstatat``
+    without following): every node is charged before any access to it, a
+    symlink is recorded and never descended, and a directory swapped for a
+    link refuses typed. At most ``limit`` nodes are walked (each charged
+    node counts; no read-ahead). The same walk runs again after the
+    decoders; any difference (a node added, removed or replaced meanwhile)
+    refuses typed, so a decoder access to a node the first walk did not
+    charge never yields an admission."""
+    from literate_ai._filesystem import _open_readonly_directory_component
     from literate_ai.adapters.project_layout_filesystem import charging_reads
     from literate_ai.adapters.project_layout_output_owner import (
         admit_output_config_residue,
@@ -597,7 +608,6 @@ def retained_recovery_history(
     # typed rejection, which must never turn a BUDGET refusal into ordinary
     # unproven history.
     refused: list[BaseException] = []
-    counted = [0]
 
     def charge(relative: str) -> None:
         if refused:
@@ -612,16 +622,6 @@ def retained_recovery_history(
         if refused:
             raise refused[0]
 
-    def bound() -> None:
-        counted[0] += 1
-        if counted[0] > limit:
-            exc = ProjectLayoutPlanError(
-                "reference_consumers_unresolved",
-                f"retained recovery history exceeds its entry bound of {limit}",
-            )
-            refused.append(exc)
-            raise exc
-
     def on_read(path: Path) -> None:
         # Every migration file read inside a decoder (``_file`` /
         # ``read_migration_file``) is charged before its first access.
@@ -632,18 +632,81 @@ def retained_recovery_history(
             else str(path)
         )
 
-    def walk(directory: Path, relative: str) -> None:
-        """Charge EVERY node below an entry (recorded, foreign or newly
-        appeared) before a decoder reads it: the directory before its
-        listing, each streamed child name before any access to it."""
-        charge(relative)
-        with os.scandir(directory) as stream:
-            for child in stream:
-                bound()
-                path = f"{relative}/{child.name}"
-                charge(path)
-                if child.is_dir(follow_symlinks=False):
-                    walk(directory / child.name, path)
+    def drift(message: str):
+        return ProjectLayoutPlanError("framework_source_changed", message)
+
+    def walk(base: str) -> dict:
+        """One held, no-follow, charged walk of the container: ``{relative:
+        native facts}`` for every node below it."""
+        counted = [0]
+        facts: dict = {}
+
+        def descend(descriptor: int, relative: str) -> None:
+            with os.scandir(descriptor) as stream:
+                for child in stream:
+                    counted[0] += 1
+                    if counted[0] > limit:
+                        exc = ProjectLayoutPlanError(
+                            "reference_consumers_unresolved",
+                            "retained recovery history exceeds its node bound "
+                            f"of {limit}",
+                        )
+                        refused.append(exc)
+                        raise exc
+                    path = f"{relative}/{child.name}"
+                    charge(path)
+                    info = os.stat(child.name, dir_fd=descriptor, follow_symlinks=False)
+                    if not stat.S_ISDIR(info.st_mode):
+                        facts[path] = (
+                            info.st_dev,
+                            info.st_ino,
+                            info.st_mode,
+                            info.st_size,
+                            info.st_mtime_ns,
+                        )
+                        continue
+                    try:
+                        held, opened = _open_readonly_directory_component(
+                            descriptor, child.name
+                        )
+                    except (OSError, RuntimeError) as exc:
+                        raise drift(
+                            f"retained recovery history node changed: {path}"
+                        ) from exc
+                    try:
+                        if (opened.st_dev, opened.st_ino) != (
+                            info.st_dev,
+                            info.st_ino,
+                        ):
+                            raise drift(
+                                f"retained recovery history node replaced: {path}"
+                            )
+                        facts[path] = (opened.st_dev, opened.st_ino, opened.st_mode)
+                        descend(held, path)
+                    finally:
+                        os.close(held)
+
+        charge(".")
+        try:
+            top, _ = _open_readonly_directory_component(None, str(root))
+        except (OSError, RuntimeError) as exc:
+            raise drift("the project root could not be held") from exc
+        try:
+            charge(base)
+            try:
+                held, opened = _open_readonly_directory_component(top, base)
+            except FileNotFoundError:
+                return {}
+            except (OSError, RuntimeError) as exc:
+                raise drift("the layout coordinate could not be held") from exc
+            try:
+                facts[base] = (opened.st_dev, opened.st_ino, opened.st_mode)
+                descend(held, base)
+            finally:
+                os.close(held)
+        finally:
+            os.close(top)
+        return facts
 
     try:
         coordination = layout_coordination(root)
@@ -658,33 +721,29 @@ def retained_recovery_history(
         # ordinary census member).
         return {}
     container = coordination.container
-    if not coordination.project_scoped or not container.is_relative_to(root):
+    if (
+        not coordination.project_scoped
+        or container.parent != root
+        or not container.is_relative_to(root)
+    ):
         return {}
     base = container.relative_to(root).as_posix()
-    charge(base)
+    walked = walk(base)
+    if not walked:
+        return {}
+    names = sorted(
+        path.removeprefix(base + "/")
+        for path in walked
+        if path.count("/") == base.count("/") + 1
+    )
     envelopes: dict[str, dict] = {}
     journals: dict[str, dict] = {}
-    try:
-        stream = os.scandir(container)
-    except FileNotFoundError:
-        return {}
-    except OSError as exc:
-        raise ProjectLayoutPlanError(
-            "recovery_pending",
-            "the project-scoped layout coordinate could not be listed",
-        ) from exc
     rejected = (ProjectLayoutPlanError, OSError, KeyError, TypeError, ValueError)
-    with stream, charging_reads(on_read):
-        for entry in stream:
-            bound()
-            name = entry.name
-            # Charged BEFORE any read of the entry; a ledger refusal
-            # propagates.
-            charge(f"{base}/{name}")
+    admitted: dict[str, str | None] = {}
+    with charging_reads(on_read):
+        for name in names:
             if not name.startswith((COMPENSATED_PREFIX, "rolled-back-")):
                 continue
-            if entry.is_dir(follow_symlinks=False):
-                walk(container / name, f"{base}/{name}")
             try:
                 if name.startswith(COMPENSATED_PREFIX):
                     envelopes[name] = require_retired_compensated(
@@ -700,7 +759,6 @@ def retained_recovery_history(
                 propagate()
                 continue
             propagate()
-        admitted: dict[str, str | None] = {}
         for name in sorted(envelopes):
             admitted[f"{base}/{name}/{_RECORD}"] = None
             admitted[f"{base}/{name}/compensated"] = None
@@ -721,7 +779,14 @@ def retained_recovery_history(
                 )
             )
     propagate()
-    return admitted
+    if walk(base) != walked:
+        raise drift("retained recovery history changed while it was decoded")
+    # Only walked regular files are ever admitted.
+    return {
+        path: identity
+        for path, identity in admitted.items()
+        if path in walked and stat.S_ISREG(walked[path][2])
+    }
 
 
 def _recovery_journal_rows(
