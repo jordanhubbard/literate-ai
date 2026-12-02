@@ -1407,20 +1407,40 @@ SUCCESSOR_RESIDUE_SCHEMA = "literate-ai/layout-successor-residue@1"
 
 
 def _write_complete_or_absent(journal: Path, name: str, record: dict) -> None:
-    """Exclusive, fsynced record: staged, then linked to its final name with
-    no replacement (``os.link`` refuses an existing name), so a crash never
-    leaves a partial record. A stage left by a crash before the link is
-    this owner's own scratch in its own journal (never a decision input):
-    it is removed and rewritten from the same proofs."""
+    """Exclusive, fsynced record: staged (every byte written, then fsync),
+    then linked to its final name with no replacement (``os.link`` refuses
+    an existing name), so a crash never leaves a partial record. A stage
+    left by a crash before the link is reused ONLY when it is provably this
+    write: a single-link regular file, mode 0600, owned by this process's
+    user, holding exactly the bytes this owner derives again from the same
+    proofs; anything else at the stage coordinate refuses typed (never
+    removed)."""
     staged = journal / (name + ".stage")
+    data = canonical_json_bytes(record) + b"\n"
     if os.path.lexists(staged):
-        os.unlink(staged)
-    descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        os.write(descriptor, canonical_json_bytes(record) + b"\n")
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+        info = os.lstat(staged)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or (hasattr(os, "getuid") and info.st_uid != os.getuid())
+            or _file(staged)[1] != data
+        ):
+            _fail("recovery_conflict", f"an unproven stage occupies {staged.name}")
+    else:
+        descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            view = memoryview(data)
+            while view:
+                count = os.write(descriptor, view)
+                if count <= 0:
+                    _fail("recovery_conflict", f"short write of {staged.name}")
+                view = view[count:]
+            if os.fstat(descriptor).st_size != len(data):
+                _fail("recovery_conflict", f"incomplete stage {staged.name}")
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
     os.link(staged, journal / name)
     os.unlink(staged)
     _flush(journal)
@@ -1607,22 +1627,68 @@ def _residue_admitted(root: Path, journal: Path, intent: dict, units) -> dict:
     return {key: sorted(value) for key, value in sorted(admitted.items())}
 
 
+def _proven_residue(root: Path, journals: tuple) -> set[str]:
+    """The ORIGINAL successor owners' proof of the residue still in the live
+    ``litai`` (each owner's canonical decoder: nodes, bytes, native security
+    and closing membership of every recorded member), under the protecting
+    scope. Run again before EVERY relocation move, so in-place drift after
+    the record refuses typed with no move."""
+    from literate_ai.adapters.project_layout_output_owner import (
+        admit_output_config_residue,
+    )
+
+    names = set(_successor_residue(root, root / "litai", journals))
+    names |= set(admit_output_config_residue(root, root / "litai"))
+    return names
+
+
+def _subtree(root: Path, unit: str) -> set[str]:
+    relative = unit.removeprefix("litai/")
+    found = {relative}
+    if os.path.isdir(root / unit) and not os.path.islink(root / unit):
+        for current, dirs, files in os.walk(root / unit):
+            for child in [*dirs, *files]:
+                found.add((Path(current) / child).relative_to(root / "litai").as_posix())
+    return found
+
+
 def _relocate_residue(
-    root: Path, journal: Path, intent: dict, units: list, retention, namespace=None
+    root: Path,
+    journal: Path,
+    intent: dict,
+    units: list,
+    retention,
+    namespace=None,
+    journals: tuple = (),
 ) -> None:
     """Each recorded residue unit from ``litai/<p>`` to ``future/<p>`` by the
     exclusive no-replace mover with its recorded node and both parents; a
     unit already at ``future`` with its node is done (resume). The receiving
-    parent is the staged copy of the shared directory in ``future``. Before
-    each move: the A5 proof and the child-set rule, with V's names admitted
-    only from this journal's own records (placement and residue units)."""
+    parent is the staged copy of the shared directory in ``future``.
+
+    Before EACH move (first run and every resume): the original successor
+    owners' decoders re-prove the unit's whole subtree in place
+    (``_proven_residue``: bytes, nodes, native security, membership), then
+    the A5 proof and the child-set rule with V's names admitted only from
+    this journal's own records. Journal units (a unit holding
+    ``intent.json``) move LAST, so every unit still in ``litai`` stays
+    provable by its owner's journal until it has moved."""
     from literate_ai.adapters.project_layout_historical_retention import (
         require_effect,
     )
+    from literate_ai.adapters.project_layout_historical_scope import protecting
 
     future = journal / "future"
     admitted = _residue_admitted(root, journal, intent, units)
-    for row in units:
+    ordered = sorted(
+        units,
+        key=lambda row: (os.path.lexists(root / row["path"] / "intent.json")
+                         or os.path.lexists(
+                             future / Path(row["path"]).relative_to("litai")
+                             / "intent.json"),
+                         row["path"]),
+    )
+    for row in ordered:
         source = root / row["path"]
         target = future / Path(row["path"]).relative_to("litai")
         at_source, at_target = _unit_node(source), _unit_node(target)
@@ -1639,6 +1705,17 @@ def _relocate_residue(
                 "recovery_conflict",
                 f"no staged shared directory receives the residue: {row['path']}",
             )
+        with protecting(retention):
+            proven = _proven_residue(root, journals)
+        missing = _subtree(root, row["path"]) - proven
+        if missing:
+            _fail(
+                "recovery_conflict",
+                "successor residue is no longer its owner's proven residue: "
+                + ", ".join(sorted("litai/" + name for name in missing)[:8]),
+            )
+        if _unit_node(source) != row["node"]:
+            _fail("recovery_conflict", f"successor residue unit changed: {row['path']}")
         require_effect(retention, row["path"], v_created=admitted)
         _move_unit(source, target, row, namespace=namespace)
     _require_shared_unchanged(root, intent)
@@ -3350,7 +3427,9 @@ def _rollback_protected(
         # Item 4: the recorded residue returns member-wise to ``future``
         # FIRST, so every later child-set check sees only Q and this
         # owner's recorded units.
-        _relocate_residue(root, directory, intent, residue, retention, namespace)
+        _relocate_residue(
+            root, directory, intent, residue, retention, namespace, journals
+        )
         _unplace_members(root, directory, intent, retention, reservation, namespace)
         if residue:
             # The SAME successor decoders re-prove the relocated residue at
