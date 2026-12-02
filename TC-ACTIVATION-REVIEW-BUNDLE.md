@@ -15,12 +15,19 @@ inactive wiring; R9 (measured benefit) is open.
 
 ## 1. Exact identities at the bundle's source (compute again after any edit)
 
+Source: branch `work/test-cache-r136`, reviewed source commit
+`626662706e1fc697855d166b75ca4e30c5ab7af3` (diff 7b3f40bd7..626662706 sha256
+`52f04ff08212cbe931294e4dbe76c61514e17679616f54f72c7d38e0f3339e4e`; union
+fe7d2ff40..626662706 over `src/literate_ai` sha256
+`b57121b1438475b0a7b410b32f70a40ac1c2dc6e1772815ccf8b63f01390794a`). The
+re-pin commits after it (section 7) change no source bytes.
+
 | Item | Value |
 |---|---|
 | `C_D` consumer identity (`documentation_consumer_identity`) | `sha256:0f010fb788a23d7571046bc448d8d5402eb41c8e6f05622aaae852a71abe8c26` |
 | `C_C` consumer = contract identity | `sha256:613aa09917dd3bf3d0ac849ac7b2041f06808dbd915a3cb5f945c23af20d63bf` |
 | `C_C` target (`composition_target_identity`) | `sha256:faf574b008d8a1d9710e67bd63ae6ae7ae237ede0fbe399b5b7fa7e806828ffa` |
-| TCB `adapters.documentation_composition` | `sha256:78483b138580cc6791db298a59f65dd611531ab2bfb461849e8f3f185620bafa` |
+| TCB `adapters.documentation_composition` | `sha256:084235ddef59803822f0bf10091a7c52e0fe00a57e663cbc13eee464937a9ac0` (at 626662706; was `78483b13…0bafa` at 7b3f40bd7 before the foreign-release and definition-binding repairs) |
 | TCB `contracts.documentation_composition` | `sha256:73863cac4a39105bfbddbccbc853fb777358746888de3cd84ef6d49e78fcba3b` (changed in this batch: `DEFINED_COMPOSITION_PROFILES`) |
 | TCB `contracts.identity` | `sha256:730437c1a4ac356474b45d6b260dbf16b76a42bff3125d1674d0627fc4b2fb3b` |
 | Profile name | `documentation-authority@1` (`COMPOSITION_PROFILE`) |
@@ -52,7 +59,15 @@ Closure inputs (served to the mediated child; the child opens nothing):
    stdlib closure, the mediated runtime namespace and archive;
 5. `C_D` = mediated unit contract + documentation consumer policy
    (including `DOCUMENTATION_CONSUMER_INPUT_CLOSURES`, FOR REVIEW);
-6. target `T` = the profile runtime's documentation target identity.
+6. target `T` = the profile runtime's documentation target identity;
+7. the held interpreted definition: the caller's snapshot manifest bytes,
+   pinned into the same held closure as `definition:<rel>` with
+   `expected_content` (`observe_project_documentation_unit(...,
+   bind_definition=True)`) and rechecked with every other input. A mismatch
+   is Unknown (`capture:inputs.closure_capture_drift`); a project without a
+   snapshot is Unknown (`definition_unbound`). On reuse, a candidate whose
+   recorded definition label/content differs from the caller's snapshot is a
+   miss (`candidate_definition_mismatch`).
 
 Invalidation (any one => RUN): a byte, listing entry, link-target listing,
 served stdlib module, runtime identity, `C_D` or `T` change; a stamp that
@@ -179,16 +194,45 @@ configured profile. Review question: is extending the blast radius to
 | A8 | R2 `development_evidence.py:386` applicability guard | denied edit | the USER | external blocker, not reclassified |
 | A9 | Production run under the legitimate operator configuration; R9 measurement | candidate | qualification owner | |
 
-## 7. Re-pins owed (listed, not recorded)
+## 7. Re-pins (recorded by the coordinator after independent drift review)
 
-`scripts/review_lifecycle_driver.py --record` (lifecycle driver TCB in
-`literate.project.json`) and `litai project documentation-review --record`
-(documentation authority marker in `docs/architecture/design-traceability.md`)
-are mechanical, but recording them ASSERTS REVIEW of the drift (the script's
-own rule: an independent reviewer that did not author the drift). This writer
-authored the drift on this branch, so it does not record them. They belong to
-the consolidated TC batch after review of the drift since the last re-pin on this line (this branch adds 4ca78bd39..HEAD:
-(gate_attempts, installed_e2e_gate, project_validation, cli/project,
-cli/dispatch, development_evidence_configuration, documentation_authority_run,
-contracts/documentation_composition), together with any R2-line drift.
-- ADR 0081 amendment for the optional field: accepted by review and folded in as item 30 of `docs/decisions/0081-covered-semantic-composition.md` (historical item 13 kept); review record `ADR-0081-AMENDMENT-COMPOSITION-PROFILE.md`. This changes a documentation-authority input, so the documentation re-pin above now also covers ADR 0081. Not A1/A2 approval.
+Codex's union drift review at 626662706 (last pin commit fe7d2ff40; zero
+production drift fe7d..9367; 9 driver-TCB source files reviewed; documentation
+drift only ADR 0081 item 30) authorized the mechanical records. The
+coordinator, not the drift's author, recorded them after all consequential
+runs were terminal:
+
+- lifecycle driver: `scripts/review_lifecycle_driver.py --record`,
+  `sha256:425a42c8…8dda` -> `sha256:0cf7af34704f3418a4c292803bdd4e3f2d0adfef8935e35784e2a497312d30e3`,
+  commit `9045fc4415fadaf016ba8327a30c07f0e7d822ab`;
+- documentation authority: `litai project documentation-review --record`,
+  marker `sha256:9f833b2a…7ad3b` -> `sha256:f704297c4a4a075c82b43324bc9da6373f8809d4bbc69268dd0c9cb115a532b9`,
+  commit `1ffb2bf2489be4cdef64088d32ba4c08e3f15c62`; `--require-current` and the
+  driver report are both `current` there.
+
+## 8. Receipts at 626662706 (TEST trust; DEV only; not release qualification)
+
+Logs under the private review scratch `tc-cons-tmp/`, each headed with
+revision and interpreter; no skips. pl = 3.12.3 venv, tc = 3.15.2 venv.
+
+| Run | Module | Tests | Result | Interpreter |
+|---|---|---|---|---|
+| run15 | test_documentation_composition | 44 | OK | pl |
+| run16 | test_documentation_authority_run (composed controls) | 34 | OK | tc |
+| run17 | test_tc_activation_counters | 15 | OK | tc |
+| run18 | test_documentation_native_mediation | 18 | OK | tc |
+| run19 | test_documentation_unit | 22 | OK | tc |
+| run20 | test_tc_r13_validate_adoption | 9 | OK | pl |
+| run21 | InactiveProductionTests.test_no_production_source_activates_or_calls_the_owner | 1 | OK | pl |
+
+Total 143 tests, 7 passing cells. Baseline-negative: run13/run14 (new
+controls fail on unfixed 7b3f40bd7; run14 isolated the stale-definition
+control after run13's `scope_reentered` contamination). Limit: the
+stale-definition baseline stops at its first subcase (fabricated caller
+snapshot); the later real on-disk load/edit/capture race subcase passes on
+626662706 but was not separately reached on the unfixed source.
+
+Review decision (Codex): A1/A2 source + counter review ACCEPTED for
+626662706 with the TCB digests in section 1. A3-A9 are NOT granted. Residual
+`NATIVE`/`KEY_PURPOSE` constants stay; a C_C gate closure needs exact scoped
+in-process TCB proof, not universal constant removal.
