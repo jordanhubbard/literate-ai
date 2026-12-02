@@ -843,6 +843,23 @@ def record_v_members(retention: Retention, v_identity: str, members: Mapping) ->
     return hr._write_exclusive(directory, MEMBERS_NAME, value)
 
 
+def recorded_v_members(retention: Retention, v_identity: str) -> dict | None:
+    """V's OWN members record (validated exactly as ``admitted_v_names``
+    validates it), or None when V has not recorded it yet. A resumed
+    archival reuses it instead of re-deriving names from journals the
+    archival may already have moved."""
+    directory = v_directory(retention, v_identity)
+    if not hr._exists_in(directory, MEMBERS_NAME):
+        return None
+    record = hr.read_anchor(directory, MEMBERS_NAME)
+    if (record.get("schema") != MEMBERS_SCHEMA or record.get("V") != v_identity
+            or record.get("protects") != retention.binding()
+            or type(record.get("members")) is not dict
+            or any(type(names) is not list for names in record["members"].values())):
+        hr._fail("anchor_invalid", "V members record does not bind its V")
+    return record["members"]
+
+
 def _v_directories(retention: Retention) -> list[tuple[Path, dict]]:
     """Every V anchor directory under this project key that binds exactly
     this protection (its validated protects record)."""

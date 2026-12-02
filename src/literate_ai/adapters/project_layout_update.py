@@ -3236,36 +3236,14 @@ def _complete_archival(
         # rule through this record (never by observation).
         from literate_ai.adapters.project_layout_historical_retention import (
             record_v_members,
+            recorded_v_members,
         )
 
-        members = {"litai/.literate": {"history"}}
-        if "metadata" in identities:
-            # A5: the metadata owner's placed units, decoded from ITS OWN
-            # member placement record (live or archived journal).
-            from literate_ai.adapters.project_layout_migration import (
-                protected_member_names,
-            )
-
-            for directory, names in protected_member_names(
-                root, coordination, identities["metadata"]
-            ).items():
-                members.setdefault(directory, set()).update(names)
-        # Item 5: every SUCCESSOR's names in protected directories, decoded
-        # from that step's OWN journal records (``protected_names``), before
-        # any owner archival moves a journal.
-        for step in selected:
-            if step.name == "metadata":
-                continue
-            decoder = getattr(step, "protected_names", None)
-            if decoder is None:
-                continue
-            for directory, names in decoder(root, identities[step.name]).items():
-                members.setdefault(directory, set()).update(names)
-        record_v_members(
-            _historical_protection_rows(root, protects),
-            plan["update_plan_identity"],
-            {directory: sorted(names) for directory, names in members.items()},
-        )
+        protection_rows = _historical_protection_rows(root, protects)
+        members = recorded_v_members(protection_rows, plan["update_plan_identity"])
+        if members is None:
+            members = _exact_v_members(root, selected, coordination, identities)
+            record_v_members(protection_rows, plan["update_plan_identity"], members)
         if after_step is not None:
             after_step("historical-history")
     for step in selected:
@@ -3284,6 +3262,52 @@ def _complete_archival(
             root, identities["metadata"], envelope["identity"]
         )
     return archived
+
+
+def _exact_v_members(root, selected, coordination, identities) -> dict:
+    """Item 5 (§7.3): EXACTLY V's names that remain in protected directories
+    after the committed archival. Admission comes ONLY from V's witnessed
+    records (the metadata member placement record, each successor's own
+    ``protected_names`` decoder); the set is then only NARROWED: a name the
+    records declare but that is not live (declared, never created) and a
+    name the step's own archival moves out of the protected directory
+    (``archived_names``: e.g. the output/config journal into history) are
+    not recorded. Observation never adds a name."""
+    members = {"litai/.literate": {"history"}}
+    if "metadata" in identities:
+        # A5: the metadata owner's placed units, decoded from ITS OWN
+        # member placement record (live or archived journal).
+        from literate_ai.adapters.project_layout_migration import (
+            protected_member_names,
+        )
+
+        for directory, names in protected_member_names(
+            root, coordination, identities["metadata"]
+        ).items():
+            members.setdefault(directory, set()).update(names)
+    # Item 5: every SUCCESSOR's names in protected directories, decoded
+    # from that step's OWN journal records (``protected_names``), before
+    # any owner archival moves a journal.
+    for step in selected:
+        if step.name == "metadata":
+            continue
+        decoder = getattr(step, "protected_names", None)
+        if decoder is None:
+            continue
+        for directory, names in decoder(root, identities[step.name]).items():
+            members.setdefault(directory, set()).update(names)
+    for step in selected:
+        moved = getattr(step, "archived_names", None)
+        if moved is None:
+            continue
+        for directory, names in moved(root, identities[step.name]).items():
+            members.get(directory, set()).difference_update(names)
+    exact = {}
+    for directory, names in sorted(members.items()):
+        live = sorted(name for name in names if os.path.lexists(root / directory / name))
+        if live:
+            exact[directory] = live
+    return exact
 
 
 def _historical_protection_rows(root: Path, protects: list):

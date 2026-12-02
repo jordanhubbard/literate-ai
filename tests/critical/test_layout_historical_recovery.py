@@ -1978,6 +1978,175 @@ class ProtectedFullVSafetyTests(_ProtectedRootFixture):
         self.assertEqual(_census(self.journal), self.retained)
 
 
+def _nodes(root: Path) -> dict:
+    """Every path below ``root``: (inode, mode, bytes of a regular file).
+    Directory timestamps are excluded (a member moved out and back changes
+    its parent's mtime, never its identity)."""
+    result = {}
+    for current, dirs, files in os.walk(root):
+        for name in [*dirs, *files]:
+            path = Path(current) / name
+            info = os.lstat(path)
+            result[path.relative_to(root).as_posix()] = (
+                info.st_ino, info.st_mode,
+                path.read_bytes() if stat.S_ISREG(info.st_mode) else None,
+            )
+    return result
+
+
+class _Crash(BaseException):
+    """An injected process crash (never caught by the composer)."""
+
+
+class ProtectedSuccessorCompensationTests(_ProtectedRootFixture):
+    """Item 4 + successor rollback hooks (focused, MODELLED full V): a
+    failure injected AFTER the successors placed their effects in the
+    retained-shared ``litai`` compensates every owner; the metadata owner
+    relocates the successors' residue (proved by each successor's OWN
+    residue decoder) member-wise into its ``future`` and never moves a
+    shared directory. Q is untouched and nothing foreign is adopted."""
+
+    def _apply(self, plan, after_step):
+        from literate_ai.adapters import project_layout_update as composer
+        from tests.critical.test_update_layout_framework_predecessor import (
+            modeled_origin,
+        )
+
+        decisions = {"rewrite_reference": ("docs/user/project-layout.md",)}
+        with modeled_origin():
+            return composer.apply_update_layout(
+                self.root, plan["update_plan_identity"], decisions,
+                steps=self.default_steps(), after_step=after_step)
+
+    def _outside(self, result):
+        """The root census outside ``.git`` and the composer's reported
+        retained coordination (each listed with its witness)."""
+        retained = [row["path"] for row in result.get("retained_coordination", ())]
+        census = _nodes(self.root)
+        return {path: value for path, value in census.items()
+                if not (path == ".git" or path.startswith(".git/"))
+                and not any(path == item or path.startswith(item + "/")
+                            for item in retained)}
+
+    def _assert_clean(self, before, litai, manifest, result):
+        from literate_ai.adapters import project_layout_historical_retention as hp
+
+        self.assertEqual((self.root / "literate.project.json").read_bytes(), manifest)
+        self.assertEqual(_nodes(self.root / "litai"), litai)
+        self.assertEqual(_census(self.journal), self.retained)
+        self.assertEqual(_census(self.root / "litai/.literate/framework-placement-x"),
+                         self.placement)
+        self.assertEqual(self._outside(result), before)
+        retained = [row["path"] for row in result.get("retained_coordination", ())]
+        self.assertFalse([path for path in retained if path.startswith("litai")],
+                         retained)
+        hp.revalidate(hp.load_retention(self.root, self.coordination))
+
+    def _residue_record(self, plan):
+        from literate_ai.adapters import project_layout_historical_retention as hp
+        from literate_ai.adapters import project_layout_migration as migration
+
+        metadata = next(row for row in plan["steps"] if row["owner"] == "metadata")
+        live = hp.v_journal_coordinate(hp.load_retention(self.root, self.coordination),
+                                       metadata["plan_identity"])
+        return live / migration.SUCCESSOR_RESIDUE
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_failure_after_output_config_compensates_member_wise(self):
+        plan = self.plan_only()
+        self.assertTrue(plan["applicable"], plan.get("blockers"))
+        manifest = (self.root / "literate.project.json").read_bytes()
+        litai = _nodes(self.root / "litai")
+        seen = {}
+
+        def boom(owner):
+            if owner == "output/config":
+                # The successors' effects are LIVE in the shared litai now.
+                seen["litai"] = sorted(set(_nodes(self.root / "litai")) - set(litai))
+                raise ValueError("injected after the successors placed")
+
+        before = self._outside({})
+        result = self._apply(plan, boom)
+        self.assertTrue(seen["litai"], "no successor effect reached the shared litai")
+        self.assertEqual((result["status"], result["exit_status"]), ("compensated", 1),
+                         result)
+        statuses = {row["owner"]: row["status"] for row in result["compensation"]}
+        self.assertEqual(statuses["metadata"], "compensated", result)
+        self.assertEqual(statuses["framework"], "compensated", result)
+        self._assert_clean(before, litai, manifest, result)
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_crash_during_residue_relocation_resumes_clean(self):
+        from unittest import mock
+
+        from literate_ai.adapters import project_layout_migration as migration
+        from literate_ai.adapters import project_layout_update as composer
+
+        plan = self.plan_only()
+        self.assertTrue(plan["applicable"], plan.get("blockers"))
+        manifest = (self.root / "literate.project.json").read_bytes()
+        litai = _nodes(self.root / "litai")
+        original = migration._move_unit
+        moved = []
+
+        def crashing(source, target, row, *, namespace=None):
+            original(source, target, row, namespace=namespace)
+            if (Path(source).is_relative_to(self.root / "litai")
+                    and "/future/" in str(target)):
+                moved.append(row["path"])
+                raise _Crash(row["path"])
+
+        def boom(owner):
+            if owner == "output/config":
+                raise ValueError("injected after the successors placed")
+
+        before = self._outside({})
+        with mock.patch.object(migration, "_move_unit", crashing):
+            with self.assertRaises(_Crash):
+                self._apply(plan, boom)
+        # The crash hit the FIRST member-wise move back, a residue unit
+        # (relocated before the metadata units), after its record.
+        record = self._residue_record(plan)
+        self.assertTrue(record.is_file(), moved)
+        units = json.loads(record.read_bytes())["units"]
+        self.assertEqual(moved, [units[0]["path"]])
+        self.assertEqual(_census(self.journal), self.retained)
+        from tests.critical.test_update_layout_framework_predecessor import (
+            modeled_origin,
+        )
+
+        with modeled_origin():
+            result = composer.recover_update_layout(
+                self.root, plan["update_plan_identity"], steps=self.default_steps())
+        self.assertEqual(result["status"], "compensated", result)
+        self._assert_clean(before, litai, manifest, result)
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_unproven_residue_refuses_typed_and_stays(self):
+        from literate_ai.adapters import project_layout_update as composer
+
+        plan = self.plan_only()
+        self.assertTrue(plan["applicable"], plan.get("blockers"))
+        foreign = self.root / "litai/.literate/foreign-residue"
+
+        def boom(owner):
+            if owner == "output/config":
+                foreign.write_text("no decoder proves this\n")
+                raise ValueError("injected after the successors placed")
+
+        result = self._apply(plan, boom)
+        self.assertNotEqual(result.get("status"), "compensated", result)
+        self.assertNotEqual(result.get("exit_status"), 0, result)
+        # Never adopted, never moved; Q untouched; no relocation recorded.
+        self.assertEqual(foreign.read_text(), "no decoder proves this\n")
+        self.assertEqual(_census(self.journal), self.retained)
+        self.assertEqual(_census(self.root / "litai/.literate/framework-placement-x"),
+                         self.placement)
+        self.assertFalse(self._residue_record(plan).exists())
+        self.assertEqual(composer.detect_layout_state(self.root).state,
+                         composer.RECOVERY_REQUIRED)
+
+
 class EndToEndProtectedUpdateTests(_ProtectedRootFixture):
     __doc__ = _ProtectedRootFixture.__doc__
 
@@ -2021,13 +2190,19 @@ class EndToEndProtectedUpdateTests(_ProtectedRootFixture):
 
     @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
     def test_a_later_v_stays_clean(self):
+        from literate_ai.adapters import project_layout_update as composer
+
         self.first_v()
-        # A LATER V: never a pending migration, never a foreign child.
-        state, _plan, result = self.update()
-        self.assertNotEqual(state.state, "blocked", state)
-        if result is not None:
-            self.assertEqual(result["exit_status"], 0, result)
-            self.assertNotIn("unresolved", result)
+        # A LATER V on the committed, up-to-date protecting root: a CLEAN
+        # no-op (contained, no blocker, no step, nothing to apply), never a
+        # refusal (a refusal is BLOCKED/RECOVERY_REQUIRED or carries
+        # blockers) and never a pending migration or a foreign child.
+        state, plan, result = self.update()
+        self.assertIn(state.state, {composer.CONTAINED, composer.NATIVE}, state)
+        self.assertIn("historical_protects", plan)
+        self.assertEqual((plan["blockers"], plan["steps"], plan["applicable"]),
+                         ([], [], False), plan)
+        self.assertIsNone(result)
         self.assertEqual(_census(self.journal), self.retained)
 
     def first_v(self):
@@ -2057,6 +2232,8 @@ class EndToEndProtectedUpdateTests(_ProtectedRootFixture):
         hp.revalidate(retention)  # V's names only through its members record
         self.assertIn("literate.project.json",
                       hp.admitted_v_names(retention).get("litai", []))
+
+
 
 
 if __name__ == "__main__":

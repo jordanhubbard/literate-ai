@@ -1402,6 +1402,248 @@ def _unplace_members(
     _require_shared_unchanged(root, intent)
 
 
+SUCCESSOR_RESIDUE = "successor-residue.json"
+SUCCESSOR_RESIDUE_SCHEMA = "literate-ai/layout-successor-residue@1"
+
+
+def _write_complete_or_absent(journal: Path, name: str, record: dict) -> None:
+    """Exclusive, fsynced record: staged, then linked to its final name with
+    no replacement (``os.link`` refuses an existing name), so a crash never
+    leaves a partial record. A stage left by a crash before the link is
+    this owner's own scratch in its own journal (never a decision input):
+    it is removed and rewritten from the same proofs."""
+    staged = journal / (name + ".stage")
+    if os.path.lexists(staged):
+        os.unlink(staged)
+    descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(descriptor, canonical_json_bytes(record) + b"\n")
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    os.link(staged, journal / name)
+    os.unlink(staged)
+    _flush(journal)
+
+
+def _shared_set(intent: dict) -> set[str]:
+    return {"litai", *intent["retained_shared"]}
+
+
+def _read_successor_residue(journal: Path, root: Path, intent: dict) -> dict | None:
+    """This journal's own successor-residue relocation record (decoded,
+    bound to the project and the intent identity); None when absent."""
+    path = journal / SUCCESSOR_RESIDUE
+    if not os.path.lexists(path):
+        return None
+    shared = _shared_set(intent)
+    try:
+        value = json.loads(_file(path)[1])
+        units = value["units"]
+        if (
+            value["schema"] != SUCCESSOR_RESIDUE_SCHEMA
+            or value["project"] != str(root)
+            or value["journal_identity"] != _intent_identity(intent)
+            or type(value["journals"]) is not list
+            or type(units) is not list
+            or not units
+            or any(
+                type(row) is not dict
+                or set(row) != {"path", "kind", "node"}
+                or row["kind"] not in {"file", "directory"}
+                or row["path"].rpartition("/")[0] not in shared
+                or row["path"] in shared
+                or type(row["node"]) is not list
+                or len(row["node"]) != 3
+                or not all(type(item) is int for item in row["node"])
+                for row in units
+            )
+            or len({row["path"] for row in units}) != len(units)
+        ):
+            raise ValueError("successor residue does not bind this journal")
+        for row in units:
+            canonical_relative_posix_path(row["path"], label="residue unit")
+    except (KeyError, TypeError, ValueError, AttributeError, RecursionError) as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict", "the successor residue record is invalid"
+        ) from exc
+    return value
+
+
+def _residue_units(
+    root: Path, intent: dict, names: set, placed: set, retention
+) -> list[dict]:
+    """The member-wise relocation units of successor residue in the SHARED
+    ``litai``. ``names`` (relative to ``litai``) are exactly what the
+    successors' OWN canonical residue decoders proved. A unit is the residue
+    child directly below its deepest shared Q-ancestor; it must be wholly
+    proven (itself and every descendant a decoded name), never a Q row,
+    below one or an anchored candidate (A5), and a directory or a
+    single-link regular file. A unit that IS a metadata placement unit (or
+    inside one) travels with that unit (``_unplace_members``). Anything
+    else refuses typed, before any write."""
+    from literate_ai.adapters.project_layout_historical_retention import (
+        effect_problems,
+    )
+
+    shared = _shared_set(intent)
+    units = set()
+    for name in sorted(names):
+        full = "litai/" + canonical_relative_posix_path(name, label="residue").as_posix()
+        if full in shared:
+            _fail(
+                "recovery_conflict",
+                f"successor residue claims a shared directory: {full}",
+            )
+        parts = full.split("/")
+        for index in range(2, len(parts) + 1):
+            prefix = "/".join(parts[:index])
+            if prefix not in shared:
+                units.add(prefix)
+                break
+    rows = []
+    for unit in sorted(units):
+        if unit in placed or any(unit.startswith(path + "/") for path in placed):
+            continue
+        if any(path.startswith(unit + "/") for path in placed):
+            _fail(
+                "recovery_conflict", f"successor residue contains a placed unit: {unit}"
+            )
+        found = effect_problems(retention, unit)
+        if found:
+            _fail("retained_target_conflict", "; ".join(found[:20]))
+        relative = unit.removeprefix("litai/")
+        if relative not in names:
+            _fail("recovery_conflict", f"successor residue unit is unproven: {unit}")
+        try:
+            info = os.lstat(root / unit)
+        except FileNotFoundError:
+            _fail("recovery_conflict", f"decoded successor residue vanished: {unit}")
+        if stat.S_ISDIR(info.st_mode):
+            kind = "directory"
+            for current, dirs, files in os.walk(root / unit):
+                for child in [*dirs, *files]:
+                    member = (Path(current) / child).relative_to(root / "litai")
+                    if member.as_posix() not in names:
+                        _fail(
+                            "recovery_conflict",
+                            "successor residue unit holds an unproven member: "
+                            f"litai/{member.as_posix()}",
+                        )
+        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            kind = "file"
+        else:
+            _fail("recovery_conflict", f"unrelocatable successor residue: {unit}")
+        rows.append(
+            {"path": unit, "kind": kind, "node": [info.st_dev, info.st_ino, info.st_mode]}
+        )
+    return rows
+
+
+def _successor_residue_plan(
+    root: Path, journal: Path, intent: dict, retention, journals: tuple
+) -> list[dict]:
+    """§7.3 item 4: the residue COMPENSATED successors left in the shared
+    ``litai`` (rolled-back journals, retained directories, issued
+    coordination), relocated MEMBER-WISE into this journal's ``future`` at
+    the same coordinates; no shared directory is ever moved.
+
+    First use: each successor's OWN canonical residue decoder (and the
+    output/config owner's) proves the names in the live ``litai`` under the
+    protecting scope; the units are recorded (complete-or-absent, fsynced)
+    BEFORE the first move. Resume: the record decides, and every unit is at
+    exactly one of its two coordinates with its recorded node. After the
+    relocation the SAME decoders re-prove the whole residue at ``future``
+    (``_inspect`` with successors), so the record is a relocation schedule,
+    never a substitute for the owners' proofs. No residue: ``[]``, no
+    record, and the member-wise inverse is exactly as before."""
+    from literate_ai.adapters.project_layout_historical_scope import protecting
+    from literate_ai.adapters.project_layout_output_owner import (
+        admit_output_config_residue,
+    )
+
+    existing = _read_successor_residue(journal, root, intent)
+    if existing is not None:
+        if existing["journals"] != [list(row) for row in journals]:
+            _fail("recovery_conflict", "successor residue binds other successors")
+        return existing["units"]
+    record = _read_member_placement(journal, root, intent)
+    placed = {row["path"] for row in (record or {"units": []})["units"]}
+    with protecting(retention):
+        names = set(_successor_residue(root, root / "litai", journals))
+        names |= set(admit_output_config_residue(root, root / "litai"))
+    if not names:
+        return []
+    units = _residue_units(root, intent, names, placed, retention)
+    if not units:
+        return []
+    # The child-set rule BEFORE the record: a foreign child no decoder
+    # proved refuses here with nothing written.
+    from literate_ai.adapters.project_layout_historical_retention import revalidate
+
+    revalidate(retention, _residue_admitted(root, journal, intent, units))
+    _write_complete_or_absent(
+        journal,
+        SUCCESSOR_RESIDUE,
+        {
+            "schema": SUCCESSOR_RESIDUE_SCHEMA,
+            "project": str(root),
+            "journal_identity": _intent_identity(intent),
+            "journals": [list(row) for row in journals],
+            "units": units,
+        },
+    )
+    return units
+
+
+def _residue_admitted(root: Path, journal: Path, intent: dict, units) -> dict:
+    """V's names admitted to the child-set rule while residue relocates:
+    this journal's own placement units and its recorded residue units."""
+    record = _read_member_placement(journal, root, intent)
+    admitted: dict = {}
+    for row in [*(record or {"units": []})["units"], *units]:
+        parent, _, name = row["path"].rpartition("/")
+        admitted.setdefault(parent, set()).add(name)
+    return {key: sorted(value) for key, value in sorted(admitted.items())}
+
+
+def _relocate_residue(
+    root: Path, journal: Path, intent: dict, units: list, retention, namespace=None
+) -> None:
+    """Each recorded residue unit from ``litai/<p>`` to ``future/<p>`` by the
+    exclusive no-replace mover with its recorded node and both parents; a
+    unit already at ``future`` with its node is done (resume). The receiving
+    parent is the staged copy of the shared directory in ``future``. Before
+    each move: the A5 proof and the child-set rule, with V's names admitted
+    only from this journal's own records (placement and residue units)."""
+    from literate_ai.adapters.project_layout_historical_retention import (
+        require_effect,
+    )
+
+    future = journal / "future"
+    admitted = _residue_admitted(root, journal, intent, units)
+    for row in units:
+        source = root / row["path"]
+        target = future / Path(row["path"]).relative_to("litai")
+        at_source, at_target = _unit_node(source), _unit_node(target)
+        if at_source is None and at_target == row["node"]:
+            continue
+        if at_target is not None or at_source != row["node"]:
+            _fail(
+                "recovery_conflict",
+                f"successor residue unit has foreign custody: {row['path']}",
+            )
+        parent = _unit_node(target.parent)
+        if parent is None or not stat.S_ISDIR(parent[2]):
+            _fail(
+                "recovery_conflict",
+                f"no staged shared directory receives the residue: {row['path']}",
+            )
+        require_effect(retention, row["path"], v_created=admitted)
+        _move_unit(source, target, row, namespace=namespace)
+    _require_shared_unchanged(root, intent)
+
+
 def _read_selection(
     root: Path,
     references: tuple[str, ...],
@@ -3048,9 +3290,12 @@ def _rollback_protected(
     members``), the shared Q-ancestors stay (never moved or removed), the
     owner's exact staged set is re-inspected in ``future``, then the
     recorded originals return exactly as ``_rollback`` returns them.
-    Successor residue a compensated successor left inside a SHARED retained
-    directory has no member-wise relocation designed: refused typed before
-    any write (the envelope stays for ``--recover``)."""
+    Successor residue compensated successors left inside a SHARED retained
+    directory is relocated member-wise into ``future`` first
+    (``_successor_residue_plan``: proved by each successor's own decoder,
+    recorded before the first move, re-proved at ``future``); any residue
+    no decoder proves stays in place and refuses typed (the child-set rule
+    or ``_residue_units``)."""
     from literate_ai.adapters.project_layout_historical_retention import (
         retention_for,
         revalidate,
@@ -3062,33 +3307,6 @@ def _rollback_protected(
     retention = retention_for(root)
     if retention.binding() != plan.get("historical_protects"):
         _fail("anchor_invalid", "the protecting anchors are not the journal's")
-    if journals:
-        # Compensation AFTER successors: each successor's own canonical
-        # residue decoder names exactly what it left in the shared
-        # ``litai/`` (its rolled-back journal, retained directories). None
-        # (every successor refused before its first write, or left
-        # nothing): the member-wise inverse below is exact. Any residue in a
-        # SHARED retained directory has no member-wise relocation designed:
-        # refused typed before any write (the envelope stays for
-        # ``--recover``).
-        from literate_ai.adapters.project_layout_output_owner import (
-            admit_output_config_residue,
-        )
-
-        with protecting(retention):
-            residue = _successor_residue(root, root / "litai", journals)
-            residue |= set(admit_output_config_residue(root, root / "litai"))
-        if residue:
-            from literate_ai.adapters.project_layout_historical_recovery import (
-                refuse_unresolved,
-            )
-
-            refuse_unresolved(
-                "historical_retained_update_owners",
-                "metadata compensation after successors: their residue in a "
-                "shared retained directory has no member-wise relocation: "
-                + ", ".join(sorted(residue)[:8]),
-            )
     _guard_git(root, plan)
     _require_worktree_members(root, (*files, *edits))
     marker = directory / "rolled-back"
@@ -3099,6 +3317,17 @@ def _rollback_protected(
         _fail("recovery_conflict", "contained directory has foreign custody")
     record = _read_member_placement(directory, root, intent)
     placed = placed_member_names(record["units"]) if record is not None else {}
+    # Item 4: residue compensated successors left in the shared litai,
+    # proved by their OWN decoders (read-only, as ``_rollback`` inspects
+    # before its reservation) and recorded before the first move; the
+    # pre-check admits exactly this journal's recorded units.
+    residue = (
+        _successor_residue_plan(root, directory, intent, retention, journals)
+        if journals
+        else []
+    )
+    if residue:
+        placed = _residue_admitted(root, directory, intent, residue)
     revalidate(retention, placed)
     # The lock coordinates are whole at ONE place (lock units are placed
     # last): litai when every lock unit moved, else the staged future.
@@ -3118,8 +3347,21 @@ def _rollback_protected(
     framework = root / "litai" if states == {True} else future
     _require_preexisting_root_locks(root, directory, plan)
     with protecting(retention), _reserve(root, framework) as reservation:
+        # Item 4: the recorded residue returns member-wise to ``future``
+        # FIRST, so every later child-set check sees only Q and this
+        # owner's recorded units.
+        _relocate_residue(root, directory, intent, residue, retention, namespace)
         _unplace_members(root, directory, intent, retention, reservation, namespace)
-        _inspect(root, future, files)
+        if residue:
+            # The SAME successor decoders re-prove the relocated residue at
+            # ``future`` (the recorded-future scope names this journal).
+            token = _FUTURE_SCOPE.set((str(root), plan["plan_identity"]))
+            try:
+                _inspect(root, future, files, successors=True, journals=journals)
+            finally:
+                _FUTURE_SCOPE.reset(token)
+        else:
+            _inspect(root, future, files)
         _restore_originals(root, directory, files, edits, namespace)
         _guard_git(root, plan)
         if not os.path.lexists(marker):
@@ -3890,14 +4132,34 @@ def recorded_future_literate(root):
     if scope is None or scope[0] != str(root):
         return None
     root = Path(root)
+    retention = None
     try:
-        journal, intent = _load_journal(layout_coordination(root), scope[1])
+        coordination = layout_coordination(root)
     except ProjectLayoutPlanError:
         return None
+    try:
+        journal, intent = _load_journal(coordination, scope[1])
+    except ProjectLayoutPlanError:
+        # A3 (§7.3): on a protecting root the singleton is U's retained Q and
+        # THIS plan's journal is at its own derived coordinate; every other
+        # root answers exactly as before (None).
+        try:
+            live, retention = protected_coordination(root, coordination, scope[1])
+            if retention is None:
+                return None
+            journal, intent = _load_journal(live, scope[1])
+        except ProjectLayoutPlanError:
+            return None
     future = journal / "future"
     if (
         intent["plan"]["project"] != str(root)
-        or os.path.lexists(root / "litai")
+        or (
+            # A5: the protected ``litai`` is the SHARED retained directory
+            # and stays live; ``future`` holds V's member-wise inverse.
+            "retained_shared" not in intent
+            if retention is not None
+            else os.path.lexists(root / "litai")
+        )
         or not os.path.lexists(future)
         or list(directory_node(future)) != intent["future_node"]
     ):

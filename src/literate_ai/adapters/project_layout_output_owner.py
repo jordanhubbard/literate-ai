@@ -2379,6 +2379,12 @@ def output_config_step():
         def protected_names(self, root: Path, plan_identity: str) -> dict:
             return protected_names(Path(root), plan_identity)
 
+        def archived_names(self, root: Path, plan_identity: str) -> dict:
+            """§7.3 item 5: the name THIS owner's archival moves out of the
+            protected ``litai/.literate`` (its completed journal, into
+            history); never in V's recorded members."""
+            return {"litai/.literate": [journal_path(Path(root), plan_identity).name]}
+
         def compensate(self, root: Path, plan_identity: str) -> dict:
             return recover_output_config(root, plan_identity)
 

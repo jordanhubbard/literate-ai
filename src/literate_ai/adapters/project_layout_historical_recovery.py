@@ -134,6 +134,15 @@ UNRESOLVED = {
         "retained=True) or the metadata owner's A3 journal coordinate and A5 "
         "member-wise placement are not implemented; refused before any write"
     ),
+    "historical_platform_native": (
+        "the historical anchors, their custody and their privacy proofs are "
+        "POSIX-only: held directory descriptors (dir_fd, O_DIRECTORY, "
+        "O_NOFOLLOW), the owner check by effective uid, mode 0700 and the "
+        "POSIX ACL read from the held descriptor. No native Windows "
+        "equivalent (owner SID, DACL, handle-relative custody) is "
+        "implemented, so a Windows host neither creates nor reads anchors; "
+        "refused before any write"
+    ),
 }
 
 # [verify] facts the design relies on, each with its confirmation. A fact
@@ -517,12 +526,20 @@ def anchor_directory(state_root: Path, target: Path) -> Iterator[int]:
     relative to the HELD parent descriptor (``mkdirat`` mode 0700; an existing
     component is re-validated, never repaired; umask is checked, not
     corrected)."""
+    require_posix_anchors("anchor directory")
     stack, descriptor, _missing = _anchor_walk(state_root, target, create=True)
     with stack:
         yield descriptor
 
 
+def require_posix_anchors(detail: str) -> None:
+    """The platform gate of every anchor read or write (rev10 §2.3)."""
+    if os.name != "posix":
+        refuse_unresolved("historical_platform_native", detail)
+
+
 def create_anchor_suffix(state_root: Path, target: Path) -> None:
+    require_posix_anchors("anchor creation")
     with anchor_directory(state_root, target):
         pass
 
@@ -1622,6 +1639,7 @@ def _exists_in(directory: Path, name: str) -> bool:
 
 
 def _key_directory(root: Path, coordination, environment=None):
+    require_posix_anchors("project anchor key")
     if coordination.scope != "git-toplevel":
         refuse_unresolved(
             "historical_coordination_scope",
@@ -1641,6 +1659,17 @@ def historical_anchor_state(root: Path, coordination, environment=None) -> dict 
     ``anchor_conflict``."""
     if getattr(coordination, "scope", None) != "git-toplevel":
         return None  # no Git-administration anchor binding (see _key_directory)
+    if os.name != "posix":
+        # A host that never held an anchor root has nothing anchored (every
+        # other root unchanged); an anchor root this platform cannot prove
+        # refuses typed rather than being ignored.
+        try:
+            anchor_root = resolve_anchor_root(environment)
+        except (ValueError, OSError):
+            return None
+        if not os.path.lexists(anchor_root):
+            return None
+        require_posix_anchors("an anchor root exists on this host")
     try:
         anchor_root, git_admin, key = _key_directory(root, coordination, environment)
     except (ValueError, OSError):
