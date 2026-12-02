@@ -1412,18 +1412,21 @@ SUCCESSOR_RESIDUE = "successor-residue.json"
 SUCCESSOR_RESIDUE_SCHEMA = "literate-ai/layout-successor-residue@2"
 
 
-def _write_complete_or_absent(journal: Path, name: str, record: dict) -> None:
-    """Exclusive, fsynced record: staged (every byte written, then fsync),
-    then linked to its final name with no replacement (``os.link`` refuses
-    an existing name), so a crash never leaves a partial record. A stage
-    left by a crash before the link is reused ONLY when it is provably this
-    write: a single-link regular file, mode 0600, owned by this process's
-    user, holding exactly the bytes this owner derives again from the same
-    proofs; anything else at the stage coordinate refuses typed (never
-    removed)."""
-    staged = journal / (name + ".stage")
-    data = canonical_json_bytes(record) + b"\n"
-    if os.path.lexists(staged):
+def _owned_stage_problem(journal: Path, staged: Path, data: bytes) -> str | None:
+    """Why the stage a crash left at ``staged`` is NOT provably this write
+    (None when it is). POSIX (unchanged): a single-link regular file, mode
+    0600, owned by this process's user, holding exactly ``data``. Windows:
+    ``st_mode`` is CPython's attribute mapping (0666 writable / 0444
+    read-only; never a DACL), so the proof is native: the stage is opened
+    as itself through a HELD handle below the held journal directory (no
+    reparse point, a regular single-link file, its identity re-bound to its
+    name), and the bytes and the NT security descriptor are read from that
+    ONE handle: the owner SID must be this process token's user and the
+    DACL must grant no other principal (``require_private``, the layout's
+    NT privacy decision); the bytes must be exactly ``data``."""
+    from literate_ai.adapters import project_layout_historical_native as native
+
+    if not native.windows():
         info = os.lstat(staged)
         if (
             not stat.S_ISREG(info.st_mode)
@@ -1432,7 +1435,46 @@ def _write_complete_or_absent(journal: Path, name: str, record: dict) -> None:
             or (hasattr(os, "getuid") and info.st_uid != os.getuid())
             or _file(staged)[1] != data
         ):
-            _fail("recovery_conflict", f"an unproven stage occupies {staged.name}")
+            return "unproven"
+        return None
+    from literate_ai.adapters.project_layout_historical_recovery import (
+        HistoricalRecoveryError,
+    )
+
+    try:
+        directory = native.open_node(journal, directory=True, code="recovery_conflict")
+        try:
+            _named, content, security = native.read_file(
+                directory, staged.name, maximum=_MAX_FILE_BYTES,
+                code="recovery_conflict",
+            )
+            native.require_private(security, code="recovery_conflict",
+                                   label=staged.name)
+        finally:
+            native.close(directory)
+    except (HistoricalRecoveryError, OSError) as exc:
+        return f"no native proof ({exc})"
+    return None if content == data else "other bytes"
+
+
+def _write_complete_or_absent(journal: Path, name: str, record: dict) -> None:
+    """Exclusive, fsynced record: staged (every byte written, then fsync),
+    then linked to its final name with no replacement (``os.link`` refuses
+    an existing name), so a crash never leaves a partial record. A stage
+    left by a crash before the link is reused ONLY when it is provably this
+    write (``_owned_stage_problem``: POSIX mode/uid/link facts, or on
+    Windows the native held-handle, owner and DACL proof) holding exactly
+    the bytes this owner derives again from the same proofs; anything else
+    at the stage coordinate refuses typed (never removed)."""
+    staged = journal / (name + ".stage")
+    data = canonical_json_bytes(record) + b"\n"
+    if os.path.lexists(staged):
+        problem = _owned_stage_problem(journal, staged, data)
+        if problem is not None:
+            _fail(
+                "recovery_conflict",
+                f"an unproven stage occupies {staged.name} ({problem})",
+            )
     else:
         descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         created = os.fstat(descriptor)
@@ -1455,9 +1497,14 @@ def _write_complete_or_absent(journal: Path, name: str, record: dict) -> None:
                 _fail("recovery_conflict", f"incomplete stage {staged.name}")
             os.fsync(descriptor)
         except BaseException:
-            # This call's OWN exclusive stage (same node as the creating
-            # descriptor) is removed, so the refusal leaves no partial bytes
-            # and a later run writes afresh; any other node stays.
+            # This call's OWN descriptor is closed FIRST (Windows refuses to
+            # delete a file this process still holds open: a sharing
+            # violation), then this call's OWN exclusive stage (same node as
+            # the creating descriptor) is removed, so the refusal leaves no
+            # partial bytes and a later run writes afresh; any other node
+            # (a foreign stage) stays untouched.
+            os.close(descriptor)
+            descriptor = None
             live = os.lstat(staged) if os.path.lexists(staged) else None
             if live is not None and (live.st_dev, live.st_ino) == (
                 created.st_dev, created.st_ino
@@ -1465,7 +1512,8 @@ def _write_complete_or_absent(journal: Path, name: str, record: dict) -> None:
                 os.unlink(staged)
             raise
         finally:
-            os.close(descriptor)
+            if descriptor is not None:
+                os.close(descriptor)
     if _file(staged)[1] != data:
         _fail("recovery_conflict", f"stage {staged.name} does not hold the record")
     os.link(staged, journal / name)

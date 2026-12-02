@@ -485,45 +485,61 @@ def _protecting(root):
 
 
 CONTAINED_KIND = "contained-update"
+CONTAINED_INTENT_SCHEMA = "literate-ai/layout-historical-contained-intent@1"
+CONTAINED_PUBLISHED_SCHEMA = "literate-ai/layout-historical-contained-published@1"
+CONTAINED_ROLLED_BACK_SCHEMA = "literate-ai/layout-historical-contained-rolled-back@1"
+CONTAINED_INTENT = "contained-intent.json"
+CONTAINED_PUBLISHED = "contained-published.json"
+CONTAINED_ROLLED_BACK = "contained-rolled-back.json"
 
 
-def contained_identity(retention: Retention, members: Mapping) -> str:
-    """The identity of one contained update's ADDED names on this protection
-    (deterministic: a re-run of the same update records the same names)."""
-    from literate_ai.contracts import canonical_identity
+@dataclass(frozen=True)
+class ContainedUpdate:
+    """One contained update C on a protecting root, between its intent
+    (written before the owner's first write) and its terminal."""
 
-    return canonical_identity({
-        "kind": CONTAINED_KIND, "protects": retention.binding(),
-        "members": {key: sorted(set(names)) for key, names in sorted(members.items())},
-    }).uri
+    retention: Retention
+    identity: str
+    directory: Path
+    intent: dict
 
 
-def contained_update_guard(root, targets) -> None:
-    """§7.3 (DESIGN-AMENDMENT-7.5 §3.4) for the ORIGINAL contained template
-    owner (``apply_project_update``) BEFORE its first write. A constant
-    no-op unless a completed historical recovery U protects ``root`` (no
-    singleton journal: one ``lexists``, nothing else read). Otherwise:
-    every Q row, the child-set rule (names admitted only through witnessed
-    host records) and U's anchors re-validate, and each write target passes
-    the A5 proof (never a Q row, below one or an anchored candidate).
+def _names(mapping: Mapping) -> dict:
+    return {key: sorted(set(names)) for key, names in sorted(mapping.items()) if names}
+
+
+def contained_update_guard(root, targets, removals=()) -> ContainedUpdate | None:
+    """§7.3 (DESIGN-AMENDMENT-7.5 §3 rule 4) for the ORIGINAL contained
+    template owner (``apply_project_update``) BEFORE its first write. A
+    constant no-op returning None unless a completed historical recovery U
+    protects ``root`` (no singleton journal: one ``lexists``, nothing else
+    read). Otherwise: every Q row, the child-set rule (names admitted only
+    through witnessed host records) and U's anchors re-validate, and each
+    write or removal target passes the A5 proof (never a Q row, below one or
+    an anchored candidate).
 
     A target that ADDS a name directly below a child-checked Q directory
-    (an upstream-added file the owner adopts) is admitted ONLY through a
-    host record written BEFORE the write: the exclusive, identity-checked
-    members record of this contained update in its own anchor directory
-    ``S/<key>/<d(C)>/`` beside a protects record (``record_v_members``,
-    the record every later child-set check reads through
-    ``admitted_v_names``). It lists exactly the names the ORIGINAL owner is
-    about to write (its ``write_content`` targets), never an observed name;
-    a rolled-back write leaves an admitted ABSENT name, which the child-set
-    rule allows (``live`` is only bounded above)."""
+    (an upstream-added file the owner adopts) or RETIRES a name there (an
+    untouched framework catalog file the template no longer carries) is
+    recorded in an exclusive INTENT record in C's own anchor directory
+    ``S/<key>/<d(C)>/`` beside a protects record. The intent ADMITS NOTHING:
+    an added name enters N(D) only through C's PUBLISHED record, which the
+    original owner writes after its whole publication completed
+    (``contained_update_published``); a rolled-back or failed apply leaves
+    the intent with its ROLLED-BACK terminal or no terminal, and the name
+    stays foreign. A published retirement REVOKES the name, so a later
+    foreign file of that name refuses. Returns the pending update (None when
+    the update adds and retires nothing below Q: no host write at all)."""
     root = Path(root)
     retention = _protecting(root)
     if retention is None:
-        return
+        return None
     revalidate(retention)
     directories = q_directories(retention)
+    removing = {Path(path) for path in removals}
     added: dict[str, set] = {}
+    removed: dict[str, set] = {}
+    retired: list[str] = []
     for target in targets:
         relative = _root_relative(root, target)
         if relative is None or relative.startswith("../"):
@@ -531,21 +547,135 @@ def contained_update_guard(root, targets) -> None:
         found = effect_problems(retention, relative)
         if found:
             hr._fail("retained_target_conflict", "; ".join(found[:20]))
+        retiring = Path(target) in removing
+        if retiring:
+            retired.append(relative)
         for directory in directories:
             if relative.startswith(directory + "/"):
                 head = relative[len(directory) + 1:].split("/", 1)[0]
-                if not os.path.lexists(root / directory / head):
+                present = os.path.lexists(root / directory / head)
+                if retiring and relative == f"{directory}/{head}" and present:
+                    hr.leaf_name(head, code="retained_target_conflict")
+                    removed.setdefault(directory, set()).add(head)
+                elif not retiring and not present:
                     hr.leaf_name(head, code="retained_target_conflict")
                     added.setdefault(directory, set()).add(head)
-    if added:
-        admitted = admitted_v_names(retention)
-        pending = {key: sorted(names - set(admitted.get(key, ())))
-                   for key, names in added.items()}
-        pending = {key: names for key, names in pending.items() if names}
-        if pending:
-            record_v_members(retention, contained_identity(retention, pending),
-                             pending)
-        revalidate(retention, {key: sorted(names) for key, names in added.items()})
+    if not added and not retired:
+        return None
+    revalidate(retention, _names(added))
+    import secrets
+
+    intent = {
+        "schema": CONTAINED_INTENT_SCHEMA,
+        "kind": CONTAINED_KIND,
+        "protects": retention.binding(),
+        "attempt": secrets.token_hex(16),
+        "added": _names(added),
+        "removed": _names(removed),
+        "retired": sorted(retired),
+    }
+    identity = canonical_identity(intent).uri
+    directory = v_directory(retention, identity)
+    hr.create_anchor_suffix(retention.anchor_root.parent, directory)
+    _write_protects(retention, directory, identity)
+    value = hr._write_exclusive(directory, CONTAINED_INTENT, {**intent, "C": identity})
+    return ContainedUpdate(retention, identity, directory, value)
+
+
+def _contained_intent(directory: Path, identity: str, binding) -> dict:
+    record = hr.read_anchor(directory, CONTAINED_INTENT)
+    body = {key: value for key, value in record.items()
+            if key not in ("C", "identity")}
+    if (record.get("schema") != CONTAINED_INTENT_SCHEMA
+            or record.get("kind") != CONTAINED_KIND
+            or record.get("C") != identity
+            or canonical_identity(body).uri != identity
+            or record.get("protects") != binding
+            or type(record.get("added")) is not dict
+            or type(record.get("removed")) is not dict
+            or type(record.get("retired")) is not list):
+        hr._fail("anchor_invalid", "contained intent record does not bind its C")
+    return record
+
+
+def _published_sequences(retention: Retention) -> list[int]:
+    found = []
+    for directory, protects in _v_directories(retention):
+        if hr._exists_in(directory, CONTAINED_PUBLISHED):
+            found.append(_contained_published(directory, protects["V"], retention)
+                         ["sequence"])
+    return found
+
+
+def _contained_published(directory: Path, identity: str, retention: Retention) -> dict:
+    intent = _contained_intent(directory, identity, retention.binding())
+    record = hr.read_anchor(directory, CONTAINED_PUBLISHED)
+    if (record.get("schema") != CONTAINED_PUBLISHED_SCHEMA
+            or record.get("C") != identity
+            or any(record.get(key) != intent[key]
+                   for key in ("protects", "added", "removed", "retired"))
+            or type(record.get("sequence")) is not int or record["sequence"] < 1):
+        hr._fail("anchor_invalid", "contained published record does not bind its intent")
+    if hr._exists_in(directory, CONTAINED_ROLLED_BACK):
+        hr._fail("anchor_invalid", "a contained update is both published and rolled back")
+    return record
+
+
+def contained_update_published(pending: ContainedUpdate | None) -> None:
+    """The ORIGINAL owner's durable PUBLICATION fact, written only after its
+    whole publication completed (every write, the checkpoint advance and
+    the validator): each added name is live, each retired coordinate is
+    gone, then the exclusive published record (sequenced after every earlier
+    publication of this protection) admits the added names and revokes the
+    retired ones. A no-op for None (every non-protecting root)."""
+    if pending is None:
+        return
+    retention, directory = pending.retention, pending.directory
+    intent = _contained_intent(directory, pending.identity, retention.binding())
+    if intent != pending.intent:
+        hr._fail("anchor_invalid", "contained intent record changed")
+    if hr._exists_in(directory, CONTAINED_ROLLED_BACK):
+        hr._fail("anchor_invalid", "a rolled-back contained update cannot publish")
+    for key, names in intent["added"].items():
+        for name in names:
+            if not os.path.lexists(retention.root / key / name):
+                hr._fail("retained_target_conflict",
+                         f"the published addition is absent: {key}/{name}")
+    for relative in intent["retired"]:
+        if os.path.lexists(retention.root / relative):
+            hr._fail("retained_target_conflict",
+                     f"the published retirement is still present: {relative}")
+    sequence = max(_published_sequences(retention), default=0) + 1
+    hr._write_exclusive(directory, CONTAINED_PUBLISHED, {
+        "schema": CONTAINED_PUBLISHED_SCHEMA, "C": pending.identity,
+        "sequence": sequence,
+        **{key: intent[key] for key in ("protects", "added", "removed", "retired")},
+    })
+
+
+def contained_update_rolled_back(pending: ContainedUpdate | None) -> None:
+    """The ORIGINAL owner's ROLLBACK fact, written after its exact rollback
+    completed: C is terminal and never admits a name. A no-op for None."""
+    if pending is None:
+        return
+    directory = pending.directory
+    _contained_intent(directory, pending.identity, pending.retention.binding())
+    if hr._exists_in(directory, CONTAINED_PUBLISHED):
+        hr._fail("anchor_invalid", "a published contained update cannot roll back")
+    hr._write_exclusive(directory, CONTAINED_ROLLED_BACK, {
+        "schema": CONTAINED_ROLLED_BACK_SCHEMA, "C": pending.identity})
+
+
+def contained_update_state(retention: Retention, identity: str) -> str:
+    """``published`` / ``rolled-back`` / ``intent`` (no terminal) of C."""
+    directory = v_directory(retention, identity)
+    _contained_intent(directory, identity, retention.binding())
+    if hr._exists_in(directory, CONTAINED_PUBLISHED):
+        _contained_published(directory, identity, retention)
+        return "published"
+    if hr._exists_in(directory, CONTAINED_ROLLED_BACK):
+        return "rolled-back"
+    return "intent"
 
 
 def journaled_update_guard(root) -> None:
@@ -997,9 +1127,21 @@ def _v_directories(retention: Retention) -> list[tuple[Path, dict]]:
 
 def admitted_v_names(retention: Retention) -> dict:
     """N(D) of every committed V of this protection: ONLY names a V's own
-    exclusive, identity-checked members record lists (never observed)."""
+    exclusive, identity-checked members record lists (never observed),
+    then every contained update C's PUBLISHED record in its sequence order
+    (its retirements revoke, its additions admit). A contained intent
+    without a published record (failed, crashed or rolled back) admits
+    nothing."""
     merged: dict[str, set] = {}
+    published = []
     for directory, protects in _v_directories(retention):
+        if hr._exists_in(directory, CONTAINED_INTENT):
+            if hr._exists_in(directory, MEMBERS_NAME):
+                hr._fail("anchor_invalid", "a contained update holds a V members record")
+            if hr._exists_in(directory, CONTAINED_PUBLISHED):
+                published.append(_contained_published(directory, protects["V"],
+                                                      retention))
+            continue
         if not hr._exists_in(directory, MEMBERS_NAME):
             continue
         record = hr.read_anchor(directory, MEMBERS_NAME)
@@ -1011,7 +1153,15 @@ def admitted_v_names(retention: Retention) -> dict:
             if type(names) is not list:
                 hr._fail("anchor_invalid", "V members record is malformed")
             merged.setdefault(key, set()).update(names)
-    return {key: sorted(names) for key, names in merged.items()}
+    sequences = [record["sequence"] for record in published]
+    if len(set(sequences)) != len(sequences):
+        hr._fail("anchor_invalid", "two contained publications share a sequence")
+    for record in sorted(published, key=lambda row: row["sequence"]):
+        for key, names in record["removed"].items():
+            merged.setdefault(key, set()).difference_update(names)
+        for key, names in record["added"].items():
+            merged.setdefault(key, set()).update(names)
+    return {key: sorted(names) for key, names in merged.items() if names}
 
 
 def _inherited_history(retention: Retention, v_identity: str):

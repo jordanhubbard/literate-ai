@@ -142,13 +142,27 @@ def security(held: Held) -> dict:
     return kernel().security(held.handle)
 
 
-def children(held: Held, *, code: str) -> list[str]:
+def children(held: Held, *, code: str):
+    """The names below the HELD directory, STREAMED one entry at a time
+    (``FindFirstFileW``/``FindNextFileW`` on the held path, which cannot be
+    renamed or replaced while held): no list is materialized and nothing is
+    read ahead, so the caller's entry budget stops the enumeration at the
+    first entry past it (``observe_held_directory``) and the search handle
+    is closed. The held identity is re-bound before and after a complete
+    enumeration."""
     before = stat_of(held, code=code)
-    names = os.listdir(held.path)
+    k = kernel()
+    search, name = k.find_first(str(held.path))
+    try:
+        while name is not None:
+            if name not in (".", ".."):
+                yield name
+            name = k.find_next(search)
+    finally:
+        k.find_close(search)
     after = stat_of(held, code=code)
     if stat_identity(before) != stat_identity(after):
         _fail(code, "directory changed during observation")
-    return names
 
 
 def entry(held: Held, name: str):
@@ -370,6 +384,31 @@ class _WindowsAnchorKernel:  # pragma: no cover - native Windows only
         self._information.restype = wintypes.BOOL
         self._invalid = wintypes.HANDLE(-1).value
 
+        class _FindData(ctypes.Structure):
+            _fields_ = [
+                ("attributes", wintypes.DWORD),
+                ("creation_time", _FileTime),
+                ("last_access_time", _FileTime),
+                ("last_write_time", _FileTime),
+                ("file_size_high", wintypes.DWORD),
+                ("file_size_low", wintypes.DWORD),
+                ("reserved0", wintypes.DWORD),
+                ("reserved1", wintypes.DWORD),
+                ("file_name", wintypes.WCHAR * 260),
+                ("alternate_file_name", wintypes.WCHAR * 14),
+            ]
+
+        self._find_data = _FindData
+        self._find_first = dll.FindFirstFileW
+        self._find_first.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(_FindData)]
+        self._find_first.restype = wintypes.HANDLE
+        self._find_next = dll.FindNextFileW
+        self._find_next.argtypes = [wintypes.HANDLE, ctypes.POINTER(_FindData)]
+        self._find_next.restype = wintypes.BOOL
+        self._find_close_function = dll.FindClose
+        self._find_close_function.argtypes = [wintypes.HANDLE]
+        self._find_close_function.restype = wintypes.BOOL
+
     def _error(self, message: str):
         code = self._ctypes.get_last_error()
         if code in _NOT_FOUND:
@@ -457,6 +496,27 @@ class _WindowsAnchorKernel:  # pragma: no cover - native Windows only
 
     def close(self, handle) -> None:
         self._close(handle)
+
+    def find_first(self, directory: str):
+        """(search handle, first name): ONE entry per call, no read-ahead
+        by this process (ERROR_NO_MORE_FILES ends the enumeration)."""
+        data = self._find_data()
+        handle = self._find_first(directory.rstrip("\\/") + "\\*",
+                                  self._ctypes.byref(data))
+        if not handle or handle == self._invalid:
+            raise self._error(f"enumerate {directory}")
+        return handle, data.file_name
+
+    def find_next(self, handle):
+        data = self._find_data()
+        if not self._find_next(handle, self._ctypes.byref(data)):
+            if self._ctypes.get_last_error() == 18:  # ERROR_NO_MORE_FILES
+                return None
+            raise self._error("FindNextFileW failed")
+        return data.file_name
+
+    def find_close(self, handle) -> None:
+        self._find_close_function(handle)
 
 
 __all__ = [

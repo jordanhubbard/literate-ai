@@ -2233,6 +2233,117 @@ class ResidueRecordWriteTests(Base):
         self.assertEqual(stage.read_bytes(), b"{")
         self.assertFalse((self.base / "record.json").exists())
 
+    # Finding 2 (MODELLED Windows): CPython reports a writable regular file
+    # as 0666 on Windows, so a crash-left stage is resumed by the NATIVE
+    # proof (held handle, owner SID, DACL, bytes from that one handle), not
+    # by POSIX mode bits; anything unproven refuses typed and stays.
+
+    def _windows_stage(self, content=None, security="private"):
+        from literate_ai.adapters import project_layout_historical_native as native
+        from literate_ai.contracts import canonical_json_bytes
+
+        kernel = _ModelledWindowsKernel()
+        context = native.modelled(kernel)
+        context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        stage = self.base / "record.json.stage"
+        data = canonical_json_bytes(self._record()) + b"\n"
+        stage.write_bytes(data if content is None else content)
+        os.chmod(stage, 0o666)  # what os.lstat reports for a writable file
+        kernel.set_security(stage, kernel.private if security == "private"
+                            else kernel.foreign if security == "foreign"
+                            else _ModelledWindowsKernel.identity("S-1-5-32-545"))
+        return kernel, stage, data
+
+    def test_windows_owned_stage_0666_resumes_through_the_native_proof(self):
+        from literate_ai.adapters import project_layout_migration as migration
+
+        _kernel, stage, data = self._windows_stage()
+        migration._write_complete_or_absent(self.base, "record.json", self._record())
+        self.assertEqual((self.base / "record.json").read_bytes(), data)
+        self.assertFalse(os.path.lexists(stage))
+
+    def test_windows_unproven_stage_refuses_and_stays(self):
+        from literate_ai.adapters import project_layout_migration as migration
+
+        for label, content, security in (
+            ("foreign DACL", None, "foreign"),
+            ("foreign owner", None, "owner"),
+            ("other bytes", b"{}\n", "private"),
+        ):
+            with self.subTest(label):
+                _kernel, stage, _data = self._windows_stage(content, security)
+                before = stage.read_bytes()
+                with self.assertRaises(ProjectLayoutPlanError) as raised:
+                    migration._write_complete_or_absent(
+                        self.base, "record.json", self._record())
+                self.assertEqual(raised.exception.code,
+                                 "project.layout.recovery_conflict")
+                self.assertEqual(stage.read_bytes(), before)
+                self.assertFalse((self.base / "record.json").exists())
+                stage.unlink()
+
+    def test_own_descriptor_closed_before_the_failure_unlink(self):
+        """Windows refuses to delete a file this process still holds open
+        (modelled: unlink of a still-open own stage is a sharing
+        violation); the refusal must close first, then remove ONLY its own
+        stage."""
+        from unittest import mock
+
+        from literate_ai.adapters import project_layout_migration as migration
+
+        opened, closed, unlinked = [], set(), []
+        real_open, real_close, real_unlink = os.open, os.close, os.unlink
+
+        def tracked_open(path, flags, mode=0o777, **kwargs):
+            descriptor = real_open(path, flags, mode, **kwargs)
+            opened.append(descriptor)
+            return descriptor
+
+        def tracked_close(descriptor):
+            closed.add(descriptor)
+            return real_close(descriptor)
+
+        def sharing_unlink(path, *args, **kwargs):
+            if any(descriptor not in closed for descriptor in opened):
+                raise PermissionError(32, "sharing violation (modelled)")
+            unlinked.append(Path(path).name)
+            return real_unlink(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(migration.os, "open", tracked_open),
+            mock.patch.object(migration.os, "close", tracked_close),
+            mock.patch.object(migration.os, "unlink", sharing_unlink),
+            mock.patch.object(migration.os, "write", lambda descriptor, data: 0),
+        ):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                migration._write_complete_or_absent(
+                    self.base, "record.json", self._record())
+        self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+        self.assertEqual(unlinked, ["record.json.stage"])
+        self.assertEqual(os.listdir(self.base), [])
+
+    def test_failure_never_removes_a_foreign_stage(self):
+        """A peer replaced the stage node during this call's write: the
+        refusal removes nothing (the foreign node stays byte-exact)."""
+        from unittest import mock
+
+        from literate_ai.adapters import project_layout_migration as migration
+
+        stage = self.base / "record.json.stage"
+
+        def replaced(descriptor, data):
+            os.rename(stage, self.base / "moved-own")
+            stage.write_bytes(b"foreign")
+            return 0
+
+        with mock.patch.object(migration.os, "write", replaced):
+            with self.assertRaises(ProjectLayoutPlanError):
+                migration._write_complete_or_absent(
+                    self.base, "record.json", self._record())
+        self.assertEqual(stage.read_bytes(), b"foreign")
+        self.assertFalse((self.base / "record.json").exists())
+
 
 class ResidueDriftTests(_ProtectedRootFixture):
     """Item 1 (focused): a crash right after ``successor-residue.json`` (before
@@ -2305,8 +2416,18 @@ class ResidueDriftTests(_ProtectedRootFixture):
             except ProjectLayoutPlanError as exc:
                 code = exc.code
             else:
+                # The typed recovery contract (``_compensate``): an owner that
+                # cannot compensate is a ``recovery_required`` ROW carrying
+                # its typed code; the result has no top-level error.
                 self.assertNotEqual(result.get("status"), "compensated", result)
-                code = result.get("error", {}).get("code")
+                self.assertEqual((result.get("status"), result.get("exit_status")),
+                                 ("recovery_required", 1), result)
+                rows = [row for row in result.get("compensation", ())
+                        if row.get("status") == "recovery_required"]
+                self.assertEqual(len(rows), 1, result)
+                self.assertEqual(rows[0].get("owner"), "metadata", result)
+                code = rows[0].get("error")
+        self.assertIsInstance(code, str)
         self.assertIn(code, {"project.layout.recovery_conflict",
                              "project.layout.recovery_pending"}, code)
         # No move: litai and future are exactly as the crash left them
@@ -2679,6 +2800,35 @@ class _ModelledWindowsKernel:
         if kind == "fd":
             os.close(value)
 
+    # FindFirstFileW / FindNextFileW / FindClose: ONE entry per call from a
+    # streaming iterator (the model never reads ahead of the caller);
+    # ``enumerated`` counts every entry handed out, ``searches`` the open
+    # search handles.
+    enumerated = 0
+
+    def find_first(self, directory):
+        # Win32 reports "." and ".." first (the product skips them).
+        state = [os.scandir(directory), [".", ".."]]
+        self.searches = getattr(self, "searches", 0) + 1
+        search = self._handle(("search", directory, state))
+        return search, self.find_next(search)
+
+    def find_next(self, search):
+        iterator, dots = self.handles[search][2]
+        if dots:
+            return dots.pop(0)
+        entry = next(iterator, None)
+        if entry is None:
+            return None
+        self.enumerated += 1
+        return entry.name
+
+    def find_close(self, search):
+        kind, _path, (iterator, _dots) = self.handles.pop(search)
+        assert kind == "search"
+        iterator.close()
+        self.searches -= 1
+
 
 class WindowsAnchorPolicyTests(unittest.TestCase):
     """Item 3 (pure): SID and DACL decoding and the NT privacy decision."""
@@ -2822,6 +2972,59 @@ class WindowsAnchorCustodyTests(Base):
             project / "inside", project, project / ".git")), "project.layout.anchor_root_unsafe")
 
 
+class WindowsBoundedEnumerationTests(Base):
+    """Finding 3 (focused, MODELLED Windows): a held directory's children are
+    STREAMED under held custody (FindFirstFileW/FindNextFileW): an
+    over-budget directory refuses having read exactly ``maximum + 1``
+    entries, never the whole listing, and the search handle is closed; a
+    directory within budget is complete; ``os.listdir`` is never used."""
+
+    def setUp(self):
+        super().setUp()
+        from literate_ai.adapters import project_layout_historical_native as native
+
+        self.state = self.base / "state"
+        self.state.mkdir(mode=0o700)
+        self.kernel = _ModelledWindowsKernel(private_roots=[self.state])
+        context = native.modelled(self.kernel)
+        context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        self.target = self.state / "layout-recovery" / "key" / "u"
+
+    def _directory(self, count):
+        hr.create_anchor_suffix(self.state, self.target)
+        for index in range(count):
+            (self.target / f"m{index:03d}").write_bytes(b"")
+        return self.target
+
+    def test_over_limit_refuses_without_reading_past_limit_plus_one(self):
+        from unittest import mock
+
+        directory = self._directory(40)
+        with hr.held_directory(directory, code="anchor_invalid") as held:
+            before = self.kernel.enumerated
+            with mock.patch.object(os, "listdir",
+                                   side_effect=AssertionError("listdir")):
+                with self.assertRaises(hr.HistoricalRecoveryError) as raised:
+                    hr.observe_held_directory(held, code="anchor_invalid", maximum=5)
+        self.assertEqual(raised.exception.code, "project.layout.anchor_invalid")
+        self.assertIn("entry budget", str(raised.exception))
+        self.assertEqual(self.kernel.enumerated - before, 6)
+        self.assertEqual(self.kernel.searches, 0)
+
+    def test_within_budget_is_the_complete_child_set(self):
+        from unittest import mock
+
+        directory = self._directory(5)
+        with hr.held_directory(directory, code="anchor_invalid") as held:
+            with mock.patch.object(os, "listdir",
+                                   side_effect=AssertionError("listdir")):
+                observed = hr.observe_held_directory(held, code="anchor_invalid",
+                                                     maximum=5)
+        self.assertEqual(observed["children"], [f"m{i:03d}" for i in range(5)])
+        self.assertEqual(self.kernel.searches, 0)
+
+
 class WindowsModelledProtectedUpdateTests(_ProtectedRootFixture):
     """Item 3 + item 6 (focused, MODELLED Windows): the whole fixture (U's
     anchors, attempt, transfers into H) and the FULL protected V run with
@@ -2889,12 +3092,18 @@ class WindowsModelledProtectedUpdateTests(_ProtectedRootFixture):
                 return
             for lock in migration._known_locks(self.root, self.root / "litai"):
                 if lock.exists() and lock.is_relative_to(target):
-                    # A peer replaces a released lock file (same bytes, new
-                    # node) inside the handoff window.
-                    content = lock.read_bytes()
-                    lock.unlink()
-                    lock.write_bytes(content)
-                    swapped.append(lock)
+                    # A peer replaces a released lock file (same bytes) with a
+                    # GENUINELY NEW node inside the handoff window: the new
+                    # file is created while the old one still exists (so
+                    # its identity cannot be the old one's), then renamed
+                    # over it. The modelled identities must differ.
+                    old = migration._lock_file_identity(lock)
+                    peer = lock.with_name(lock.name + ".peer")
+                    peer.write_bytes(lock.read_bytes())
+                    os.replace(peer, lock)
+                    new = migration._lock_file_identity(lock)
+                    self.assertNotEqual(old, new)
+                    swapped.append((lock, old, new))
                     return
 
         with mock.patch.object(migration, "_move_unit", move):
@@ -2964,6 +3173,10 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
                 self.placement)
             retention = hp.load_retention(self.root, self.coordination)
             self.assertIn("ADDED-GUIDE.md", hp.admitted_v_names(retention)["litai"])
+            # Admitted ONLY through the original owner's PUBLISHED record.
+            self.assertEqual(
+                [(state, record["added"]) for state, record in self._contained()],
+                [("published", {"litai": ["ADDED-GUIDE.md"]})])
             hp.revalidate(retention)
             status, out, err = self.invoke()
             self.assertEqual(status, 0, out + err)
@@ -3018,6 +3231,193 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
                 publication.apply_project_update(plan, self.root, _journal=object())
         guard.assert_called_once()
         journaled.assert_not_called()
+
+    # -- Finding 1: admission is bound to the owner's publication facts ----
+
+    def _contained(self):
+        """(state, intent) of every contained update C on this protection."""
+        from literate_ai.adapters import project_layout_historical_retention as hp
+
+        retention = hp.load_retention(self.root, self.coordination)
+        rows = []
+        for directory, protects in hp._v_directories(retention):
+            if hp.hr._exists_in(directory, hp.CONTAINED_INTENT):
+                rows.append((hp.contained_update_state(retention, protects["V"]),
+                             hp.hr.read_anchor(directory, hp.CONTAINED_INTENT)))
+        return rows
+
+    def _upstream(self, change):
+        """The fixture's upstream template with ``change(content)`` applied,
+        for the planner, the owner and the public CLI."""
+        from contextlib import ExitStack
+        from unittest import mock
+
+        from literate_ai.adapters import project_update_apply as publication
+        from literate_ai.adapters import project_updates as updates
+        from literate_ai.cli import project
+        from tests.critical.test_update_layout_framework_predecessor import (
+            modeled_origin,
+        )
+        from tests.support.fixtures_test_repository_initialization_e2e import origin
+
+        render = updates._upstream_template
+
+        def upstream(*args, **kwargs):
+            content = dict(render(*args, **kwargs))
+            change(content)
+            return content
+
+        stack = ExitStack()
+        stack.enter_context(modeled_origin())
+        for module in (updates, publication):
+            stack.enter_context(
+                mock.patch.object(module, "_upstream_template", side_effect=upstream))
+        stack.enter_context(mock.patch.object(
+            project, "FilesystemProjectUpdateAdapter",
+            side_effect=lambda: updates.FilesystemProjectUpdateAdapter(
+                origin_provider=origin)))
+        return stack
+
+    def _plan(self):
+        from literate_ai.adapters import project_updates as updates
+        from tests.support.fixtures_test_repository_initialization_e2e import origin
+
+        return updates.FilesystemProjectUpdateAdapter(origin_provider=origin).plan(
+            self.root)
+
+    def _foreign_same_name_refuses(self, relative):
+        from literate_ai.adapters import project_layout_historical_retention as hp
+
+        retention = hp.load_retention(self.root, self.coordination)
+        parent, _, name = relative.rpartition("/")
+        self.assertNotIn(name, hp.admitted_v_names(retention).get(parent, []))
+        hp.revalidate(retention)  # nothing foreign yet
+        (self.root / relative).write_text("foreign\n")
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            hp.revalidate(hp.load_retention(self.root, self.coordination))
+        self.assertEqual(raised.exception.code, "project.layout.retained_member_changed")
+
+    def _failed_addition(self, **apply):
+        from literate_ai.adapters import project_update_apply as publication
+
+        self.first_v()
+        relative = "litai/ADDED-GUIDE.md"
+
+        def members():
+            # Paths and bytes (the owner's checkpoint rollback rewrites its
+            # checkpoint through a fresh node; that is the owner's contract).
+            return {path: value[2] for path, value in _nodes(self.root / "litai").items()}
+
+        litai = members()
+
+        def add(content):
+            content[relative] = b"# Added upstream guide\n"
+
+        with self._upstream(add):
+            plan = self._plan()
+            with self.assertRaises(Exception) as raised:
+                publication.apply_project_update(plan, self.root, adopt_added=True,
+                                                 **apply)
+        self.assertFalse(os.path.lexists(self.root / relative))
+        self.assertEqual(members(), litai)
+        self.assertEqual(_census(self.journal), self.retained)
+        # The intent named the planned addition, but no publication fact
+        # exists: the name is NOT admitted.
+        rows = self._contained()
+        self.assertEqual(len(rows), 1, rows)
+        state, intent = rows[0]
+        self.assertEqual(intent["added"], {"litai": ["ADDED-GUIDE.md"]})
+        self.assertNotEqual(state, "published")
+        self._foreign_same_name_refuses(relative)
+        return state, raised.exception
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_failure_before_the_first_write_admits_nothing(self):
+        from unittest import mock
+
+        from literate_ai.adapters import project_update_apply as publication
+
+        real, calls = publication._write_exact, []
+
+        def failing(target, content, **kwargs):
+            calls.append(Path(target).name)
+            if len(calls) == 1:
+                raise OSError("injected before the first byte")
+            return real(target, content, **kwargs)
+
+        with mock.patch.object(publication, "_write_exact", failing):
+            state, error = self._failed_addition()
+        self.assertEqual(calls[0], "ADDED-GUIDE.md", calls)
+        self.assertIsInstance(error, OSError)
+        self.assertEqual(state, "rolled-back")
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_rolled_back_addition_admits_nothing(self):
+        def validator(root):
+            self.assertTrue((Path(root) / "litai/ADDED-GUIDE.md").is_file())
+            raise ValueError("injected after the owner's writes")
+
+        state, error = self._failed_addition(validator=validator)
+        self.assertIsInstance(error, ValueError)
+        self.assertEqual(state, "rolled-back")
+
+    # -- Finding 4: a supported catalog retirement below the retained Q ----
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_catalog_retirement_below_q_is_witnessed_and_applies(self):
+        from literate_ai.adapters import project_layout_historical_retention as hp
+        from literate_ai.adapters import project_layout_update as composer
+        from literate_ai.contracts import ProjectUpdateClassification
+        from literate_ai.projects import load_project
+
+        self.first_v()
+        definition = load_project(self.root).definition
+        roots = {*definition.component_roots, *definition.flavor_roots,
+                 *definition.skill_roots, *definition.workflow_roots,
+                 *definition.routing_roots, *definition.mcp_roots}
+        with self._upstream(lambda content: None):
+            plan = self._plan()
+        candidates = sorted(
+            item.path for item in plan.files
+            if item.classification is ProjectUpdateClassification.UNCHANGED
+            and item.baseline_identity is not None
+            and item.path.startswith("litai/")
+            and any(item.path == root or item.path.startswith(root + "/")
+                    for root in roots))
+        self.assertTrue(candidates, (sorted(roots), sorted(
+            (item.path, item.classification.value) for item in plan.files)))
+        relative = candidates[0]
+        before = _nodes(self.root / "litai")
+        with self._upstream(lambda content: content.pop(relative, None)):
+            retiring = self._plan()
+            row = next(item for item in retiring.files if item.path == relative)
+            self.assertIs(row.classification, ProjectUpdateClassification.UPSTREAM_ONLY)
+            status, out, err = self.invoke("--apply")
+            self.assertEqual(status, 0, out + err)
+            result = json.loads(out)["result"]
+            self.assertEqual(result["mode"], "applied", result)
+            self.assertIn(relative, result["application"]["applied"], result)
+            self.assertFalse(os.path.lexists(self.root / relative))
+            # Only the retired file left litai; Q is intact.
+            self.assertEqual(set(before) - set(_nodes(self.root / "litai")),
+                             {relative.removeprefix("litai/")})
+            self.assertEqual(_census(self.journal), self.retained)
+            self.assertEqual(
+                _census(self.root / "litai/.literate/framework-placement-x"),
+                self.placement)
+            hp.revalidate(hp.load_retention(self.root, self.coordination))
+            # Witnessed through the ORIGINAL owner's own records.
+            rows = self._contained()
+            self.assertEqual([(state, record["retired"]) for state, record in rows],
+                             [("published", [relative])], rows)
+            status, out, err = self.invoke()
+            self.assertEqual(status, 0, out + err)
+        parent = relative.rpartition("/")[0]
+        if parent in hp.q_directories(hp.load_retention(self.root, self.coordination)):
+            self._foreign_same_name_refuses(relative)
+        state, plan, result = self.update()
+        self.assertEqual(state.state, composer.CONTAINED, state)
+        self.assertEqual((plan["blockers"], plan["steps"], result), ([], [], None))
 
     def _fresh_plan(self):
         from literate_ai.adapters import project_updates as updates
@@ -3144,21 +3544,36 @@ class ProtectedCatalogComponentTests(_CatalogProtectedRootFixture):
         litai = _nodes(self.root / "litai")
         before = self._outside({})
         legacy = {path: _nodes(self.root / path) for path in ("components", "flavors")}
-        seen = {}
+        seen, last, order = {}, {"litai": litai}, []
 
         def boom(name):
+            # THIS owner's own effect in the shared litai: the change since
+            # the PREVIOUS owner completed (a new, removed or changed
+            # member), never the metadata placement's members.
+            order.append(name)
+            now = _nodes(self.root / "litai")
             if name == owner:
-                seen["litai"] = sorted(set(_nodes(self.root / "litai")) - set(litai))
+                previous = last["litai"]
+                seen["litai"] = sorted(
+                    path for path in set(previous) | set(now)
+                    if previous.get(path) != now.get(path))
                 raise ValueError(f"injected after {owner}")
+            last["litai"] = now
 
         result = self._apply(plan, boom)
+        self.assertEqual(order[-1], owner, order)
+        self.assertIn("metadata", order[:-1], order)
         self.assertTrue(seen.get("litai"), f"no effect of {owner} reached the shared litai")
         self.assertEqual((result["status"], result["exit_status"]), ("compensated", 1),
                          result)
         statuses = {row["owner"]: row["status"] for row in result["compensation"]}
-        applied = self.SUCCESSORS[: self.SUCCESSORS.index(owner) + 1]
-        for name in ("metadata", *applied):
+        applied = order
+        for name in applied:
             self.assertEqual(statuses.get(name), "compensated", (name, result))
+        for name, status in statuses.items():
+            if name not in applied:
+                self.assertEqual(status, "refused_before_write", (name, result))
+        self.assertEqual(set(statuses), {row["owner"] for row in plan["steps"]}, result)
         self._assert_clean(before, litai, manifest, result)
         for path, nodes in legacy.items():
             self.assertEqual(_nodes(self.root / path), nodes, path)

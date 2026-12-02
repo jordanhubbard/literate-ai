@@ -440,10 +440,16 @@ def observe_held_directory(descriptor: int, *, code: str = "retained_member_chan
         _fail(code, "not a directory")
     children = []
     if isinstance(descriptor, _native.Held):
-        for name in _native.children(descriptor, code=code):
-            children.append(name)
-            if len(children) > maximum:
-                _fail(code, "directory exceeds its entry budget")
+        # Streamed one entry at a time; refusing at the first entry past the
+        # budget closes the search (nothing past ``maximum + 1`` is read).
+        stream = _native.children(descriptor, code=code)
+        try:
+            for name in stream:
+                children.append(name)
+                if len(children) > maximum:
+                    _fail(code, "directory exceeds its entry budget")
+        finally:
+            stream.close()
     else:
         with os.scandir(descriptor) as entries:
             for entry in entries:

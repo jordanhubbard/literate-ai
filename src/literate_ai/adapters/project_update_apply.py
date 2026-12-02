@@ -424,17 +424,26 @@ def apply_project_update(
     if native:
         _require_native_update_git_boundary(root, native_paths)
     # §7.3: on a root a completed historical recovery protects, the contained
-    # owner's targets are proved against U's Q before the first write (a
-    # constant no-op on every other root).
+    # owner's targets are proved against U's Q before the first write, and an
+    # addition or retirement below Q is recorded as an INTENT that admits
+    # nothing until this owner's publication fact (a constant no-op returning
+    # None on every other root).
     from literate_ai.adapters.project_layout_historical_retention import (
         contained_update_guard,
+        contained_update_published,
+        contained_update_rolled_back,
     )
 
-    contained_update_guard(
+    contained = contained_update_guard(
         root,
         [
             *(_project_path(root, path) for path in write_content),
             Path(bases.checkpoint),
+        ],
+        [
+            _project_path(root, path)
+            for path, content in write_content.items()
+            if content is None
         ],
     )
     written: list[str] = []
@@ -559,6 +568,8 @@ def apply_project_update(
                     directory.rmdir()
                 except OSError:
                     pass
+            # §7.3: the exact rollback completed: C never admits a name.
+            contained_update_rolled_back(contained)
         except BaseException as rollback_error:
             raise ProjectUpdateError(
                 "project.update_rollback_failed",
@@ -566,6 +577,10 @@ def apply_project_update(
             ) from rollback_error
         raise
 
+    # §7.3: the whole publication completed (every write, the checkpoint
+    # advance and the validator): C's published record admits its added
+    # names and revokes its retired ones.
+    contained_update_published(contained)
     result = AppliedProjectUpdate(
         tuple(sorted(applied)),
         tuple(sorted(adopted)),
