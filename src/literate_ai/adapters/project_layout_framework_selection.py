@@ -156,6 +156,19 @@ def _recovery_history(root):
     return retained_recovery_history(root, charge)
 
 
+def recovery_history_member(history, path, content, row) -> bool:
+    """Whether one captured consumer candidate is EXACTLY a recorded member
+    of ``history`` (``retained_recovery_history``): the same path (never a
+    prefix), a captured regular file whose observation identity is its
+    bytes, and, where the owner recorded one, exactly that identity."""
+    if path not in history or type(content) is not bytes:
+        return False
+    if row.get("kind") != "file" or row.get("identity") != _identity(content):
+        return False
+    recorded = history[path]
+    return recorded is None or recorded == _identity(content)
+
+
 def _renderer_current():
     if any(value.__code__ is not code for value, code in _POLICY_CODES):
         _fail("original policy reference producer code changed")
@@ -1414,17 +1427,10 @@ def select_existing_framework_authority(
             row = observations.get(path, {})
             if history is None:
                 history = _recovery_history(snapshot.root)
-            if (
-                type(content) is bytes
-                and row.get("kind") == "file"
-                and row.get("identity") == _identity(content)
-                and (
-                    path in history[1]
-                    or any(path.startswith(entry + "/") for entry in history[0])
-                )
-            ):
-                # This root's OWN retained recovery history, admitted by its
-                # owners' decoders and recorded nodes: not a consumer.
+            if recovery_history_member(history, path, content, row):
+                # This root's OWN retained recovery history, each file a
+                # record its owner issued (exact path; recorded node and
+                # bytes): not a consumer.
                 continue
             if (
                 successor_consumers

@@ -539,33 +539,50 @@ def _require_rolled_back(coordination: LayoutCoordination, name: str) -> dict:
     return intent
 
 
+_MAX_RECOVERY_HISTORY_ENTRIES = 4096
+
+
 def retained_recovery_history(
-    root: Path, charge=None
-) -> tuple[frozenset[str], frozenset[str]]:
-    """This root's OWN retained recovery HISTORY: the evidence a compensated
-    update leaves beside the metadata owner's journal. It records moved
-    coordinates as history and is never a live consumer of them.
+    root: Path, charge=None, *, limit: int = _MAX_RECOVERY_HISTORY_ENTRIES
+) -> dict[str, str | None]:
+    """This root's OWN retained recovery HISTORY: the EXACT files a
+    compensated update left beside the metadata owner's journal, each
+    admitted only as a record its owner issued. It records moved coordinates
+    as history and is never a live consumer of them.
 
-    Returns ``(journals, records)`` as root-relative POSIX paths:
+    Returns ``{root-relative POSIX file path: identity}``; the identity is
+    the recorded sha256 the owner bound (``None`` where the owner's own
+    decoder proved the record's node and bytes itself). There is NO prefix or
+    container admission: every returned path is one recorded member.
 
-    - ``records``: exactly the record and terminal marker of each retained
-      ``compensated-update-<inode>`` envelope that
-      ``require_retired_compensated`` admits (the envelope decoder, its
-      ``compensated`` state and the native inode that names it);
-    - ``journals``: each retained ``rolled-back-<inode>`` journal that
-      ``_require_rolled_back`` admits (journal decoder, plan identity,
-      project binding, rolled-back marker, the native inode that names it)
-      and whose preserved ``future`` directory, when present, is still the
-      recorded node (``intent["future_node"]``). Its members are that
-      journal's preserved history.
+    - ``compensated-update-<inode>`` (``require_retired_compensated``: the
+      envelope decoder admits no unknown entry, the compensated state and the
+      native inode that names it): its record and terminal marker.
+    - ``rolled-back-<inode>`` (``_require_rolled_back``: journal decoder,
+      plan identity, project binding, marker, the inode that names it; and
+      its preserved ``future`` at the recorded ``future_node``): its
+      ``intent.json`` and ``rolled-back`` marker; each placed after-image
+      ``future/<path>`` at its recorded ``placed_node`` with its recorded
+      ``to`` bytes and mode; each edited reference ``edited/<path>`` at its
+      recorded ``edited_node`` with its ``to`` bytes and mode; and the exact
+      names the SUCCESSOR owners' registered residue decoders
+      (``_successor_residue``, ``admit_output_config_residue``: recorded
+      rows, nodes, bytes, security and closing membership) admit in
+      ``future`` for the successor steps of the ONE retained compensated
+      envelope that bound this metadata journal.
 
-    Admission is per container entry, only through the owners' own decoders,
-    exactly as ``_require_owned_container`` admits them; a name alone admits
-    nothing. An entry its decoder refuses (forged, replaced, foreign,
-    pending) is simply not returned, so its files stay visible to every
-    consumer census. Only a project-scoped container inside ``root`` is
-    examined. Read-only; ``charge(relative)`` (the caller's read ledger) is
-    called before each decoder read."""
+    Anything else (an extra or foreign child, a replaced node, a changed
+    byte, an entry no decoder accepts, an unpaired journal) is not returned,
+    so it stays an ordinary member of every consumer census. Read-only.
+
+    ``charge(relative)`` is the caller's ORIGINAL read ledger: it is called
+    BEFORE each read this function performs, and a refusal it raises (the
+    ledger's bound) propagates; it is never swallowed as a decoder
+    rejection. The container is enumerated as a stream with ``limit``
+    entries at most (no read-ahead)."""
+    from literate_ai.adapters.project_layout_output_owner import (
+        admit_output_config_residue,
+    )
     from literate_ai.adapters.project_layout_update_envelope import (
         _RECORD,
         COMPENSATED_PREFIX,
@@ -585,43 +602,124 @@ def retained_recovery_history(
     ):
         # No resolvable coordinate: nothing is admitted (every file stays an
         # ordinary census member).
-        return frozenset(), frozenset()
+        return {}
     container = coordination.container
     if not coordination.project_scoped or not container.is_relative_to(root):
-        return frozenset(), frozenset()
+        return {}
     base = container.relative_to(root).as_posix()
     charge(base)
+    envelopes: dict[str, dict] = {}
+    journals: dict[str, dict] = {}
     try:
-        names = sorted(os.listdir(container))
+        stream = os.scandir(container)
     except FileNotFoundError:
-        return frozenset(), frozenset()
+        return {}
     except OSError as exc:
         raise ProjectLayoutPlanError(
             "recovery_pending",
             "the project-scoped layout coordinate could not be listed",
         ) from exc
-    journals, records = set(), set()
-    for name in names:
-        entry = f"{base}/{name}"
-        try:
+    with stream:
+        for count, entry in enumerate(stream, start=1):
+            if count > limit:
+                raise ProjectLayoutPlanError(
+                    "reference_consumers_unresolved",
+                    f"retained recovery history exceeds its entry bound of {limit}",
+                )
+            name = entry.name
+            # Charged BEFORE any read of the entry; a ledger refusal
+            # propagates.
+            charge(f"{base}/{name}")
             if name.startswith(COMPENSATED_PREFIX):
-                for member in ("", f"/{_RECORD}", "/compensated"):
-                    charge(entry + member)
-                require_retired_compensated(coordination, root, name)
-                records.update((f"{entry}/{_RECORD}", f"{entry}/compensated"))
-            elif name.startswith("rolled-back-"):
-                for member in ("", "/intent.json", "/rolled-back", "/future"):
-                    charge(entry + member)
-                intent = _require_rolled_back(coordination, name)
-                future = container / name / "future"
-                if os.path.lexists(future) and (
-                    list(directory_node(future)) != intent["future_node"]
+                for member in (_RECORD, "compensated"):
+                    charge(f"{base}/{name}/{member}")
+                try:
+                    envelopes[name] = require_retired_compensated(
+                        coordination, root, name
+                    )
+                except (
+                    ProjectLayoutPlanError,
+                    OSError,
+                    KeyError,
+                    TypeError,
+                    ValueError,
                 ):
                     continue
-                journals.add(entry)
-        except (ProjectLayoutPlanError, OSError, KeyError, TypeError, ValueError):
-            continue  # unproven: its files stay ordinary census members
-    return frozenset(journals), frozenset(records)
+            elif name.startswith("rolled-back-"):
+                for member in ("intent.json", "rolled-back", "future"):
+                    charge(f"{base}/{name}/{member}")
+                try:
+                    intent = _require_rolled_back(coordination, name)
+                    future = container / name / "future"
+                    if list(directory_node(future)) != intent["future_node"]:
+                        continue
+                except (
+                    ProjectLayoutPlanError,
+                    OSError,
+                    KeyError,
+                    TypeError,
+                    ValueError,
+                ):
+                    continue
+                journals[name] = intent
+    admitted: dict[str, str | None] = {}
+    for name in sorted(envelopes):
+        admitted[f"{base}/{name}/{_RECORD}"] = None
+        admitted[f"{base}/{name}/compensated"] = None
+    for name, intent in sorted(journals.items()):
+        entry = container / name
+        relative = f"{base}/{name}"
+        identity = intent["plan"]["plan_identity"]
+        bound = [
+            value
+            for value in envelopes.values()
+            if any(
+                step["owner"] == "metadata" and step["plan_identity"] == identity
+                for step in value["steps"]
+            )
+        ]
+        rows: dict[str, str | None] = {
+            f"{relative}/intent.json": None,
+            f"{relative}/rolled-back": None,
+        }
+        records = [
+            (f"future/{path}", row["placed_node"], row["to"], row["mode"])
+            for path, row in intent["files"].items()
+        ] + [
+            (f"edited/{path}", row["edited_node"], row["to"], row["mode"])
+            for path, row in intent.get("edits", {}).items()
+        ]
+        for member, node, digest, mode in records:
+            location = entry / member
+            charge(f"{relative}/{member}")
+            if not os.path.lexists(location):
+                continue
+            try:
+                live_node, content, live_mode = _file(location)
+            except (ProjectLayoutPlanError, OSError):
+                continue
+            if (live_node, _identity(content), live_mode) == (node, digest, mode):
+                rows[f"{relative}/{member}"] = digest
+        if len(bound) == 1:
+            preserved = bound[0].get("preserved_predecessors") or []
+            successors = tuple(
+                (step["owner"], step["plan_identity"])
+                for step in bound[0]["steps"]
+                if step["owner"] != "metadata" and step["owner"] not in preserved
+            )
+            future = entry / "future"
+            try:
+                names = set(_successor_residue(root, future, successors))
+                names |= set(admit_output_config_residue(root, future))
+            except (ProjectLayoutPlanError, OSError, KeyError, TypeError, ValueError):
+                names = set()  # unproven successor residue: none admitted
+            for member in sorted(names):
+                path = future / member
+                charge(f"{relative}/future/{member}")
+                if os.path.isfile(path) and not os.path.islink(path):
+                    rows.setdefault(f"{relative}/future/{member}", None)
+        admitted.update(rows)
+    return admitted
 
 
 def _worktree(root: Path) -> Path:

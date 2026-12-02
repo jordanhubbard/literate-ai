@@ -1,24 +1,39 @@
-"""Recovery history admission is by owner decoder, never by name.
+"""Recovery history admission: exact owner-recorded members, never a prefix.
 
-``retained_recovery_history`` admits a compensated update's retained
-evidence (a ``compensated-update-<inode>`` envelope, a ``rolled-back-<inode>``
-journal and its preserved ``future``) only when the envelope and metadata
-owners' own decoders prove it. Here every entry carries the right names and
-a moved framework coordinate in its bytes, but is FOREIGN: one names the
-wrong inode; the others name their real inode yet carry no record the
-decoders accept. Nothing is admitted, so each file stays an ordinary member
-of every consumer census (the framework owner's consumer scan still reports
-it). The positive (genuine history is admitted and the fresh re-plan
-applies) is ``LegacyCompositeUpdateJourneyTests``. CURRENT-source; DEV.
+``retained_recovery_history`` returns only the EXACT files a compensated
+update's owners recorded: the compensated envelope's record and marker, the
+rolled-back metadata journal's intent and marker, each placed after-image
+and edited reference at its recorded node/bytes/mode, and the names the
+successor owners' registered residue decoders admit in the preserved
+``future``. ``recovery_history_member`` (the framework consumer census)
+skips a candidate only when it is exactly such a member.
+
+- INVALID containers: owner-named entries no decoder accepts admit nothing.
+- GENUINE history (the registered core chain compensated after
+  output/config) is admitted, and then (a) an extra foreign child, (b) a
+  foreign reference document and (c) a replaced child (create-while-exists,
+  distinct node) each stay visible to the census and are preserved.
+- BUDGET: the container is streamed and every entry is charged to the
+  ORIGINAL framework read ledger before any decoder read; a ledger refusal
+  propagates and no decoder runs.
+
+CURRENT-source fixture with the modeled framework resource origin; DEV.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+_MOVED = json.dumps({"schema": "forged", "path": "docs/user/bootstrap.md"}).encode()
 
 
 def _inode_named(container: Path, prefix: str) -> Path:
@@ -29,55 +44,271 @@ def _inode_named(container: Path, prefix: str) -> Path:
     return named
 
 
+def _files(root: Path) -> dict:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def _member(history, root: Path, relative: str) -> bool:
+    from literate_ai.adapters.project_layout_framework_selection import (
+        recovery_history_member,
+    )
+
+    content = (root / relative).read_bytes()
+    identity = "sha256:" + hashlib.sha256(content).hexdigest()
+    return recovery_history_member(
+        history, relative, content, {"kind": "file", "identity": identity}
+    )
+
+
+def _foreign_container(test) -> Path:
+    from literate_ai.adapters.project_layout_migration import layout_coordination
+
+    directory = tempfile.TemporaryDirectory()
+    test.addCleanup(directory.cleanup)
+    root = Path(directory.name).resolve() / "project"
+    root.mkdir()
+    coordination = layout_coordination(root)
+    test.assertTrue(coordination.project_scoped)
+    container = coordination.container
+    container.mkdir(mode=0o700)
+    # Wrong inode in the name.
+    wrong = container / "compensated-update-1"
+    wrong.mkdir(mode=0o700)
+    (wrong / "envelope.json").write_bytes(_MOVED)
+    (wrong / "compensated").write_bytes(b"sha256:" + b"0" * 64 + b"\n")
+    # Real inode in the name, but no record the decoders accept.
+    envelope = _inode_named(container, "compensated-update-")
+    (envelope / "envelope.json").write_bytes(_MOVED)
+    (envelope / "compensated").write_bytes(b"sha256:" + b"0" * 64 + b"\n")
+    journal = _inode_named(container, "rolled-back-")
+    (journal / "intent.json").write_bytes(_MOVED)
+    (journal / "rolled-back").write_bytes(b"rolled back\n")
+    (journal / "future").mkdir(mode=0o700)
+    (journal / "future" / "after.json").write_bytes(_MOVED)
+    return root
+
+
 @unittest.skipUnless(os.name == "posix", "POSIX fixture")
 class ForeignRecoveryHistoryTests(unittest.TestCase):
     def test_foreign_history_with_owner_names_admits_nothing(self):
         from literate_ai.adapters.project_layout_migration import (
-            layout_coordination,
             retained_recovery_history,
         )
 
-        moved = json.dumps(
-            {"schema": "forged", "path": "docs/user/bootstrap.md"}
-        ).encode()
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory).resolve() / "project"
-            root.mkdir()
-            coordination = layout_coordination(root)
-            self.assertTrue(coordination.project_scoped)
-            container = coordination.container
-            container.mkdir(mode=0o700)
-            # Wrong inode in the name.
-            wrong = container / "compensated-update-1"
-            wrong.mkdir(mode=0o700)
-            (wrong / "envelope.json").write_bytes(moved)
-            (wrong / "compensated").write_bytes(b"sha256:" + b"0" * 64 + b"\n")
-            # Real inode in the name, but no record the decoders accept.
-            envelope = _inode_named(container, "compensated-update-")
-            (envelope / "envelope.json").write_bytes(moved)
-            (envelope / "compensated").write_bytes(b"sha256:" + b"0" * 64 + b"\n")
-            journal = _inode_named(container, "rolled-back-")
-            (journal / "intent.json").write_bytes(moved)
-            (journal / "rolled-back").write_bytes(b"rolled back\n")
-            (journal / "future").mkdir(mode=0o700)
-            (journal / "future" / "after.json").write_bytes(moved)
-            before = {
-                path.relative_to(root).as_posix(): path.read_bytes()
-                for path in sorted(root.rglob("*"))
-                if path.is_file()
-            }
+        root = _foreign_container(self)
+        before = _files(root)
+        self.assertEqual(retained_recovery_history(root), {})
+        # Read-only: every foreign byte is still there.
+        self.assertEqual(_files(root), before)
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX fixture")
+class RecoveryHistoryBudgetTests(unittest.TestCase):
+    def test_every_entry_is_charged_before_any_decoder_and_refusal_propagates(self):
+        """A modelled one-node ORIGINAL ledger: the container node is charged,
+        the first streamed entry exceeds the bound, the ledger refusal
+        propagates (never an ordinary decoder rejection), and no decoder
+        reads anything."""
+        from literate_ai.adapters import project_layout_framework_observation as fo
+        from literate_ai.adapters import project_layout_framework_selection as fs
+        from literate_ai.adapters import project_layout_migration as migration
+        from literate_ai.adapters import project_layout_update_envelope as envelope
+
+        root = _foreign_container(self)
+        before = _files(root)
+        with (
+            mock.patch.object(
+                envelope, "require_retired_compensated", side_effect=AssertionError
+            ) as compensated,
+            mock.patch.object(
+                migration, "_require_rolled_back", side_effect=AssertionError
+            ) as rolled_back,
+            mock.patch.object(fo, "_MAX_ENTRIES", 1),
+            fo.framework_read_budget() as state,
+        ):
+            with self.assertRaises(ProjectLayoutPlanError):
+                fs._recovery_history(root)
             self.assertEqual(
-                retained_recovery_history(root), (frozenset(), frozenset())
+                state["charged"], {(str(root), ".literate-layout-migration")}
             )
-            # Read-only: every foreign byte is still there.
-            self.assertEqual(
-                {
-                    path.relative_to(root).as_posix(): path.read_bytes()
-                    for path in sorted(root.rglob("*"))
-                    if path.is_file()
-                },
-                before,
-            )
+        self.assertEqual((compensated.call_count, rolled_back.call_count), (0, 0))
+        self.assertEqual(_files(root), before)
+
+    def test_streamed_entry_bound_refuses_typed(self):
+        """Without a ledger the stream keeps its own ceiling: each entry is
+        charged before it is examined, and the bound refuses typed."""
+        from literate_ai.adapters.project_layout_migration import (
+            retained_recovery_history,
+        )
+
+        root = _foreign_container(self)
+        charged = []
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            retained_recovery_history(root, charged.append, limit=2)
+        self.assertEqual(raised.exception.code, "reference_consumers_unresolved")
+        self.assertEqual(charged[0], ".literate-layout-migration")
+        entries = [path for path in charged if path.count("/") == 1]
+        self.assertEqual(len(entries), 2, charged)
+
+
+@unittest.skipUnless(os.name == "posix", "metadata owner fixture")
+class GenuineRecoveryHistoryTests(unittest.TestCase):
+    """The registered core chain compensated after output/config leaves
+    GENUINE history (compensated envelope, rolled-back metadata journal with
+    the framework and output/config residue in its ``future``)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from literate_ai.adapters.project_scaffold_placement import ScaffoldLayout
+        from tests.support.fixtures_test_repository_initialization_e2e import (
+            initialize_root,
+        )
+
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.template = Path(temporary.name).resolve() / "template"
+        initialize_root(cls.template, _layout=ScaffoldLayout.LEGACY_ROOT_FIXTURE)
+
+    def setUp(self):
+        from literate_ai.adapters import project_layout_update as composer
+        from literate_ai.adapters.project_layout_content_step import content_step
+        from tests.critical.test_update_layout_compensation_census import _DECISIONS
+        from tests.critical.test_update_layout_content import _origin
+        from tests.critical.test_update_layout_framework_predecessor import (
+            modeled_origin,
+        )
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / "project"
+        shutil.copytree(self.template, self.root)
+        modeled = modeled_origin()
+        modeled.__enter__()
+        self.addCleanup(modeled.__exit__, None, None, None)
+        registered = composer.default_steps()
+        origin = _origin(self.root)
+        steps = (*registered[:-1], content_step(origin_provider=lambda: origin))
+        plan = composer.plan_update_layout(self.root, _DECISIONS, steps=steps)
+        self.assertTrue(plan["applicable"], plan["blockers"])
+
+        def boom(owner):
+            if owner == "output/config":
+                raise ValueError("injected after the last core owner")
+
+        result = composer.apply_update_layout(
+            self.root,
+            plan["update_plan_identity"],
+            _DECISIONS,
+            steps=steps,
+            audit=lambda *_a, **_k: (),
+            after_step=boom,
+        )
+        self.assertEqual(result["status"], "compensated", result.get("compensation"))
+        self.history = self.genuine()
+
+    def genuine(self) -> dict:
+        """The positive: genuine history is admitted member by member."""
+        from literate_ai.adapters.project_layout_migration import (
+            retained_recovery_history,
+        )
+
+        history = retained_recovery_history(self.root)
+        keys = sorted(history)
+        self.assertTrue(
+            any(
+                "/compensated-update-" in key and key.endswith("/envelope.json")
+                for key in keys
+            ),
+            keys,
+        )
+        self.assertTrue(
+            any(
+                "/rolled-back-" in key and key.endswith("/intent.json") for key in keys
+            ),
+            keys,
+        )
+        # Placed after-images at their recorded node and bytes.
+        self.assertTrue(
+            any("/future/" in key and history[key] is not None for key in keys), keys
+        )
+        # Successor residue admitted by the successors' own decoders.
+        self.assertTrue(
+            any("/future/.literate/" in key and history[key] is None for key in keys),
+            keys,
+        )
+        for key in keys:
+            self.assertTrue((self.root / key).is_file(), key)
+            self.assertTrue(_member(history, self.root, key), key)
+        return history
+
+    def journal(self) -> Path:
+        (key,) = [
+            key
+            for key in self.history
+            if "/rolled-back-" in key and key.endswith("/intent.json")
+        ]
+        return self.root / key.removesuffix("/intent.json")
+
+    def assert_visible(self, relative: str, content: bytes) -> None:
+        from literate_ai.adapters.project_layout_migration import (
+            retained_recovery_history,
+        )
+
+        history = retained_recovery_history(self.root)
+        self.assertNotIn(relative, history)
+        self.assertFalse(_member(history, self.root, relative))
+        self.assertEqual((self.root / relative).read_bytes(), content)
+
+    def test_extra_foreign_child_stays_visible(self):
+        foreign = self.journal() / "future" / "FOREIGN.json"
+        foreign.write_bytes(_MOVED)
+        self.assert_visible(foreign.relative_to(self.root).as_posix(), _MOVED)
+
+    def test_foreign_reference_document_stays_visible(self):
+        content = b"# Foreign\n\n[Bootstrap](user/bootstrap.md)\n"
+        foreign = self.journal() / "future" / "docs" / "FOREIGN-REFERENCE.md"
+        foreign.parent.mkdir(parents=True, exist_ok=True)
+        foreign.write_bytes(content)
+        self.assert_visible(foreign.relative_to(self.root).as_posix(), content)
+
+    def test_replaced_child_stays_visible(self):
+        """Create-while-exists then replace: the same bytes at a DISTINCT
+        node are not the owner's record (a placed after-image and a
+        successor residue member)."""
+        placed = sorted(
+            key
+            for key, value in self.history.items()
+            if "/future/" in key and value is not None
+        )
+        residue = sorted(
+            key
+            for key, value in self.history.items()
+            if "/future/.literate/" in key and value is None
+        )
+        for relative in (placed[0], residue[0]):
+            with self.subTest(member=relative):
+                target = self.root / relative
+                content = target.read_bytes()
+                original = target.lstat()
+                staged = target.with_name(target.name + ".replacement")
+                descriptor = os.open(
+                    staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+                )
+                try:
+                    os.write(descriptor, content)
+                finally:
+                    os.close(descriptor)
+                os.chmod(staged, original.st_mode & 0o7777)
+                self.assertNotEqual(staged.lstat().st_ino, original.st_ino)
+                os.replace(staged, target)
+                replaced = target.lstat()
+                self.assertNotEqual(replaced.st_ino, original.st_ino)
+                self.assert_visible(relative, content)
+                self.assertEqual(target.lstat().st_ino, replaced.st_ino)
 
 
 if __name__ == "__main__":
