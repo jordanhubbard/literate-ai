@@ -1,0 +1,436 @@
+{
+  "schema": "literate-ai/scoped-source-verification@1",
+  "owner": "RELEASE-INTEGRATION-005",
+  "base_commit": "e52f5a94608dcd103e01e82946aa1b0e3b6a7751",
+  "classification": "Linux ARM64 source-mode public CLI and MCP queue controls; not noneditable-installed, cross-platform or release qualification",
+  "files": [
+    {
+      "path": "src/literate_ai/cli/work.py",
+      "sha256": "b68e8bdde517db292bcd0bfde8c640cb00f2c71de5b28351ef28fd3cad8bff92"
+    },
+    {
+      "path": "tests/e2e/test_work_queue_scope.py",
+      "sha256": "78fec30646911371b6c8af99f76bfebd32b3956310ee32afa62d9f42f4376391"
+    }
+  ],
+  "defect": "Concurrent public roadmap writers both report success while the last atomic replacement silently discards the other change. Atomic replacement alone does not serialize read/modify/write.",
+  "baseline": {
+    "source_head": "e52f5a94608dcd103e01e82946aa1b0e3b6a7751",
+    "scope": "two public CLI processes closing different canonical roadmap items; barrier immediately before normal os.replace",
+    "workers": [
+      {
+        "returncode": 0,
+        "stdout": "{\"command\":\"work\",\"ok\":true,\"result\":{\"changed\":true,\"operation\":\"close\",\"path\":\"docs/roadmap/active-work.md\",\"schema\":\"literate-ai/roadmap-work-result@1\",\"work_id\":\"FIRST-001\"},\"schema\":\"literate-ai/cli-result@1\"}\n",
+        "stderr": ""
+      },
+      {
+        "returncode": 0,
+        "stdout": "{\"command\":\"work\",\"ok\":true,\"result\":{\"changed\":true,\"operation\":\"close\",\"path\":\"docs/roadmap/active-work.md\",\"schema\":\"literate-ai/roadmap-work-result@1\",\"work_id\":\"SECOND-001\"},\"schema\":\"literate-ai/cli-result@1\"}\n",
+        "stderr": ""
+      }
+    ],
+    "final_queue": "# Work\n\n### [x] FIRST-001 \u2014 First\n  - [x] Acceptance\n\n### [ ] SECOND-001 \u2014 Second\n  - [x] Acceptance\n",
+    "lost_update": true
+  },
+  "repair": "Hold the existing project lifecycle lock across fresh read, edit, validation and publication; translate contention into an explicit CLI error. Preserve contained queue preflight and every staging/path/Git check.",
+  "checks": [
+    {
+      "command": [
+        "make",
+        "python-check",
+        "PYTHON_TEST_START_DIRECTORY=tests/e2e",
+        "PYTHON_TEST_PATTERN=test_work_queue_scope.py",
+        "PYTHON_TEST_WORKERS=1"
+      ],
+      "summary": {
+        "executed": 11,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 11,
+        "selected": 11,
+        "skipped": 0
+      },
+      "report_sha256": "33da966640fa9a5efa599ba8f67f62063ad22c63f95859427a362fd7e1307627",
+      "outcomes": [
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_work_queue_scope.CanonicalWorkQueueTests.test_canonical_project_keeps_its_conventional_queue"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_work_queue_scope.CanonicalWorkQueueTests.test_concurrent_close_refuses_without_losing_work_and_releases_lock"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_work_queue_scope.CanonicalWorkQueueTests.test_concurrent_record_refuses_without_losing_work_and_releases_lock"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_absent_framework_queue_refuses_and_creates_nothing"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_concurrent_close_refuses_without_losing_work_and_releases_lock"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_concurrent_record_refuses_without_losing_work_and_releases_lock"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_mcp_record_uses_the_same_framework_queue"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_nested_git_created_during_publication_preserves_its_tracked_stage"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_nested_git_refuses_to_edit_the_selected_queue"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_redirected_framework_queue_refuses_without_taking_the_target"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_two_committed_queues_close_only_the_selected_framework_item"
+        }
+      ]
+    },
+    {
+      "command": [
+        "make",
+        "python-check",
+        "PYTHON_TEST_START_DIRECTORY=tests/critical",
+        "PYTHON_TEST_PATTERN=test_roadmap_dependencies.py",
+        "PYTHON_TEST_WORKERS=1"
+      ],
+      "summary": {
+        "executed": 38,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 38,
+        "selected": 38,
+        "skipped": 0
+      },
+      "report_sha256": "452cc4945d9f96fccfba0799e4a42a961a843ba80d6425345b3ad38f29af8885",
+      "outcomes": [
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.ReleaseExecutionObligationTests.test_post_publication_obligation_does_not_block_release_plan_gate"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.ReleaseExecutionObligationTests.test_prepublication_goal_cannot_be_relabeled_post_publication"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.ReleaseExecutionObligationTests.test_readback_blocks_final_release_closure_until_its_evidence_exists"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.ReleaseExecutionObligationTests.test_separated_readback_is_acyclic_but_goal_readback_is_a_cycle"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapCoordinateFlavorTests.test_every_flavor_refuses_what_the_posix_unit_refuses"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapCoordinateFlavorTests.test_posix_flavor_equals_the_posix_unit"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapCoordinateFlavorTests.test_windows_flavor_keeps_safe_relative_coordinates"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapCoordinateFlavorTests.test_windows_flavor_port_and_adapters_refuse_with_the_exact_error"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapCoordinateFlavorTests.test_windows_flavor_refuses_drive_root_unc_and_backslash_parent"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_cli_rejected_write_has_no_temporary_or_partial_changes"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_close_changes_only_visible_marker_before_next_major_section"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_cross_release_cycle_includes_implicit_phase_edges"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_current_repository_dependency_graph"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_custom_import_queue_is_checked_without_conventional_queue"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_cyclic_initialization_template_is_rejected_before_scaffold_writes"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_deep_acyclic_graph_is_iterative"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_documentation_validation_rejects_manual_cycle"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_fences_comments_other_heading_and_legacy_inverse_prose"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_incident_exact_requirements_normalized_to_explicit_prerequisites"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_invalid_typed_references_fail_closed"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_legacy_edges_remain_and_repeated_sections_refuse"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_manifest_membership_cannot_hide_implicit_cycle_by_omitting_target"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_native_rewrite_adoption_rejects_before_any_companion_write"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_native_rewrite_refuses_unsafe_retained_path_before_writing"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_policy_selected_manifest_and_prospective_overlay_preserve_bytes"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_project_authority_validation_rejects_manually_edited_cycle"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_record_and_close_do_not_return_cyclic_proposals"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_release_readiness_rejects_manual_cycle_even_with_checked_goals"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_self_transitive_and_completed_cycles_have_actionable_paths"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_update_derived_import_rejects_bad_existing_data_without_writing"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_valid_diamond_cross_release_and_separate_execution"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapDependencyTests.test_work_id_is_exact_and_hidden_matches_do_not_reserve_it"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapReadPortParityTests.test_adapter_filesystem_matches_port"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapReadPortParityTests.test_adapter_observation_matches_port_and_decodes_through_owner"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapReadPortParityTests.test_adapter_overlay_matches_port"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapReadPortParityTests.test_overlay_absence_hides_and_overlay_bytes_replace_files"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapReadPortParityTests.test_port_selection_order_and_exact_errors"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_roadmap_dependencies.RoadmapReadPortParityTests.test_read_port_failures_are_authority_errors"
+        }
+      ]
+    }
+  ],
+  "assertion_retention": {
+    "original_test_methods": 7,
+    "original_assertions_and_skip_calls": 32,
+    "missing_original_methods": [],
+    "missing_original_assertions": {},
+    "new_test_methods": [
+      "ConcurrentWorkQueueChecks.test_concurrent_close_refuses_without_losing_work_and_releases_lock",
+      "ConcurrentWorkQueueChecks.test_concurrent_record_refuses_without_losing_work_and_releases_lock"
+    ]
+  },
+  "remaining": [
+    "Independent review and canonical authority records on final combined source",
+    "Noneditable installed and native Windows/macOS qualification",
+    "Exact-head and resulting-main full release gates"
+  ]
+}

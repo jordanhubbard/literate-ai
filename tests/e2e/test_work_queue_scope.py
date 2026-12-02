@@ -6,6 +6,8 @@ import io
 import json
 import os
 import subprocess
+import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,7 +26,113 @@ def _write_queue(path, title):
     return content
 
 
-class CanonicalWorkQueueTests(NativeRepositoryFixture):
+class ConcurrentWorkQueueChecks:
+    def check_competing_writer(self, *, record):
+        queue = self.root / self.queue_relative
+        before = _write_queue(queue, "Shared framework backlog")
+        before += b"\n### [ ] OTHER-001 \xe2\x80\x94 Other\n  - [x] Acceptance\n"
+        queue.write_bytes(before)
+        ready = self.root / ".writer-ready"
+        release = self.root / ".writer-release"
+        child = """
+import sys, time
+from pathlib import Path
+from literate_ai.cli import main, work
+root = Path(sys.argv[1])
+original = work.close_work
+def close(content, work_id):
+    (root / '.writer-ready').touch()
+    deadline = time.monotonic() + 90
+    while not (root / '.writer-release').exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError('writer was not released')
+        time.sleep(.01)
+    return original(content, work_id)
+work.close_work = close
+arguments = ['--json', 'work', 'close', 'SHARED-001', '--project', str(root)]
+raise SystemExit(main(arguments))
+"""
+        environment = {
+            **os.environ,
+            "LITAI_NO_SELF_UPDATE": "1",
+            "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
+        }
+        process = subprocess.Popen(
+            [sys.executable, "-P", "-c", child, str(self.root)],
+            cwd=self.root,
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        arguments = (
+            (
+                "record",
+                "NEW-002",
+                "--title",
+                "New work",
+                "--priority",
+                "P0",
+                "--owner",
+                "Framework",
+                "--direction",
+                "Record work",
+                "--conclusion",
+                "Track work",
+                "--implementation",
+                "Implement",
+                "--evidence",
+                "Qualify",
+            )
+            if record
+            else ("close", "OTHER-001")
+        )
+        try:
+            deadline = time.monotonic() + 20
+            while not ready.exists() and process.poll() is None:
+                self.assertLess(
+                    time.monotonic(), deadline, "writer did not become ready"
+                )
+                time.sleep(0.01)
+            self.assertTrue(ready.exists(), "writer exited before reading the queue")
+            result = self.cli("work", *arguments, "--project", self.root, success=False)
+            self.assertEqual(result["error"]["code"], "lifecycle.project_locked")
+            self.assertEqual(queue.read_bytes(), before)
+        finally:
+            release.touch()
+            try:
+                stdout, stderr = process.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+        self.assertEqual(process.returncode, 0, stdout + stderr)
+        self.assertTrue(json.loads(stdout)["result"]["changed"])
+        after_first = before.replace(b"[ ]", b"[x]", 1)
+        self.assertEqual(queue.read_bytes(), after_first)
+        result = self.cli("work", *arguments, "--project", self.root)["result"]
+        self.assertTrue(result["changed"])
+        if record:
+            self.assertTrue(queue.read_bytes().startswith(after_first))
+            self.assertIn(b"### [ ] NEW-002", queue.read_bytes())
+        else:
+            self.assertEqual(queue.read_bytes(), after_first.replace(b"[ ]", b"[x]", 1))
+
+    def test_concurrent_close_refuses_without_losing_work_and_releases_lock(self):
+        self.check_competing_writer(record=False)
+
+    def test_concurrent_record_refuses_without_losing_work_and_releases_lock(self):
+        self.check_competing_writer(record=True)
+
+
+class CanonicalWorkQueueTests(ConcurrentWorkQueueChecks, NativeRepositoryFixture):
+    queue_relative = _QUEUE
+
+    def setUp(self):
+        super().setUp()
+        manifest = Path(__file__).resolve().parents[2] / "literate.project.json"
+        (self.root / manifest.name).write_bytes(manifest.read_bytes())
+
     def test_canonical_project_keeps_its_conventional_queue(self):
         manifest = Path(__file__).resolve().parents[2] / "literate.project.json"
         (self.root / manifest.name).write_bytes(manifest.read_bytes())
@@ -37,7 +145,9 @@ class CanonicalWorkQueueTests(NativeRepositoryFixture):
         self.assertEqual(queue.read_bytes(), before.replace(b"[ ]", b"[x]", 1))
 
 
-class ContainedWorkQueueTests(NativeRepositoryFixture):
+class ContainedWorkQueueTests(ConcurrentWorkQueueChecks, NativeRepositoryFixture):
+    queue_relative = "litai/" + _QUEUE
+
     def setUp(self):
         super().setUp()
         plan = self.cli("onboard", "adopt", self.root)["result"]

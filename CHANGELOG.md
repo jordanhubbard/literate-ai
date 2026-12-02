@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Roadmap record and close commands refuse competing project writers, preventing
+  concurrent agents from silently overwriting each other's roadmap changes.
+
 - Windows process cleanup preserves the caller's kernel completion wait after
   successful Job Object termination, while retaining failed-job fallbacks.
 

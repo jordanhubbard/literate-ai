@@ -24713,6 +24713,25 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
 
 ### [ ] RELEASE-INTEGRATION-005 — Resolve the outstanding tracker backlog and publish 1.4.0
 
+- **Concurrent roadmap publication (source repair passes; combined qualification open):**
+  Two public `work close` processes closing different items both return success
+  when they reach publication together, but the second replacement loses the
+  first closure. The reproduced canonical-queue failure uses the normal CLI
+  with a synchronization barrier immediately before replacement; it changes no
+  roadmap semantics. Serialize the entire read/modify/publish operation through
+  the existing project lifecycle owner for conventional and contained queues.
+  Preserve contained-path, nested-Git and staging-custody checks. Refuse a
+  competing writer explicitly before it can overwrite another worker's work.
+  - [x] Protect roadmap record/close through the existing lifecycle lock.
+  - [x] Prove independent-process contention and later publication for both queue layouts; retain all existing queue-scope and dependency controls.
+    The maintained queue module passes all 11 cases without skips, including
+    four independent-process record/close contention controls across the two
+    layouts. All seven original test methods and 32 assertion/skip calls remain.
+    The dependency module passes all 38 cases without skips. The
+    [source receipt](../../verification/roadmap-concurrent-writer-repair.json)
+    retains the original double-success/lost-update result and exact tested bytes.
+  - [ ] Renew installed/native and integrated qualification on the consolidated release candidate.
+
 - **Windows wait repair (landed; combined qualification open):** PR
   [#527](https://github.com/jordanhubbard/literate-ai/pull/527) at
   `a144a0dcf2a40fda0493d38821d6221641f7495d` has completed Windows shard artifacts

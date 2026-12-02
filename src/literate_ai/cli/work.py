@@ -13,6 +13,10 @@ from literate_ai._filesystem import (
     require_safe_directory,
     stat_is_link_or_reparse,
 )
+from literate_ai.adapters.lifecycle_lock import (
+    ProjectLifecycleLockError,
+    project_lifecycle_lock,
+)
 from literate_ai.adapters.native_profile_git import (
     NativeProfileGitBoundaryError,
     require_native_profile_git_boundary,
@@ -157,49 +161,23 @@ def work_from_args(args: Any) -> tuple[dict[str, object], int]:
     path = context.framework_path(_WORK_QUEUE)
     contained = context.framework_root != context.root
     try:
+        # Refuse an absent or redirected contained queue before creating any
+        # coordination files. Repeat observation under the writer lock below.
         if contained:
-            observed = _read_contained_queue(context, path)
-            content = observed[0].decode("utf-8")
-        else:
-            content = path.read_text(encoding="utf-8")
-        if args.work_command == "record":
-            updated = record_work(
-                content,
-                RoadmapWorkRecord(
-                    args.work_id,
-                    args.title,
-                    args.priority,
-                    args.owner,
-                    args.direction,
-                    args.conclusion,
-                    tuple(args.depends_on),
-                    tuple(args.implementation),
-                    tuple(args.evidence),
-                    tuple(getattr(args, "completion_prerequisite", ())),
-                ),
-            )
-        else:
-            updated = close_work(content, args.work_id)
-        if not contained:
-            require_project_roadmap_acyclic(
-                project.root, {_WORK_QUEUE: updated.encode("utf-8")}
-            )
-        if updated != content:
-            if contained:
-                _write_contained_queue(context, path, observed, updated)
-            else:
-                if ProjectConfigurationStore.context(context.root) != context:
-                    raise RoadmapWorkError(
-                        "roadmap_work.queue_changed",
-                        "project layout changed before writing",
-                    )
-                staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-                staging.write_text(updated, encoding="utf-8", newline="\n")
-                os.replace(staging, path)
+            _read_contained_queue(context, path)
+        with project_lifecycle_lock(
+            project.root,
+            operation=f"work.{args.work_command}",
+            require_path=(lambda candidate: _require_queue_scope(context, candidate))
+            if contained
+            else None,
+        ):
+            return _work_locked(args, context, path)
     except (
         OSError,
         UnicodeError,
         ProjectError,
+        ProjectLifecycleLockError,
         RoadmapWorkError,
         RoadmapDependencyError,
     ) as exc:
@@ -207,11 +185,56 @@ def work_from_args(args: Any) -> tuple[dict[str, object], int]:
             getattr(exc, "code", "roadmap_work.write_failed"),
             getattr(exc, "message", str(exc)),
         ) from exc
+
+
+def _work_locked(args: Any, context: ProjectContext, path: Path):
+    if ProjectConfigurationStore.context(context.root) != context:
+        raise RoadmapWorkError("roadmap_work.queue_changed", "project layout changed")
+    contained = context.framework_root != context.root
+    if contained:
+        observed = _read_contained_queue(context, path)
+        content = observed[0].decode("utf-8")
+    else:
+        content = path.read_text(encoding="utf-8")
+    if args.work_command == "record":
+        updated = record_work(
+            content,
+            RoadmapWorkRecord(
+                args.work_id,
+                args.title,
+                args.priority,
+                args.owner,
+                args.direction,
+                args.conclusion,
+                tuple(args.depends_on),
+                tuple(args.implementation),
+                tuple(args.evidence),
+                tuple(getattr(args, "completion_prerequisite", ())),
+            ),
+        )
+    else:
+        updated = close_work(content, args.work_id)
+    if not contained:
+        require_project_roadmap_acyclic(
+            context.root, {_WORK_QUEUE: updated.encode("utf-8")}
+        )
+    if updated != content:
+        if contained:
+            _write_contained_queue(context, path, observed, updated)
+        else:
+            if ProjectConfigurationStore.context(context.root) != context:
+                raise RoadmapWorkError(
+                    "roadmap_work.queue_changed",
+                    "project layout changed before writing",
+                )
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            staging.write_text(updated, encoding="utf-8", newline="\n")
+            os.replace(staging, path)
     return {
         "schema": "literate-ai/roadmap-work-result@1",
         "operation": args.work_command,
         "work_id": args.work_id,
-        "path": path.relative_to(project.root).as_posix(),
+        "path": path.relative_to(context.root).as_posix(),
         "changed": updated != content,
     }, 0
 
