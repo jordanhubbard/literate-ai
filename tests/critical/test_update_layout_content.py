@@ -64,6 +64,31 @@ class _Crash(BaseException):
     """A killed process: no in-process recovery may run."""
 
 
+def _bounded(value) -> dict:
+    """Diagnostic only (a failure message): a public CLI value reduced to its
+    error and a bounded blocker summary (count per code, the first rows'
+    code/owner/path), never the whole plan."""
+    from collections import Counter
+
+    if not isinstance(value, dict):
+        return {"value": repr(value)[:2000]}
+    result = value.get("result") if isinstance(value.get("result"), dict) else {}
+    layout = result.get("layout") if isinstance(result.get("layout"), dict) else {}
+    blockers = [row for row in layout.get("blockers", []) if isinstance(row, dict)]
+    return {
+        "ok": value.get("ok"),
+        "error": value.get("error"),
+        "status": result.get("status"),
+        "applicable": layout.get("applicable"),
+        "blocker_count": len(blockers),
+        "blockers_by_code": dict(Counter(str(row.get("code")) for row in blockers)),
+        "first_blockers": [
+            {key: row.get(key) for key in ("code", "owner", "path")}
+            for row in blockers[:12]
+        ],
+    }
+
+
 def _origin(root):
     return _read_contract(root, _ORIGIN, ProjectInitializationOrigin)
 
@@ -3423,11 +3448,11 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
 
     def plan(self):
         code, value = self.invoke("--rewrite-reference", _REFERENCE)
-        self.assertEqual(code, 0, value)
-        self.assertIs(value["ok"], True, value)
+        self.assertEqual(code, 0, _bounded(value))
+        self.assertIs(value["ok"], True, _bounded(value))
         result = value["result"]
         plan = result["layout"]
-        self.assertTrue(plan["applicable"], plan["blockers"])
+        self.assertTrue(plan["applicable"], _bounded(value))
         self.assertEqual(plan["steps"][-1]["owner"], "content")
         self.plan_result = result
         return result["update_plan_identity"], result["provenance_time"]
@@ -3513,9 +3538,21 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
         code, value = self.invoke(
             "--rewrite-reference", _REFERENCE, "--provenance-time", stamp
         )
-        self.assertEqual(code, 0, value)
-        self.assertEqual(value["result"]["provenance_time"], stamp, value)
+        # The compensation's own retained history (the compensated envelope,
+        # the rolled-back journal and its preserved future) records moved
+        # framework coordinates; admitted by its owners' decoders it is
+        # history, never a resident consumer the content owner must retire.
+        self.assertEqual(code, 0, _bounded(value))
+        self.assertIs(value["result"]["layout"]["applicable"], True, _bounded(value))
+        self.assertEqual(value["result"]["provenance_time"], stamp, _bounded(value))
         self.assertNotEqual(value["result"]["update_plan_identity"], identity)
+        history = self.root / ".literate-layout-migration"
+        self.assertTrue(
+            any(name.startswith("compensated-update-") for name in os.listdir(history))
+        )
+        self.assertTrue(
+            any(name.startswith("rolled-back-") for name in os.listdir(history))
+        )
         changed = [
             old["owner"]
             for old, new in zip(
@@ -3530,7 +3567,7 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
         code, again = self.invoke(
             "--rewrite-reference", _REFERENCE, "--provenance-time", stamp
         )
-        self.assertEqual(code, 0, again)
+        self.assertEqual(code, 0, _bounded(again))
         self.assertEqual(
             again["result"]["update_plan_identity"],
             value["result"]["update_plan_identity"],

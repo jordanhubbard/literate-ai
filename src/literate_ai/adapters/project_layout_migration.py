@@ -539,6 +539,91 @@ def _require_rolled_back(coordination: LayoutCoordination, name: str) -> dict:
     return intent
 
 
+def retained_recovery_history(
+    root: Path, charge=None
+) -> tuple[frozenset[str], frozenset[str]]:
+    """This root's OWN retained recovery HISTORY: the evidence a compensated
+    update leaves beside the metadata owner's journal. It records moved
+    coordinates as history and is never a live consumer of them.
+
+    Returns ``(journals, records)`` as root-relative POSIX paths:
+
+    - ``records``: exactly the record and terminal marker of each retained
+      ``compensated-update-<inode>`` envelope that
+      ``require_retired_compensated`` admits (the envelope decoder, its
+      ``compensated`` state and the native inode that names it);
+    - ``journals``: each retained ``rolled-back-<inode>`` journal that
+      ``_require_rolled_back`` admits (journal decoder, plan identity,
+      project binding, rolled-back marker, the native inode that names it)
+      and whose preserved ``future`` directory, when present, is still the
+      recorded node (``intent["future_node"]``). Its members are that
+      journal's preserved history.
+
+    Admission is per container entry, only through the owners' own decoders,
+    exactly as ``_require_owned_container`` admits them; a name alone admits
+    nothing. An entry its decoder refuses (forged, replaced, foreign,
+    pending) is simply not returned, so its files stay visible to every
+    consumer census. Only a project-scoped container inside ``root`` is
+    examined. Read-only; ``charge(relative)`` (the caller's read ledger) is
+    called before each decoder read."""
+    from literate_ai.adapters.project_layout_update_envelope import (
+        _RECORD,
+        COMPENSATED_PREFIX,
+        require_retired_compensated,
+    )
+
+    root = Path(root)
+    charge = charge if charge is not None else (lambda _relative: None)
+    try:
+        coordination = layout_coordination(root)
+    except (
+        ProjectLayoutPlanError,
+        OSError,
+        ValueError,
+        RuntimeError,
+        subprocess.SubprocessError,
+    ):
+        # No resolvable coordinate: nothing is admitted (every file stays an
+        # ordinary census member).
+        return frozenset(), frozenset()
+    container = coordination.container
+    if not coordination.project_scoped or not container.is_relative_to(root):
+        return frozenset(), frozenset()
+    base = container.relative_to(root).as_posix()
+    charge(base)
+    try:
+        names = sorted(os.listdir(container))
+    except FileNotFoundError:
+        return frozenset(), frozenset()
+    except OSError as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_pending",
+            "the project-scoped layout coordinate could not be listed",
+        ) from exc
+    journals, records = set(), set()
+    for name in names:
+        entry = f"{base}/{name}"
+        try:
+            if name.startswith(COMPENSATED_PREFIX):
+                for member in ("", f"/{_RECORD}", "/compensated"):
+                    charge(entry + member)
+                require_retired_compensated(coordination, root, name)
+                records.update((f"{entry}/{_RECORD}", f"{entry}/compensated"))
+            elif name.startswith("rolled-back-"):
+                for member in ("", "/intent.json", "/rolled-back", "/future"):
+                    charge(entry + member)
+                intent = _require_rolled_back(coordination, name)
+                future = container / name / "future"
+                if os.path.lexists(future) and (
+                    list(directory_node(future)) != intent["future_node"]
+                ):
+                    continue
+                journals.add(entry)
+        except (ProjectLayoutPlanError, OSError, KeyError, TypeError, ValueError):
+            continue  # unproven: its files stay ordinary census members
+    return frozenset(journals), frozenset(records)
+
+
 def _worktree(root: Path) -> Path:
     """Compatibility: the coordination container (Git admin or root coordinate).
 

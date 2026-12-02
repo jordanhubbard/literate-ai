@@ -138,6 +138,24 @@ def _identity(content):
     return "sha256:" + hashlib.sha256(content).hexdigest()
 
 
+def _recovery_history(root):
+    """``retained_recovery_history`` (the metadata and envelope owners' own
+    decoders) with each decoder read charged to the active framework read
+    ledger first, when one is active."""
+    from literate_ai.adapters import project_layout_framework_observation as fo
+    from literate_ai.adapters.project_layout_migration import (
+        retained_recovery_history,
+    )
+
+    state = fo._OPERATION.get()
+
+    def charge(relative):
+        if state is not None:
+            fo._charge_framework_read(state, root, relative)
+
+    return retained_recovery_history(root, charge)
+
+
 def _renderer_current():
     if any(value.__code__ is not code for value, code in _POLICY_CODES):
         _fail("original policy reference producer code changed")
@@ -1359,6 +1377,7 @@ def select_existing_framework_authority(
         }
         after[path] = rewritten
     consumers = []
+    history = None
     owned_paths = (
         set(placements)
         | set(owned)
@@ -1393,6 +1412,20 @@ def select_existing_framework_authority(
             )
         if references_moved or literal_moved:
             row = observations.get(path, {})
+            if history is None:
+                history = _recovery_history(snapshot.root)
+            if (
+                type(content) is bytes
+                and row.get("kind") == "file"
+                and row.get("identity") == _identity(content)
+                and (
+                    path in history[1]
+                    or any(path.startswith(entry + "/") for entry in history[0])
+                )
+            ):
+                # This root's OWN retained recovery history, admitted by its
+                # owners' decoders and recorded nodes: not a consumer.
+                continue
             if (
                 successor_consumers
                 and type(content) is bytes
