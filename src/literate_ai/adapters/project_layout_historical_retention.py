@@ -186,16 +186,26 @@ def _objects(retention: Retention, protection: Protection) -> list[tuple[str, di
         anchor = hr.read_anchor(directory, f"obj-{kind}.json")
         live = coordinates.progress(owner)
         if owner == "metadata":
-            live = _current(directory, "archive-metadata", live,
-                            coordinates.archived("metadata"))
+            live = _live_coordinate(
+                directory, "archive-metadata", live, coordinates.archived("metadata")
+            )
         result.append((kind, anchor, live))
     anchor = hr.read_anchor(directory, "obj-held.json")
-    result.append(("held", anchor, _current(directory, "archive-held", coordinates.held,
-                                            coordinates.archived("held"))))
+    held = _live_coordinate(
+        directory, "archive-held", coordinates.held, coordinates.archived("held")
+    )
+    result.append(("held", anchor, held))
     return result
 
 
-def _current(directory: Path, move_kind: str, source: Path, target: Path) -> Path:
+# Never named ``_current``: the renewal owner's sealed projection graph
+# (``project_layout_framework_renewal._bind_projection_reader``) resolves every
+# name a reachable function reads on every referenced owner module, so a
+# ``_current`` read here pulled the continuation/framework WRITER guards
+# (``_current`` -> ``_guard_journal`` -> ``_guard_directories`` -> the catalog
+# successor link) into the read-only projection's seal, where the successor's
+# one-shot install (after the seal, in the same import) breaks it.
+def _live_coordinate(directory: Path, move_kind: str, source: Path, target: Path) -> Path:
     prepare, _done = hr._move_names(move_kind, 0)
     if not hr._exists_in(directory, prepare):
         return source
