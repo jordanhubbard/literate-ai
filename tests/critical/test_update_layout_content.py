@@ -3431,6 +3431,29 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
         self.assertEqual(plan["steps"][-1]["owner"], "content")
         return result["update_plan_identity"], result["provenance_time"]
 
+    def test_local_edit_to_an_imported_catalog_file_is_a_typed_refusal(self):
+        """The ORIGINAL scenario of this journey, kept as an explicit oracle:
+        a local edit to an IMPORTED catalog file (the inherited _Parent
+        fixture's Local policy on the imported flavor) is not a supported
+        three-way merge on the public legacy path. Under the existing owner
+        contract the catalog owner refuses an imported item whose current
+        bytes are not the recorded import, so the public plan is a typed,
+        non-applicable refusal naming that file, and nothing is written."""
+        import json
+
+        target = self.root / _PARENT_FLAVOR
+        target.write_bytes(target.read_bytes() + b"\nLocal policy\n")
+        before = secure_census(self.root)
+        code, value = self.invoke("--rewrite-reference", _REFERENCE)
+        self.assertEqual(code, 1, value)
+        plan = value["result"]["layout"]
+        self.assertIs(plan["applicable"], False, plan)
+        blockers = json.dumps(plan["blockers"], sort_keys=True)
+        self.assertIn(_PARENT_FLAVOR, blockers)
+        self.assertIn("current imported source bytes changed or unavailable", blockers)
+        self.assertTrue(target.read_bytes().endswith(b"\nLocal policy\n"))
+        self.assertEqual(secure_census(self.root), before)
+
     def test_public_update_merges_framework_and_catalog_and_rolls_back(self):
         identity, stamp = self.plan()
         # Core-16's canonical exact census (mode, inode, bytes, uid/gid/ACL);

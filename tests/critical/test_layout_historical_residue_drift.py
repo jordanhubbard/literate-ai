@@ -119,8 +119,13 @@ class ResidueDriftTests(_ProtectedRootFixture):
                 self.assertTrue(all(row["status"] in ("compensated",
                                                       "refused_before_write")
                                     for row in before), result)
+        # Both branches: exactly the governing typed refusals. The metadata
+        # relocation's own codes, or the framework owner's when its
+        # re-compensation re-proves its own drifted rolled-back residue.
         self.assertIsInstance(code, str)
-        self.assertTrue(code.startswith("project.layout."), code)
+        self.assertIn(code, {"project.layout.recovery_conflict",
+                             "project.layout.recovery_pending",
+                             "project.layout.framework_transaction_conflict"}, code)
         # No move: litai and future are exactly as the crash left them
         # (plus the drift), and the record is unchanged.
         self.assertEqual(_nodes(self.root / "litai"), litai)

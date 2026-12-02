@@ -269,6 +269,33 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
         self.assertIsInstance(error, ValueError)
         self.assertEqual(state, "rolled-back")
 
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_failed_host_publication_rolls_back_and_admits_nothing(self):
+        """The validator passed, then the host PUBLISHED record write fails
+        (an ordinary anchor write/fsync failure): the owner's rollback
+        contract undoes the writes and the checkpoint, C records its
+        rolled-back terminal, and the planned name is never admitted."""
+        from unittest import mock
+
+        from literate_ai.adapters import project_layout_historical_retention as hp
+
+        real, attempts, validated = hp.hr._write_exclusive, [], []
+
+        def failing(directory, name, value):
+            if name == hp.CONTAINED_PUBLISHED:
+                attempts.append(name)
+                raise OSError("injected host publication failure")
+            return real(directory, name, value)
+
+        def validator(root):
+            validated.append(True)
+
+        with mock.patch.object(hp.hr, "_write_exclusive", failing):
+            state, error = self._failed_addition(validator=validator)
+        self.assertEqual((validated, attempts), ([True], [hp.CONTAINED_PUBLISHED]))
+        self.assertIsInstance(error, OSError)
+        self.assertEqual(state, "rolled-back")
+
     # -- Finding 4: a supported catalog retirement below the retained Q ----
 
     @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")

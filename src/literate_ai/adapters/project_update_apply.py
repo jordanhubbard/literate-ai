@@ -520,6 +520,13 @@ def apply_project_update(
             validator(root)
         if native:
             _require_native_update_git_boundary(root, native_paths)
+        # §7.3: the whole publication completed (every write, the checkpoint
+        # advance and the validator): C's published record admits its added
+        # names and revokes its retired ones. It is the LAST step inside the
+        # owner's rollback contract, so a failed host publication rolls the
+        # writes and the checkpoint back exactly like any other failure (C
+        # then records its rolled-back terminal; nothing is admitted).
+        contained_update_published(contained)
     except BaseException as error:
         if _role_observation is not None:
             from .framework_update_roles import FrameworkUpdateRoleError
@@ -577,10 +584,6 @@ def apply_project_update(
             ) from rollback_error
         raise
 
-    # §7.3: the whole publication completed (every write, the checkpoint
-    # advance and the validator): C's published record admits its added
-    # names and revokes its retired ones.
-    contained_update_published(contained)
     result = AppliedProjectUpdate(
         tuple(sorted(applied)),
         tuple(sorted(adopted)),
