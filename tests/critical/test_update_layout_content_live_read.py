@@ -141,7 +141,6 @@ class LiveReadSafeOpenTests(unittest.TestCase):
         self.assertEqual(value, b"x" * 100)
         self.assertEqual(requests, [100, 1])
 
-
     def test_growth_right_after_the_opened_fstat_refuses_after_one_probe(self):
         """Codex's growth timing: the file grows immediately after the REAL
         opened-descriptor fstat returns; no request exceeds the observed

@@ -8,7 +8,8 @@ objects to ``issue_local_edit_authorization``, which recomputes every
 disposition itself (it calls the binding step's ``binds_local_edits``) and
 issues one in-process ``LocalEditAuthorization`` binding the update plan
 identity, the framework step's bound plan identity and every coordinate's
-explicit disposition. No caller-supplied identity or mapping is accepted. The mutating framework owner requires an ISSUED token
+explicit disposition. No caller-supplied identity or mapping is accepted.
+The mutating framework owner requires an ISSUED token
 (identity registry; never a bool, decision flag or JSON value) whose
 coordinates equal its live P2-local placements exactly.
 """

@@ -25,10 +25,15 @@ from literate_ai.adapters.component_namespace import (
     ComponentNamespaceError,
     bind_component_namespace,
     component_mutation_gate,
+    observed_store_state,
     require_component_lifecycle_owner,
     require_component_mutation_current,
     require_component_physical_current,
 )
+from literate_ai.adapters.project_layout_observation import (
+    observable_state as _observable_state,
+)
+from literate_ai.adapters.project_layout_observation import observed as _owner
 from literate_ai.contracts.component_locking import ComponentAuthoring, ComponentLock
 from literate_ai.contracts.identity import (
     ContentIdentity,
@@ -521,6 +526,7 @@ class ComponentLockStore:
             ) from exc
         return True
 
+    @_owner("component_locks.read_bytes")
     def _read_bytes(self, *, required: bool) -> bytes | None:
         self._require_root_current()
         try:
@@ -760,6 +766,11 @@ __all__ = [
     "LOCK_FILENAME",
 ]
 
+
+# OBSERVE/DERIVE ledger: bounded byte reads are read owners (parsing stays
+# outside); an original store is encoded by its pointers + namespace binding
+# and never copied (its binding is registered by identity).
+_observable_state(ComponentLockStore, observed_store_state, shared=True)
 
 # Original field descriptors are captured with the actual class, before callbacks.
 _COMPONENT_NAMESPACE_ORIGIN = (

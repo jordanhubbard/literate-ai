@@ -68,7 +68,18 @@ class CatalogStepTests(LegacyFixture):
 
     def test_default_steps_order_catalog_before_framework(self):
         names = [step.name for step in composer.default_steps()]
-        self.assertEqual(names, ["metadata", "catalog", "framework", "renewal", "finalization", "output/config", "content"])
+        self.assertEqual(
+            names,
+            [
+                "metadata",
+                "catalog",
+                "framework",
+                "renewal",
+                "finalization",
+                "output/config",
+                "content",
+            ],
+        )
 
     def test_catalog_plans_a_bound_no_op_against_the_metadata_predecessor(self):
         plan = self.plan()

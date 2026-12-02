@@ -21,9 +21,20 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from literate_ai.adapters.project_layout_observation import current_identity
 from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
 
 _GROUPS = ("placements", "resident_edits", "reference_edits")
+
+# f (catalog plan_again OBSERVE/DERIVE reuse) stays OFF until the R1 read
+# ledger is complete and proven: every transition/lock-planning read
+# (ComponentLockStore, ResolutionAudit, ProjectConfigurationStore.read,
+# catalog loads, source namespace census and searches, positive AND
+# negative) must sit inside a read owner, shown by the catalog I/O-guard
+# harness (tests/critical/test_project_layout_observe_derive.py) with no
+# guarded primitive reached and an identical plan. Until then currentness
+# is today's full plan_again at every boundary.
+CATALOG_OBSERVATION_PROVEN = False
 _COORDINATION_BYTES = b"\0"
 
 
@@ -109,7 +120,9 @@ def catalog_predecessor(public, selection, references, *, plan_again):
         public != plan
         or not plan["applicable"]
         or plan["blockers"]
-        or plan["framework_node"] != planned_directory_token(previous, "litai")
+        # §7.3 A5: or the RETAINED-SHARED Q node token (re-validated live).
+        or plan["framework_node"]
+        != planned_directory_token(previous, "litai", retained=True)
     ):
         _fail("P_cat requires the applicable prospective public plan it issues")
     root = Path(selection.context.root)
@@ -217,10 +230,21 @@ def catalog_predecessor(public, selection, references, *, plan_again):
     context = ProjectContext(root, previous.context.framework_root, None)
     identity_bound = plan["plan_identity"]
     approvals = tuple(references)
+    observation = [None]
 
     def current():
-        fresh, _selection = plan_again(approvals)
-        if fresh["plan_identity"] != identity_bound:
+        if CATALOG_OBSERVATION_PROVEN:
+            # C.OBSERVE at this boundary (first boundary: recorded full
+            # proof); equal -> that proof's identity; else today's full
+            # plan_again with its own errors.
+            fresh_identity = current_identity(
+                observation, lambda: plan_again(approvals)[0]["plan_identity"]
+            )
+        else:
+            # Full plan_again fallback (R1 read ledger not yet proven).
+            fresh, _selection = plan_again(approvals)
+            fresh_identity = fresh["plan_identity"]
+        if fresh_identity != identity_bound:
             raise ProjectLayoutPlanError(
                 "plan_stale", "the catalog predecessor's inputs changed"
             )

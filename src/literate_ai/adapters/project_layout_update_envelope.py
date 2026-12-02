@@ -30,6 +30,8 @@ import re
 from pathlib import Path
 
 from literate_ai.adapters.project_layout_filesystem import (
+    charge_access,
+    charged_listdir,
     flush_migration_directory,
     read_migration_file,
     write_migration_file,
@@ -277,7 +279,22 @@ def _validated(directory: Path, root: Path) -> dict:
             )
         ):
             raise ValueError("envelope bindings differ")
-        names = set(os.listdir(directory))
+        # §7.3 rev10 §3.3 (queued repair; evidence: Codex in-memory decoder
+        # counterexample): the record's publication node is COMPARED with the
+        # live directory node. The stage is renamed to the final (and later the
+        # archive) coordinate, which preserves the node, so a same-bytes copy
+        # at another coordinate or a re-created directory refuses here.
+        if schema == SCHEMA:
+            from literate_ai.adapters.exclusive_directory import directory_node
+
+            recorded = value.get("node")
+            if (
+                type(recorded) is not list
+                or len(recorded) != 3
+                or list(directory_node(directory)) != recorded
+            ):
+                raise ValueError("envelope node differs from its publication node")
+        names = set(charged_listdir(directory))
         if names - {_RECORD, _STAGING, *_MARKERS}:
             raise ValueError("envelope gained unknown entries")
         if _STAGING in names:
@@ -308,7 +325,7 @@ def _staging_leaves(staging: Path) -> list[str]:
     from literate_ai._filesystem import require_safe_directory, stat_is_link_or_reparse
 
     require_safe_directory(staging)
-    leaves = sorted(os.listdir(staging))
+    leaves = sorted(charged_listdir(staging))
     if len(leaves) > _MAX_STAGING:
         raise ValueError("envelope marker staging exceeds its bound")
     for name in leaves:
@@ -589,6 +606,7 @@ def retire_compensated_envelope(coordination, root: Path) -> str | None:
 def require_retired_compensated(coordination, root: Path, name: str) -> dict:
     """Validate one retained compensated envelope with the owner's decoder."""
     path = coordination.container / name
+    charge_access(path)
     if str(path.lstat().st_ino) != name.removeprefix(COMPENSATED_PREFIX):
         _fail("recovery_pending", f"retained envelope was replaced: {name}")
     value = _validated(path, Path(root))

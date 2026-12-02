@@ -43,6 +43,10 @@ from literate_ai.adapters.exclusive_directory import (
     publish_directory_between_owned_parents_exclusive,
 )
 from literate_ai.adapters.project_layout_filesystem import (
+    charge_access,
+    charged_lexists,
+    charged_listdir,
+    charged_walk,
     flush_migration_directory,
     write_migration_file,
 )
@@ -113,10 +117,11 @@ def _fail(suffix: str, message: str) -> None:
 
 
 def _exists(path: Path) -> bool:
-    return os.path.lexists(path)
+    return charged_lexists(path)
 
 
 def _file_node(path: Path) -> list[int]:
+    charge_access(path)
     node = path.lstat()
     if (
         stat_is_link_or_reparse(node)
@@ -1357,6 +1362,56 @@ def _require_source(root: Path, effect: dict) -> None:
             _fail("foreign_state", f"{effect['path']} was replaced during review")
 
 
+def _own_paths(root: Path, journal: Path, plan: dict, *, issued: bool) -> list:
+    """Every coordinate THIS owner's witnessed records name: its journal,
+    its plan's move destinations and (``issued``) each node it ISSUED inside
+    ``litai`` (its ONE canonical residue decoder over its custody records)."""
+    own = [journal]
+    own += [root / row["to"] for row in plan["effects"] if row["kind"] == "move"]
+    if issued:
+        own += [
+            root / "litai" / name
+            for name in admit_output_config_residue(root, root / "litai")
+        ]
+    return own
+
+
+def _retained_effect(root, journal, plan, paths, *extra, issued=False) -> None:
+    """§7.3 A5 + rev4 §4 before ONE effect, inside the composer's protecting
+    scope for this root ONLY (a constant no-op elsewhere)."""
+    from literate_ai.adapters.project_layout_historical_scope import (
+        protecting_retention,
+    )
+
+    retention = protecting_retention()
+    if retention is None or Path(retention.root) != Path(root):
+        return
+    from literate_ai.adapters.project_layout_historical_retention import (
+        scoped_effect,
+    )
+
+    scoped_effect(
+        root,
+        paths,
+        [*_own_paths(Path(root), journal, plan, issued=issued), *extra],
+    )
+
+
+def protected_names(root: Path, expected: str) -> dict:
+    """§7.3 rev4 §4: THIS owner's names in protected directories, from its
+    OWN journal (intent plan, issued custody records) for ``expected``."""
+    from literate_ai.adapters.project_layout_historical_retention import (
+        scoped_names,
+    )
+
+    root = Path(root)
+    journal = journal_path(root, expected)
+    if not _exists(journal):
+        return {}
+    intent = _load_intent(journal, root, expected)
+    return scoped_names(root, _own_paths(root, journal, intent["plan"], issued=True))
+
+
 def _move(root: Path, effect: dict, namespace, *, back: bool = False) -> None:
     source = root / (effect["to"] if back else effect["path"])
     target = root / (effect["path"] if back else effect["to"])
@@ -1624,6 +1679,8 @@ def apply_output_config(
             _fail("recovery_pending", "an output/config journal already exists")
         parent = journal.parent
         require_safe_directory(parent)
+        # §7.3 A5 + rev4 §4 (protecting roots ONLY; a no-op elsewhere).
+        _retained_effect(root, journal, plan, (journal,))
         with _scope(namespace, parent / "x", parent / "x"):
             incoming = Path(tempfile.mkdtemp(prefix=".output-config-", dir=parent))
             for name in (_RETIRED, _LOCKS, _CUSTODY, _CREATED):
@@ -1648,6 +1705,7 @@ def apply_output_config(
         for name in (_RETIRED, _LOCKS, _CUSTODY, _CREATED):
             flush_migration_directory(incoming / name)
         flush_migration_directory(incoming)
+        _retained_effect(root, journal, plan, (journal,), incoming)
         with _scope(namespace, incoming, journal):
             publish_directory_between_owned_parents_exclusive(
                 incoming,
@@ -1682,6 +1740,13 @@ def apply_output_config(
         for effect in plan["effects"]:
             if effect["kind"] == "move":
                 _require_source(root, effect)
+                _retained_effect(
+                    root,
+                    journal,
+                    plan,
+                    (root / effect["path"], root / effect["to"]),
+                    issued=True,
+                )
                 _move(root, effect, namespace)
             elif effect["kind"] == "retire-directory":
                 # The directory moves WITH CodeGraph's writer gate still held
@@ -1774,7 +1839,7 @@ def _issued_records(
     from literate_ai.adapters.project_layout_migration import _file
     from literate_ai.contracts.paths import canonical_relative_posix_path
 
-    names = sorted(os.listdir(directory))
+    names = sorted(charged_listdir(directory))
     if len(names) > 2 * _MAX_CUSTODY_RECORDS:
         _fail("recovery_conflict", "output/config custody records exceed the bound")
     sequences: dict[int, set[str]] = {}
@@ -1837,6 +1902,7 @@ def _issued_records(
 
 
 def _read_bounded_file(path: Path) -> bytes:
+    charge_access(path)
     node = path.lstat()
     if (
         stat_is_link_or_reparse(node)
@@ -1892,12 +1958,17 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
     admitted: set[str] = set()
     if not _exists(literate):
         return admitted
+    from literate_ai.adapters.project_layout_historical_scope import (
+        retained_excluded,
+    )
     from literate_ai.adapters.project_layout_rolled_back import chain
 
-    for journal in sorted(literate.iterdir()):
+    for journal in sorted(literate / name for name in charged_listdir(literate)):
         canonical = journal.name.split(_CHAIN_INFIX, 1)[0]
         if not _JOURNAL_NAME.fullmatch(canonical):
             continue
+        if retained_excluded(journal):
+            continue  # A4 (§7.3): exactly a protecting U's Q row
         if canonical != journal.name and journal not in chain(literate, canonical):
             # int7: a sibling off its plan's attempt chain is never admitted.
             _fail("recovery_conflict", "output/config journal is off its chain")
@@ -1913,7 +1984,7 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
         intent = _load_intent(journal, root, identity)
         if _node(journal, "directory") != intent["journal_node"]:
             _fail("recovery_conflict", "the output/config journal was replaced")
-        names = set(os.listdir(journal))
+        names = set(charged_listdir(journal))
         required = {"intent.json", _RETIRED, _LOCKS, _CUSTODY, _CREATED}
         if not required <= names <= _JOURNAL_MEMBERS:
             _fail("recovery_conflict", "output/config journal membership differs")
@@ -1941,13 +2012,14 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
                 _fail("recovery_conflict", "invalid retired lock record")
 
         def issued_at(path: Path, allowed, by_node=by_node) -> None:
+            charge_access(path)
             node = path.lstat()
             record = by_node.get((node.st_dev, node.st_ino, node.st_mode))
             if record is None or not allowed(record):
                 _fail("foreign_state", f"{path.name} has no owner-issued custody here")
             _require_issued(path, record)
 
-        custody = sorted(os.listdir(journal / _CUSTODY))
+        custody = sorted(charged_listdir(journal / _CUSTODY))
         if len(custody) > _MAX_CUSTODY_RECORDS:
             _fail("recovery_conflict", "custody area exceeds its bound")
         for member in custody:
@@ -1965,7 +2037,7 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
             for row in retired_rows
             if type(row) is dict and row.get("state") == "retired"
         }
-        locks = sorted(os.listdir(journal / _LOCKS))
+        locks = sorted(charged_listdir(journal / _LOCKS))
         if len(locks) > 2 * _MAX_LOCK_ENTRIES:
             _fail("recovery_conflict", "retired lock area exceeds its bound")
         for member in locks:
@@ -1984,7 +2056,7 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
                 _fail("recovery_conflict", "invalid retired lock row")
             if _node(path, row["kind"]) != _vector(row.get("node")):
                 _fail("foreign_state", f"retired lock {member} was replaced")
-            if row["kind"] == "directory" and os.listdir(path):
+            if row["kind"] == "directory" and charged_listdir(path):
                 _fail(
                     "foreign_state", f"retired lock directory {member} gained members"
                 )
@@ -1995,13 +2067,13 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
             for effect in intent["plan"]["effects"]
             if effect["kind"] == "retire-directory"
         ]
-        for member in sorted(os.listdir(journal / _RETIRED)):
+        for member in sorted(charged_listdir(journal / _RETIRED)):
             path = journal / _RETIRED / member
             if not retire or member != CODEGRAPH_DIRECTORY:
                 _fail("foreign_state", f"unexpected retired member {member}")
             if _node(path, "directory") != retire[0]["node"]:
                 _fail("foreign_state", "the retired CodeGraph directory was replaced")
-            for inner in sorted(os.listdir(path)):
+            for inner in sorted(charged_listdir(path)):
                 issued_at(
                     path / inner,
                     lambda record, inner=inner: (
@@ -2009,9 +2081,11 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
                         and inner == CODEGRAPH_WRITER_LOCK_NAME
                     ),
                 )
-        for current, directories, files in os.walk(journal):
-            for name in (*directories, *files):
-                admitted.add((Path(current) / name).relative_to(base).as_posix())
+        # Streamed and charge-first under an active ledger (``os.walk``
+        # otherwise): every entry is charged before it is consumed further,
+        # classified or listed.
+        for path in charged_walk(journal):
+            admitted.add(path.relative_to(base).as_posix())
         admitted.add(journal.relative_to(base).as_posix())
         # Created coordinates OUTSIDE the journal and inside ``base``: only
         # domain paths (already canonical, checked before this I/O).
@@ -2216,6 +2290,9 @@ def recover_output_config(start: Path, expected: str) -> dict[str, Any]:
             if at_target:
                 if _exists(source):
                     _fail("recovery_conflict", f"{effect['path']} is occupied")
+                _retained_effect(
+                    root, journal, intent["plan"], (target, source), issued=True
+                )
                 _move(root, effect, namespace, back=True)
                 restored.append(effect["path"])
         if not _exists(journal / "rolled-back"):
@@ -2306,6 +2383,15 @@ def output_config_step():
 
         def applied(self, root: Path, plan_identity: str) -> bool:
             return applied_output_config(root, plan_identity)
+
+        def protected_names(self, root: Path, plan_identity: str) -> dict:
+            return protected_names(Path(root), plan_identity)
+
+        def archived_names(self, root: Path, plan_identity: str) -> dict:
+            """§7.3 item 5: the name THIS owner's archival moves out of the
+            protected ``litai/.literate`` (its completed journal, into
+            history); never in V's recorded members."""
+            return {"litai/.literate": [journal_path(Path(root), plan_identity).name]}
 
         def compensate(self, root: Path, plan_identity: str) -> dict:
             return recover_output_config(root, plan_identity)

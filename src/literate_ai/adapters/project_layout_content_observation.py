@@ -88,9 +88,24 @@ class PredecessorUpdateObservation:
         from literate_ai.adapters.project_layout_predecessor import (
             applied_root,
             planned_directory_token,
+            predecessor_retained_shared,
         )
 
         self._native = None
+        if prefix in predecessor_retained_shared(predecessor):
+            # §7.3 A5 (protecting root ONLY): the framework directory is a
+            # RETAINED Q-ancestor, neither planned-absent nor the applied
+            # link's native node. The retained token re-validates its Q row,
+            # every Q row and the child-set rule live; the layout capture
+            # below hides ONLY exact Q rows (A4) and keeps the chain's planned
+            # rows, so every read inside it answers the planned namespace.
+            # Each read re-proves the live node is still the Q node; ``close``
+            # re-proves the whole chain (P_meta re-validates Q). Empty
+            # elsewhere: no change.
+            token = planned_directory_token(predecessor, prefix, retained=True)
+            if type(token) is not dict or "retained" not in token:
+                _unsupported("retained framework token is not the Q node token")
+            self._native = tuple(token["node"])
         if applied_root(predecessor) is not None:
             token = planned_directory_token(predecessor, prefix)
             if type(token) is not list:

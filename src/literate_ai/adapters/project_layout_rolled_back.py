@@ -39,6 +39,12 @@ import os
 import re
 from pathlib import Path
 
+from literate_ai.adapters.project_layout_filesystem import (
+    charge_access,
+    charged_lexists,
+    charged_listdir,
+)
+
 INFIX = "-after-"
 _SUFFIX = re.compile(r"[1-9][0-9]{0,19}")
 
@@ -76,6 +82,7 @@ def _directory_node(path: Path) -> tuple[int, int]:
 
     from literate_ai._filesystem import stat_is_link_or_reparse
 
+    charge_access(path)
     named = path.lstat()
     # The shared link/reparse policy (Windows junctions and every reparse
     # point included), never the lstat mode alone.
@@ -109,7 +116,7 @@ def chain(parent: Path, canonical: str) -> list[Path]:
     members: list[Path] = []
     seen_nodes: set[tuple[int, int]] = set()
     path = parent / canonical
-    while os.path.lexists(path):
+    while charged_lexists(path):
         if len(members) >= MAX_ATTEMPTS:
             _refuse("more attempts than the owner policy bounds (preserved)")
         node = _directory_node(path)
@@ -117,7 +124,7 @@ def chain(parent: Path, canonical: str) -> list[Path]:
             _refuse(f"{path.name} repeats a chain node (cycle; preserved)")
         seen_nodes.add(node)
         members.append(path)
-        if not os.path.lexists(path / "rolled-back"):
+        if not charged_lexists(path / "rolled-back"):
             break
         path = parent / successor_name(canonical, node[1])
     return members
@@ -132,13 +139,13 @@ def active(parent: Path, canonical: str) -> Path:
 def unchained(parent: Path, canonical: str) -> list[Path]:
     """Siblings carrying the chain prefix that are NOT chain members."""
     parent = Path(parent)
-    if not os.path.lexists(parent):
+    if not charged_lexists(parent):
         return []
     members = {path.name for path in chain(parent, canonical)}
     prefix = canonical + INFIX
     return [
         parent / name
-        for name in sorted(os.listdir(parent))
+        for name in sorted(charged_listdir(parent))
         if name.startswith(prefix) and name not in members
     ]
 
@@ -167,6 +174,7 @@ def require_compensated_successor(root: Path, owner: str, identity: str, fail):
         _file,
         _load_journal,
         layout_coordination,
+        protected_journals,
     )
 
     # The completed metadata journal's OWN identity through its canonical
@@ -175,23 +183,46 @@ def require_compensated_successor(root: Path, owner: str, identity: str, fail):
     # re-proved at each successor's ingress BEFORE any write; it is not
     # re-run here, mid-apply, over the live successors' own changes.
     coordination = layout_coordination(Path(root))
+    # §7.3 A3 (protecting root ONLY): the singleton is U's retained Q, never
+    # a metadata placement. The preserved placement is the ONE live fresh
+    # metadata journal at the coordinate its decoded plan identity derives
+    # (``protected_journals``) that carries the completion marker; none or
+    # several refuse below as pending. None elsewhere: the singleton, as
+    # before.
+    live = protected_journals(Path(root), coordination)
+    if live is not None:
+        completed = [
+            found
+            for found, _identity in live
+            if os.path.lexists(found.journal / "completed")
+        ]
+        if len(completed) != 1:
+            fail(
+                f"{owner} journal is pending (no single completed protected "
+                "metadata placement)"
+            )
+        coordination = completed[0]
     journal = coordination.journal
     if (
         not os.path.lexists(journal / "completed")
         or _file(journal / "completed")[1] != b"placement complete\n"
     ):
         fail(f"{owner} journal is pending (no completed metadata placement)")
+    # The METADATA placement's identity selects the retained compensated
+    # envelopes; it must not shadow ``identity`` (the successor OWNER's own
+    # plan identity), which is what those envelopes bind as ``(owner,
+    # identity)`` for each successor step.
     try:
-        identity = json.loads(_file(journal / "intent.json")[1])["plan"][
+        metadata_identity = json.loads(_file(journal / "intent.json")[1])["plan"][
             "plan_identity"
         ]
     except (KeyError, TypeError, ValueError):
         fail(f"{owner}: the completed metadata journal is unreadable")
-    if type(identity) is not str:
+    if type(metadata_identity) is not str:
         fail(f"{owner}: the completed metadata journal identity is invalid")
-    _load_journal(coordination, identity)
-    custody = {"plan_identity": identity}
-    journals = _compensated_successor_journals(coordination, identity)
+    _load_journal(coordination, metadata_identity)
+    custody = {"plan_identity": metadata_identity}
+    journals = _compensated_successor_journals(coordination, metadata_identity)
     if (owner, identity) not in journals:
         fail(
             f"{owner} rolled-back journal is not this operation's compensated "

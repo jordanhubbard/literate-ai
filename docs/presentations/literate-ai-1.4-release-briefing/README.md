@@ -32,8 +32,11 @@ _build/doc-toolchain/bin/python docs/presentations/literate-ai-1.4-release-brief
   --report <private path>/manifest.json
 ```
 
-The builder refuses an explicit rendering whose output or report lies inside the
-repository. The readiness JSON is computed at that commit from the release-goal
+The explicit rendering also applies the builder's `CURRENT_CLAIMS`: the current
+deferral count (28, after PROJECT-LAYOUT-001 returned to 1.4.0 on 2026-11-30), the
+deferred-work list without containment, and the `litai update` upgrade path. The
+tracked snapshot keeps its dated text. The builder refuses an explicit rendering
+whose output or report lies inside the repository. The readiness JSON is computed at that commit from the release-goal
 manifest and the active roadmap; its shape is documented in
 [`build_deck.py`](build_deck.py). The rendered review of the final artifact is
 recorded with the publication, not in this directory.

@@ -15,7 +15,7 @@ import json
 import posixpath
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from pathlib import PurePosixPath
 from types import MappingProxyType
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
@@ -871,7 +871,12 @@ def select_contained_catalog_continuation(
         ),
         "framework_node": wire_node(context.directory_binding[1][:3])
         if predecessor is None
-        else _predecessor_facts.planned_directory_token(predecessor, "litai"),
+        # §7.3 A5: or the RETAINED-SHARED Q node token; this observation's
+        # prospective capture hid only exact Q rows and re-proved the Q and
+        # the child-set rule (``_retained_view``), as the token does again.
+        else _predecessor_facts.planned_directory_token(
+            predecessor, "litai", retained=True
+        ),
         "git_state": inventory["git_state"],
         "framework_git_state": inventory["framework_git_state"],
         "placements": placements,
@@ -1063,6 +1068,16 @@ def decode_catalog_continuation_plan(value):
         identity(value[key])
     for key in ("root_node", "framework_node"):
         if key == "framework_node" and type(value[key]) is dict:
+            from literate_ai.adapters.project_layout_framework_plan import (
+                RETAINED_TOKEN_KEYS,
+                require_retained_token,
+            )
+
+            if set(value[key]) == RETAINED_TOKEN_KEYS:
+                # §7.3 A5 (protecting roots ONLY): the RETAINED-SHARED Q
+                # node token (shape only; consumers re-validate it live).
+                require_retained_token(value[key])
+                continue
             # S6 prospective plan: the framework directory a predecessor
             # CREATES has only a planned token, never a native identity. Such
             # a plan decodes for comparison but never applies.
@@ -1171,7 +1186,22 @@ def bound_catalog_plan_identity(plan, token):
     prospective plan must pass the canonical PUBLIC codec.
     """
     plan = decode_catalog_continuation_plan(plan)
-    if (
+    from literate_ai.adapters.project_layout_framework_plan import (
+        is_retained_token,
+        require_retained_token,
+    )
+
+    if type(plan["framework_node"]) is not dict and is_retained_token(token):
+        # §7.3 A5: the native plan's framework node IS the retained Q node.
+        # PURE normalization: the LIVE Q proof runs at the apply boundary
+        # and the A5 proof + child-set rule before every effect.
+        require_retained_token(token)
+        if plan["framework_node"] != token["node"]:
+            _fail(
+                "continuation_plan_invalid",
+                "bound retained framework token is not this plan's live node",
+            )
+    elif (
         type(plan["framework_node"]) is dict
         or type(token) is not dict
         or set(token) != {"planned", "mode"}
@@ -1196,3 +1226,59 @@ globals().update(
     )
 )
 del _bind_native_identity_boundaries
+
+
+# Equivalence contract (OBSERVE/DERIVE harness): every selection field is
+# compared by DATA except component_endpoints, whose endpoint fields are DATA
+# and whose producer_transition is DATA plus ISSUANCE AUTHORITY
+# (project_layout_component_transition.transition_equivalence_data).
+SELECTION_DATA_FIELDS = (
+    "public_plan",
+    "placements",
+    "resident_edits",
+    "reference_edits",
+    "original_contents",
+    "rewritten_contents",
+    "observations",
+    "snapshot",
+    "context",
+)
+ENDPOINT_DATA_FIELDS = (
+    "source_root",
+    "destination_root",
+    "manifest_identity",
+    "imported_source",
+    "target_names",
+)
+
+
+def selection_equivalence_data(selection):
+    """Complete comparison data of one selection; refuses an unnamed field
+    or a transition whose callbacks are not the original issued authority."""
+    from literate_ai.adapters.project_layout_component_transition import (
+        transition_equivalence_data,
+    )
+
+    if type(selection) is not CatalogContinuationSelection or {
+        field.name for field in fields(CatalogContinuationSelection)
+    } != {*SELECTION_DATA_FIELDS, "component_endpoints"}:
+        _fail("catalog_continuation_profile", "selection contract incomplete")
+    if {field.name for field in fields(CatalogComponentEndpoint)} != {
+        *ENDPOINT_DATA_FIELDS,
+        "producer_transition",
+    }:
+        _fail("catalog_continuation_profile", "endpoint contract incomplete")
+    endpoints = []
+    for endpoint in selection.component_endpoints:
+        if type(endpoint) is not CatalogComponentEndpoint:
+            _fail("catalog_continuation_profile", "unknown component endpoint")
+        row = {name: getattr(endpoint, name) for name in ENDPOINT_DATA_FIELDS}
+        transition = endpoint.producer_transition
+        row["producer_transition"] = (
+            None if transition is None else transition_equivalence_data(transition)
+        )
+        endpoints.append(row)
+    return {
+        "selection": {name: getattr(selection, name) for name in SELECTION_DATA_FIELDS},
+        "component_endpoints": endpoints,
+    }

@@ -214,8 +214,10 @@ litai project validate
 
 The 1.4 initializer places framework authority under `litai/`, including
 the inheritable `litai/samples/hello-component` application. Its defaults are Python,
-GNU Make, the host OS, and pip-wheel packaging. Published 1.3.1 projects retain their
-recorded paths; inspect the [layout migration guidance](docs/user/project-layout.md#derived-project-containment-and-migration)
+GNU Make, the host OS, and pip-wheel packaging. 1.4.0 requires a published 1.3.1
+project to move its framework files into `litai/` through one reviewed `litai update`
+plan and an acknowledged `--apply`. That migration is still being implemented; read
+the [upgrade guidance](docs/user/project-layout.md#upgrading-a-131-project-with-litai-update)
 before changing an existing tree.
 Use `litai onboard create PATH --from URL[#REVISION]` to inspect inherited authority from that
 repository's complete ancestor DAG without executing parent repository code.

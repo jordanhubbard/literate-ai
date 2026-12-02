@@ -109,6 +109,12 @@ def decode_framework_authority_plan(value):
             # S6 prospective plan: the framework directory a predecessor
             # CREATES has only a planned token, never a native identity.
             # Such a plan decodes for comparison but never applies.
+            if set(node) == RETAINED_TOKEN_KEYS:
+                # §7.3 A5 (protecting roots ONLY): the RETAINED-SHARED Q
+                # node of the framework directory the metadata owner writes
+                # beneath (never created); bound only when present.
+                require_retained_token(node)
+                continue
             if (
                 set(node) != {"planned", "mode"}
                 or type(node["mode"]) is not int
@@ -441,19 +447,64 @@ def decode_framework_authority_plan(value):
     return json.loads(json.dumps(value))
 
 
+RETAINED_TOKEN_KEYS = frozenset({"retained", "node", "mode", "protects"})
+
+
+def require_retained_token(token) -> dict:
+    """The exact RETAINED-SHARED framework directory token (§7.3 A5):
+    ``{"retained": <issuing link identity>, "node": [dev, ino, st_mode],
+    "mode": <its permission bits>, "protects": d(U)}``. Shape only: the
+    consumer re-validates the Q row and the child-set rule live."""
+    from literate_ai.contracts import ContentIdentity
+
+    if type(token) is not dict or set(token) != RETAINED_TOKEN_KEYS:
+        _fail("exact retained framework directory token required")
+    node = token["node"]
+    if (
+        type(node) is not list
+        or len(node) != 3
+        or any(type(part) is not int for part in node)
+        or not stat.S_ISDIR(node[2])
+        or type(token["mode"]) is not int
+        or token["mode"] != stat.S_IMODE(node[2])
+        or type(token["protects"]) is not str
+        or not token["protects"]
+    ):
+        _fail("exact retained framework directory token required")
+    try:
+        ContentIdentity.parse_uri(token["retained"])
+    except (TypeError, ValueError):
+        _fail("exact retained framework directory token required")
+    return token
+
+
+def is_retained_token(token) -> bool:
+    return type(token) is dict and set(token) == RETAINED_TOKEN_KEYS
+
+
 def bound_plan_identity(plan, token):
     """The prospective identity of native ``plan`` under the ONE declared
     normalization: ``framework_node`` -> the predecessor's planned token, the
     canonical plan identity RECOMPUTED (never copied)."""
     plan = decode_framework_authority_plan(plan)
-    if type(plan["framework_node"]) is not dict and type(token) is list:
+    if type(plan["framework_node"]) is not dict and is_retained_token(token):
+        # §7.3 A5: the native plan's framework node IS the retained Q node
+        # (the metadata owner placed member-wise beneath it, never replaced
+        # it).
+        # PURE normalization (decoders, results, recovery use it too): the
+        # LIVE Q proof (``require_shared_q_node``) runs at the apply boundary
+        # and the A5 proof + child-set rule before every effect.
+        require_retained_token(token)
+        if plan["framework_node"] != token["node"]:
+            _fail("bound retained framework token is not this plan's live node")
+    elif type(plan["framework_node"]) is not dict and type(token) is list:
         # PARTIAL continuation: under the metadata owner's APPLIED link the
         # bound token IS the native framework node; the normalization is
         # then the identity, and only for EXACTLY this plan's node.
         if token != plan["framework_node"]:
             _fail("bound native framework token is not this plan's node")
         return plan["plan_identity"]
-    if type(plan["framework_node"]) is dict or type(token) is not dict:
+    elif type(plan["framework_node"]) is dict or type(token) is not dict:
         _fail("bound framework identity needs a native plan and a planned token")
     body = {
         **{key: value for key, value in plan.items() if key != "plan_identity"},

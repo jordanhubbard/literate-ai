@@ -138,6 +138,37 @@ def _identity(content):
     return "sha256:" + hashlib.sha256(content).hexdigest()
 
 
+def _recovery_history(root):
+    """``retained_recovery_history`` (the metadata and envelope owners' own
+    decoders) with each decoder read charged to the active framework read
+    ledger first, when one is active."""
+    from literate_ai.adapters import project_layout_framework_observation as fo
+    from literate_ai.adapters.project_layout_migration import (
+        retained_recovery_history,
+    )
+
+    state = fo._OPERATION.get()
+
+    def charge(relative):
+        if state is not None:
+            fo._charge_framework_read(state, root, relative)
+
+    return retained_recovery_history(root, charge)
+
+
+def recovery_history_member(history, path, content, row) -> bool:
+    """Whether one captured consumer candidate is EXACTLY a recorded member
+    of ``history`` (``retained_recovery_history``): the same path (never a
+    prefix), a captured regular file whose observation identity is its
+    bytes, and, where the owner recorded one, exactly that identity."""
+    if path not in history or type(content) is not bytes:
+        return False
+    if row.get("kind") != "file" or row.get("identity") != _identity(content):
+        return False
+    recorded = history[path]
+    return recorded is None or recorded == _identity(content)
+
+
 def _renderer_current():
     if any(value.__code__ is not code for value, code in _POLICY_CODES):
         _fail("original policy reference producer code changed")
@@ -561,6 +592,19 @@ def select_existing_framework_authority(
             actual -= set(endpoint.records) | set(endpoint.coordination_paths)
         known = {name for name in proofs if root and item_owner(name) == root}
         expected = original_members.get(root, frozenset())
+        if (
+            endpoint is not None
+            and endpoint.source_kind == "initialized"
+            and item_owner(endpoint.initialized_source.logical) == root
+        ):
+            # The initializer baseline also records the native producer pair it
+            # generated (lock + target audit), for which no SOURCE proof exists.
+            # Reconcile ONLY the members that this SAME admitted endpoint bound
+            # as its exact typed producer records (already PRESENT, exact-byte
+            # and subtracted from ``actual`` above). Names, absence or any other
+            # target's audit never reconcile; every other member still needs
+            # its own issued proof, and a proved record still fails closure.
+            expected = expected - (set(endpoint.records) - known)
         if not root or actual != known or known != expected:
             destinations.pop(logical, None)
             blockers.append(
@@ -1346,6 +1390,7 @@ def select_existing_framework_authority(
         }
         after[path] = rewritten
     consumers = []
+    history = None
     owned_paths = (
         set(placements)
         | set(owned)
@@ -1380,6 +1425,13 @@ def select_existing_framework_authority(
             )
         if references_moved or literal_moved:
             row = observations.get(path, {})
+            if history is None:
+                history = _recovery_history(snapshot.root)
+            if recovery_history_member(history, path, content, row):
+                # This root's OWN retained recovery history, each file a
+                # record its owner issued (exact path; recorded node and
+                # bytes): not a consumer.
+                continue
             if (
                 successor_consumers
                 and type(content) is bytes
@@ -1436,6 +1488,12 @@ def select_existing_framework_authority(
         else predecessor_facts.planned_directory_token(
             resources.predecessor,
             context.framework_root.relative_to(snapshot.root).as_posix(),
+            # §7.3 A5: a RETAINED-SHARED framework directory binds its Q
+            # node token; this selection's source scope re-proved the Q
+            # below it (``prospective_framework_source_scope``) and the token
+            # re-validates the Q row and the child-set rule. Every other
+            # root: the created (or applied) token, exactly as before.
+            retained=True,
         ),
         "git_state": inventory["git_state"],
         "framework_git_state": inventory["framework_git_state"],

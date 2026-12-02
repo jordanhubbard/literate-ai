@@ -830,6 +830,48 @@ def _layout_apply_command(args, root, identity: str, stamp: str | None) -> str:
     return shlex.join(words)
 
 
+# int19 (F-1): operator guidance for an envelope-less owner chain whose
+# journals carry no owner-issued custody witness. It states the found state,
+# that it is not recoverable automatically and that the refusal came before
+# any recovery/compensation payload write (the public recover still takes the
+# standard layout/lifecycle coordination). It is NOT a supported resolution
+# and does not narrow, defer or amend any recovery contract.
+_LEGACY_LADDER_LIMIT = 4096
+
+
+def _legacy_ladder_guidance(legacy) -> str:
+    if not legacy:
+        return ""
+    found = "; ".join(
+        f"{row.get('owner')} {row.get('kind')} journal {row.get('journal')} "
+        f"(schema {row.get(str(row.get('kind')) + '_schema')})"
+        for row in legacy
+    )
+    return (
+        ". Found owner journals left without an update envelope by an "
+        "unreleased Literate AI 1.4 development build, without owner-issued "
+        f"custody witnesses: {found}. litai update cannot prove custody of "
+        "these journals, so this state is not recoverable automatically in "
+        "this release. Nothing was recovered or compensated: the refusal "
+        "came before any owner journal, placed file or source was written, "
+        "moved or removed. Keep litai/.literate/ unchanged as evidence and "
+        "report this state to the Literate AI maintainers"
+    )
+
+
+def _layout_failure(exc) -> CliFailure:
+    """A layout refusal as a CLI failure; an envelope-less refusal that
+    classified unwitnessed journals gains the operator guidance (int19)."""
+    legacy = getattr(exc, "legacy", None)
+    if not legacy:
+        return CliFailure(exc.code, exc.message)
+    return CliFailure(
+        exc.code,
+        exc.message + _legacy_ladder_guidance(legacy),
+        message_limit=_LEGACY_LADDER_LIMIT,
+    )
+
+
 def _update_layout_stage(args) -> dict[str, Any] | None:
     """Run the layout stage first (PROJECT-LAYOUT-001 §5.1, §6).
 
@@ -919,21 +961,42 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
                 if state.unknown
                 else ""
             )
+            if state.legacy:
+                raise CliFailure(
+                    state.reasons[0],
+                    "the project layout is blocked"
+                    + _legacy_ladder_guidance(state.legacy),
+                    message_limit=_LEGACY_LADDER_LIMIT,
+                )
             raise CliFailure(
                 state.reasons[0] if state.reasons else "project.layout.blocked",
                 "the project layout is blocked; resolve the reported state first"
                 + detail,
             )
         if state.state == composer.RECOVERY_REQUIRED:
-            return {
+            value = {
                 "schema": composer.UPDATE_SCHEMA,
                 "mode": "recovery-required",
                 "layout": state.to_dict(),
-                "recover": "litai update --recover --acknowledge --expect-plan "
-                + (state.update_plan_identity or "ID"),
                 "writes": False,
                 "exit_status": 1,
             }
+            if state.update_plan_identity is not None:
+                # The retained envelope's, or the canonical owner-recovery
+                # plan's (§7.3), identity: never a placeholder.
+                value["recover"] = (
+                    "litai update --recover --acknowledge --expect-plan "
+                    + state.update_plan_identity
+                )
+            else:
+                value["recover_unavailable"] = {
+                    "code": "project.layout.recovery_unavailable",
+                    "reason": (
+                        "no retained update envelope or canonical owner-recovery "
+                        "plan binds this state; resolve the reported state first"
+                    ),
+                }
+            return value
         from literate_ai.adapters.project_layout_content_step import content_inputs
 
         # Every content flag is either bound into the ONE plan identity
@@ -1053,7 +1116,7 @@ def _update_layout_stage(args) -> dict[str, Any] | None:
                 state.root, expected, decisions, content=choices
             )
     except ProjectLayoutPlanError as exc:
-        raise CliFailure(exc.code, exc.message) from exc
+        raise _layout_failure(exc) from exc
     except ProjectError as exc:
         raise CliFailure(exc.code, exc.message) from exc
 

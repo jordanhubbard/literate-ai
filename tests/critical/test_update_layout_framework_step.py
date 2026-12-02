@@ -66,7 +66,18 @@ class FrameworkStepTests(LegacyFixture):
 
     def test_default_steps_register_the_framework_owner(self):
         names = [step.name for step in composer.default_steps()]
-        self.assertEqual(names, ["metadata", "catalog", "framework", "renewal", "finalization", "output/config", "content"])
+        self.assertEqual(
+            names,
+            [
+                "metadata",
+                "catalog",
+                "framework",
+                "renewal",
+                "finalization",
+                "output/config",
+                "content",
+            ],
+        )
         self.assertNotIn("framework", composer.PENDING_OWNERS)
 
     def test_framework_plans_against_the_metadata_predecessor(self):
@@ -134,6 +145,7 @@ class FrameworkStepTests(LegacyFixture):
         self.assertEqual(
             result["full_containment"], not result.get("post_commit_residue")
         )
+        self.assertEqual(result["exit_status"], 0 if result["full_containment"] else 1)
         self.assertNotIn(".litai-locks", result.get("post_commit_residue", []))
         # Codex bound-token codec counter: a malformed token is refused by the
         # canonical PUBLIC plan codec, never accepted by a weaker helper.

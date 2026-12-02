@@ -28,7 +28,10 @@ any future figure must come from a fresh qualified measurement bound to the sour
 that ran, never from a commit message. Deferred 1.5.0
 work is named as deferred. If the 1.4.0 highlights change when they are reconciled
 with the release goal manifest, update the narrative and re-record only the
-affected turns.
+affected turns. Turn 06.02 changed on 2026-11-30, when PROJECT-LAYOUT-001 returned
+to 1.4.0: it no longer says that existing projects keep their recorded paths. Once
+`litai update` migration lands and qualifies, it may name the move into `litai/`
+explicitly; record it after that decision.
 
 ## Build
 

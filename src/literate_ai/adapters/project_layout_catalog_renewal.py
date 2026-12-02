@@ -13,6 +13,7 @@ import types
 from contextlib import ExitStack
 from pathlib import Path
 
+from literate_ai._filesystem import UnsafeFilesystemPathError
 from literate_ai.adapters import component_lock_operations as operations
 from literate_ai.adapters import project_layout_catalog_successor as successor_owner
 from literate_ai.adapters import project_layout_continuation as native
@@ -24,6 +25,10 @@ from literate_ai.adapters.exclusive_directory import (
     directory_node,
     move_file_between_owned_parents_exclusive,
     publish_directory_between_owned_parents_exclusive,
+)
+from literate_ai.adapters.project_layout_filesystem import (
+    charge_access,
+    charged_lexists,
 )
 from literate_ai.adapters.project_layout_lease import (
     current_layout_lease,
@@ -76,6 +81,17 @@ _SCHEMA = "literate-ai/catalog-producer-renewal@2"
 # NAMES the catalog owner's journal (its bound step identity for a v3
 # catalog journal), so discovery decodes through the original decoders.
 _SCHEMA_V3 = "literate-ai/catalog-producer-renewal@3"
+# @4 (int17, PROJECT-LAYOUT-001 P2): the STANDALONE call's witnessed profile.
+# EXACTLY the @3 owner-issued witness profile (intent, private directories,
+# retained slots, terminal markers), with an explicit ``bound: null`` (no
+# composer renewal step) and ``catalog_journal`` the native plan identity of
+# the UNBOUND catalog journal it names (``_journal_identity``). It lets the
+# placing catalog owner admit its standalone renewals as residue under ITS
+# identity C. Historical @1/@2 standalone journals stay readable and
+# recoverable by the placing owner but carry no witnesses: envelope-less
+# owner recovery refuses them typed (recorded compatibility gap).
+_SCHEMA_V4 = "literate-ai/catalog-producer-renewal@4"
+_WITNESSED = (_SCHEMA_V3, _SCHEMA_V4)
 _MARKER_SCHEMA = "literate-ai/catalog-producer-renewal-marker@1"
 _V3_FIELDS = (
     "bound",
@@ -98,6 +114,12 @@ _AFTER_IMAGE = renewal_security.stage_after_image
 
 def _fail(message):
     raise ProjectLayoutPlanError("catalog_producer_renewal_conflict", message)
+
+
+def _witnessed(record):
+    """@3 (bound) and @4 (standalone) share ONE owner-issued witness profile;
+    @1/@2 never recorded a native witness."""
+    return record["schema"] in _WITNESSED
 
 
 def _tx():
@@ -147,8 +169,8 @@ def _intent_witness_current(journal, record):
 
 
 def _write_marker(journal, record, name):
-    """Publish one terminal marker; @3 binds its OWN creation witness."""
-    if record["schema"] != _SCHEMA_V3:
+    """Publish one terminal marker; @3/@4 bind its OWN creation witness."""
+    if not _witnessed(record):
         filesystem._write(journal / name, _MARKERS[name])
         return
     identity = _record_identity(record)
@@ -177,13 +199,13 @@ def _marker_present(journal, record, name):
     node and security (a same-bytes substitute is another node), and the
     intent it binds is its owner-issued node. @1/@2: the exact owner bytes (no
     native witness was ever recorded)."""
-    if record["schema"] == _SCHEMA_V3:
+    if _witnessed(record):
         _intent_witness_current(journal, record)
     path = journal / name
     if not os.path.lexists(path):
         return False
     content = filesystem._file(path)[1]
-    if record["schema"] != _SCHEMA_V3:
+    if not _witnessed(record):
         if content != _MARKERS[name]:
             _fail("normal catalog marker changed")
         return True
@@ -383,15 +405,15 @@ def _decode(root, intent, component, target, journal=None):
         "journal_directories",
         "identity",
     }
-    if record.get("schema") in (_SCHEMA, _SCHEMA_V3):
+    if record.get("schema") in (_SCHEMA, *_WITNESSED):
         fields.add("successor")
-    if record.get("schema") == _SCHEMA_V3:
+    if record.get("schema") in _WITNESSED:
         fields.update(_V3_FIELDS)
     if set(record) != fields:
         _fail("invalid original catalog renewal intent fields")
     identity = record.pop("identity")
     if (
-        record["schema"] not in (_SCHEMA_V1, _SCHEMA, _SCHEMA_V3)
+        record["schema"] not in (_SCHEMA_V1, _SCHEMA, *_WITNESSED)
         or record["project"] != str(root)
         or record["plan_identity"] != intent["plan"]["plan_identity"]
         or record["catalog_intent_identity"]
@@ -402,13 +424,21 @@ def _decode(root, intent, component, target, journal=None):
     record = catalog_renewal_native(record)
     if record.get("successor") is not None:
         successor_owner.validate_successor_binding(record["successor"])
-    v3 = record["schema"] == _SCHEMA_V3
+    v3 = _witnessed(record)
     if v3:
         from literate_ai.adapters.project_layout_predecessor import _security_shape
 
-        if type(record["bound"]) is not str:
-            _fail("normal catalog renewal bound step identity required")
-        ContentIdentity.parse_uri(record["bound"])
+        if record["schema"] == _SCHEMA_V3:
+            if type(record["bound"]) is not str:
+                _fail("normal catalog renewal bound step identity required")
+            ContentIdentity.parse_uri(record["bound"])
+        elif record["bound"] is not None:
+            # @4: the standalone profile binds NO composer step, explicitly.
+            _fail("normal standalone catalog renewal binds a composer step")
+        elif intent.get("bound") is not None:
+            # @4 partition (Codex int17): a standalone renewal names ONLY an
+            # UNBOUND placing catalog journal; never a composer-bound one.
+            _fail("normal standalone catalog renewal names a bound catalog journal")
         if record["catalog_journal"] != _journal_identity(intent):
             _fail("normal catalog renewal names another catalog journal")
         record["intent_node"], record["intent_security"] = _witness(
@@ -559,7 +589,7 @@ def _journal_current(root, journal, record):
             _fail("normal catalog private custody changed")
     for name in _MARKERS:
         _marker_present(journal, record, name)
-    if record["schema"] == _SCHEMA_V3:
+    if _witnessed(record):
         _witnesses_current(root, journal, record)
     for coordinate, node in record["original_directories"].items():
         if (
@@ -667,6 +697,9 @@ def _stage(
     planner, target, flavors, roots = _ADMIT(prepared)
     if bound is not None:
         ContentIdentity.parse_uri(bound)
+    elif intent.get("bound") is not None:
+        # @4 partition (Codex int17): refused BEFORE any write.
+        _fail("standalone catalog renewal under a composer-bound catalog journal")
     _guard(root, parent, intent, lease, namespace, successor=successor)
     path = _path(root, intent, component, target)
     if os.path.lexists(path):
@@ -741,12 +774,13 @@ def _stage(
                 "before_mode": mode,
                 "after_mode": after_mode,
             }
-            if bound is not None:
-                entries[coordinate].update(
-                    after_security=witness[1], before_security=before_security
-                )
+            # @3 and @4 (int17): bound AND standalone production bind the
+            # SAME owner-issued witnesses.
+            entries[coordinate].update(
+                after_security=witness[1], before_security=before_security
+            )
         record = {
-            "schema": _SCHEMA if bound is None else _SCHEMA_V3,
+            "schema": _SCHEMA_V4 if bound is None else _SCHEMA_V3,
             "successor": successor,
             "project": str(root),
             "plan_identity": intent["plan"]["plan_identity"],
@@ -771,45 +805,30 @@ def _stage(
             catalog_audit_identity=prepared.result.catalog_audit.identity.uri,
         )
         _STAGE_BOUND(incoming, held)
-        if bound is None:
-            filesystem._write(
-                incoming / "intent.json",
-                canonical_json_bytes(
-                    {
-                        **catalog_renewal_wire(record),
-                        "identity": canonical_identity(
-                            catalog_renewal_wire(record)
-                        ).uri,
-                    }
-                )
-                + b"\n",
-            )
-        else:
-            record.update(
-                bound=bound,
-                catalog_journal=_journal_identity(intent),
-                journal_security={
-                    ".": held["."][1],
-                    **{name: held[name][1] for name in _DIRECTORIES},
-                },
+        # @3 (bound) and @4 (standalone): ONE owner-issued witness profile.
+        record.update(
+            bound=bound,
+            catalog_journal=_journal_identity(intent),
+            journal_security={
+                ".": held["."][1],
+                **{name: held[name][1] for name in _DIRECTORIES},
+            },
+        )
+
+        def build(node, security):
+            # The intent binds its OWN creating descriptor's native witness.
+            record["intent_node"] = node
+            record["intent_security"] = security
+            wire = catalog_renewal_wire(record)
+            return (
+                canonical_json_bytes({**wire, "identity": canonical_identity(wire).uri})
+                + b"\n"
             )
 
-            def build(node, security):
-                # The intent binds its OWN creating descriptor's native witness.
-                record["intent_node"] = node
-                record["intent_security"] = security
-                wire = catalog_renewal_wire(record)
-                return (
-                    canonical_json_bytes(
-                        {**wire, "identity": canonical_identity(wire).uri}
-                    )
-                    + b"\n"
-                )
-
-            filesystem._write_witnessed(incoming / "intent.json", build)
-            record["intent_node"], record["intent_security"] = _witness(
-                (record["intent_node"], record["intent_security"])
-            )
+        filesystem._write_witnessed(incoming / "intent.json", build)
+        record["intent_node"], record["intent_security"] = _witness(
+            (record["intent_node"], record["intent_security"])
+        )
         for directory in (incoming / "before", incoming / "after", incoming):
             filesystem._flush(directory)
     _guard(root, parent, intent, lease, namespace, successor=successor)
@@ -835,7 +854,9 @@ def renew_placed_catalog_component(
     bound=None,
 ):
     """``bound``: the update composer's renewal step identity (journal @3 with
-    owner-issued native witnesses); None for the standalone call (@2)."""
+    owner-issued native witnesses); None for the standalone call, which writes
+    the SAME witnessed profile as @4 (``bound: null``, ``catalog_journal`` the
+    native identity of the catalog journal it names)."""
     # S6 constraint 2: a predecessor-bound (prospective) selection never
     # applies; only a fresh native selection made after its predecessor.
     from literate_ai.adapters.project_layout_predecessor import refuse_prospective
@@ -854,6 +875,9 @@ def renew_placed_catalog_component(
     root = Path(root).absolute()
     require_layout_lease(layout_lease, root)
     parent, intent = native._decode_intent(root, plan_identity)
+    if bound is None and intent.get("bound") is not None:
+        # @4 partition (Codex int17): refused before any producer call/write.
+        _fail("standalone catalog renewal under a composer-bound catalog journal")
     successor = (
         successor_owner.observe_catalog_successor(
             root, parent, intent, layout_lease, None, successor_plan_identity
@@ -1075,7 +1099,12 @@ def recover_catalog_renewals(root, parent, intent, namespace, *, successor=None)
                     successor=successor,
                 )
         if not _marker_present(journal, record, "rolled-back"):
-            _write_marker(journal, record, "rolled-back")
+            from literate_ai.adapters.project_layout_historical_scope import (
+                scoped_terminal,
+            )
+
+            if not scoped_terminal("catalog-renewal", journal):
+                _write_marker(journal, record, "rolled-back")
             filesystem._flush(journal)
 
 
@@ -1116,19 +1145,15 @@ def _terminal(journal, record):
         _fail("normal catalog renewal is not terminally renewed")
 
 
-def _bound_decoded(root, bound, base=None):
-    """The @3 catalog renewal journals bound to the composer step ``bound``.
-
-    Every candidate under ``litai/.literate`` with the owner's journal prefix
-    is decoded by the ORIGINAL canonical decoders: the catalog owner's journal
-    it names (``_decode_intent``) and this owner's ``_decode`` for its
-    (Component, target); it must sit at exactly the owner's own coordinate
-    and prove its owner-issued native witnesses (``_journal_proof``). A
-    candidate that does not decode refuses (foreign data under the owner's
-    prefix is never skipped or granted). Only decoded @3 journals whose
-    ``bound`` equals ``bound`` are returned.
-    """
-    ContentIdentity.parse_uri(bound)
+def _owner_decoded(root, base=None):
+    """EVERY catalog renewal journal under ``litai/.literate`` (or the
+    metadata journal's ``future`` when ``base`` is given), each decoded by the
+    ORIGINAL canonical decoders: the catalog owner's journal it names
+    (``_decode_intent``) and this owner's ``_decode`` for its (Component,
+    target); it must sit at exactly the owner's own coordinate. A candidate
+    that does not decode refuses (foreign data under the owner's prefix is
+    never skipped or granted). Yields ``(journal, decoded, place)``; the
+    caller selects its partition and proves the witnesses."""
     root = Path(root).absolute()
     moved = base is not None
     directory = (Path(base) if moved else root / "litai") / ".literate"
@@ -1140,23 +1165,31 @@ def _bound_decoded(root, bound, base=None):
                 _fail("normal catalog pair is outside the contained directory")
             return Path(base) / coordinate.removeprefix("litai/")
 
+    # int17 (Codex): the owners' BUDGETED safe scan (``native._names``: safe
+    # no-link directory, incremental entry cap, typed ``entry_limit``), never
+    # an unbounded listing; an absent coordinate holds no journal.
+    if not charged_lexists(directory):
+        return
     try:
-        names = sorted(os.listdir(directory))
-    except FileNotFoundError:
-        return []
-    found = []
+        names = sorted(native._names(directory))
+    except UnsafeFilesystemPathError as error:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict",
+            f"renewal journal coordinate is not a safe directory: {error}",
+        ) from error
     for name in names:
         if not name.startswith("catalog-renewal-"):
             continue
         candidate = directory / name
         try:
+            charge_access(candidate)
             if not stat.S_ISDIR(os.lstat(candidate).st_mode):
                 raise ValueError("not a directory")
             record = json.loads(
                 filesystem._file(candidate / "intent.json")[1],
                 object_pairs_hook=native._unique,
             )
-            if record["schema"] == _SCHEMA_V3:
+            if record["schema"] in _WITNESSED:
                 expected = record["catalog_journal"]
             elif record["schema"] in (_SCHEMA_V1, _SCHEMA):
                 expected = record["plan_identity"]
@@ -1188,10 +1221,65 @@ def _bound_decoded(root, bound, base=None):
             ) from error
         if journal != candidate:
             _fail("normal catalog journal is not at its owner coordinate")
+        yield journal, decoded, place
+
+
+def _bound_decoded(root, bound, base=None):
+    """The @3 catalog renewal journals bound to the composer step ``bound``
+    (every candidate decoded by ``_owner_decoded``), each proving its
+    owner-issued native witnesses (``_journal_proof``). Only decoded @3
+    journals whose ``bound`` equals ``bound`` are returned."""
+    ContentIdentity.parse_uri(bound)
+    root = Path(root).absolute()
+    found = []
+    for journal, decoded, place in _owner_decoded(root, base):
         if decoded["schema"] != _SCHEMA_V3 or decoded["bound"] != bound:
             continue
         _journal_proof(root, journal, decoded, place)
         found.append((journal, decoded))
+    return found
+
+
+def _standalone_decoded(root, catalog, base=None):
+    """int17 P2: the STANDALONE (@4, ``bound`` null) catalog renewal journals
+    the placing catalog journal ``catalog`` (its native plan identity C)
+    names, keyed by the PLACING identity, each decoded by ``_owner_decoded``
+    and proving the SAME owner-issued witnesses as a bound journal
+    (``_journal_proof``). Disjoint from ``_bound_decoded``: a bound @3 journal
+    is never returned here. A historical unwitnessed @1/@2 journal naming C
+    refuses typed (never adopted on observation)."""
+    ContentIdentity.parse_uri(catalog)
+    root = Path(root).absolute()
+    found = []
+    for journal, decoded, place in _owner_decoded(root, base):
+        if decoded["schema"] in (_SCHEMA_V1, _SCHEMA):
+            if decoded["plan_identity"] == catalog:
+                _fail(
+                    "historical unwitnessed catalog renewal journal is not "
+                    "owner-recoverable residue"
+                )
+            continue
+        if decoded["schema"] != _SCHEMA_V4 or decoded["catalog_journal"] != catalog:
+            continue
+        _journal_proof(root, journal, decoded, place)
+        found.append((journal, decoded))
+    return found
+
+
+def catalog_renewals_naming(root, catalog, base=None):
+    """``(journal, bound)`` of EVERY catalog renewal journal naming the
+    catalog journal ``catalog`` (C), in any partition (``bound`` None for a
+    witnessed standalone @4, the step identity for @3, ``False`` for a
+    historical unwitnessed @1/@2). Read-only partition evidence for the
+    placing owner's cross-partition refusal; admits nothing."""
+    ContentIdentity.parse_uri(catalog)
+    found = []
+    for journal, decoded, _place in _owner_decoded(root, base):
+        if decoded["schema"] in _WITNESSED:
+            if decoded["catalog_journal"] == catalog:
+                found.append((journal, decoded["bound"]))
+        elif decoded["plan_identity"] == catalog:
+            found.append((journal, False))
     return found
 
 
@@ -1200,8 +1288,19 @@ def rolled_back_catalog_renewal_residue(root, bound, base=None):
     ``rolled-back`` marker, empty ``before``) with its validated members; the
     closing membership must equal them exactly. ``base``: the placed
     ``litai`` (None) or the metadata journal's ``future``."""
+    return _rolled_back(_bound_decoded(root, bound, base))
+
+
+def rolled_back_standalone_catalog_renewal_residue(root, catalog, base=None):
+    """int17 P2: the SAME residue rule over the standalone @4 journals the
+    placing catalog journal ``catalog`` names (``_standalone_decoded``);
+    admitted only by the placing catalog owner's residue delegate."""
+    return _rolled_back(_standalone_decoded(root, catalog, base))
+
+
+def _rolled_back(decoded):
     found = []
-    for journal, record in _bound_decoded(root, bound, base):
+    for journal, record in decoded:
         markers = {name for name in _MARKERS if _marker_present(journal, record, name)}
         if "rolled-back" not in markers:
             _fail("normal catalog residue requires its rolled-back journal")
@@ -1225,10 +1324,17 @@ def rolled_back_catalog_renewal_residue(root, bound, base=None):
     return found
 
 
-def bound_catalog_renewal_journals(root, bound):
+def bound_catalog_renewal_journals(root, bound, base=None):
     """Discovery (recovery, applied): bound @3 journals in ANY state, each
     proved by the shared canonical predicates."""
-    return [journal for journal, _record in _bound_decoded(root, bound)]
+    return [journal for journal, _record in _bound_decoded(root, bound, base)]
+
+
+def standalone_catalog_renewal_journals(root, catalog, base=None):
+    """int17 P2 discovery: the standalone @4 journals in ANY state that the
+    placing catalog journal ``catalog`` names, each proved by the shared
+    canonical predicates."""
+    return [journal for journal, _record in _standalone_decoded(root, catalog, base)]
 
 
 def terminal_catalog_renewal_journals(root, bound):
@@ -1250,6 +1356,15 @@ def _bind():
             "_SCHEMA",
             "_SCHEMA_V1",
             "_SCHEMA_V3",
+            "_SCHEMA_V4",
+            "_WITNESSED",
+            "_witnessed",
+            "_owner_decoded",
+            "_standalone_decoded",
+            "_rolled_back",
+            "catalog_renewals_naming",
+            "rolled_back_standalone_catalog_renewal_residue",
+            "standalone_catalog_renewal_journals",
             "_MARKER_SCHEMA",
             "_V3_FIELDS",
             "_DIRECTORIES",
@@ -1456,3 +1571,7 @@ def _bind():
 
 
 _bindings = _bind()
+
+# int17 P2: register the ORIGINAL standalone residue decoder with the placing
+# catalog owner from THIS module body (never at a callback).
+native.register_standalone_residue(rolled_back_standalone_catalog_renewal_residue)

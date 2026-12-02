@@ -61,9 +61,9 @@ def _views(root, journal, intent, lease, namespace, successor):
     if "retired-source" not in intent["journal_directories"]:
         _fail("original v1 catalog journal supports rollback, not source closure")
     # The ONE canonical catalog marker reader (owner-issued, witnessed).
-    if not native.marker_present(
-        journal, intent, "completed"
-    ) or native.marker_present(journal, intent, "rolled-back"):
+    if not native.marker_present(journal, intent, "completed") or native.marker_present(
+        journal, intent, "rolled-back"
+    ):
         _fail("source closure requires completed original catalog placement")
     selected = {}
     for component, target in renewal._pairs(intent):
@@ -270,26 +270,51 @@ def _close(root, journal, intent, component, lease, namespace, successor, move):
                 "." + archive.name + ".pending-" + uuid.uuid4().hex
             )
             current()
-            with native._parent_scope(namespace, pending.parent):
-                fd = os.open(
-                    pending,
-                    os.O_WRONLY
-                    | os.O_CREAT
-                    | os.O_EXCL
-                    | getattr(os, "O_NOFOLLOW", 0)
-                    | getattr(os, "O_BINARY", 0),
-                    0o600,
+            if physical.closure_reservations(intent) is not None:
+                # int23 (PC v2): closing STARTS by renaming the ORIGINAL
+                # placement reservation (intent-witnessed inode, exact record
+                # bytes) to its recorded pending coordinate; nothing is minted.
+                pending, node = physical.stage_reserved_closure(
+                    root,
+                    journal,
+                    intent,
+                    record,
+                    lambda parent: native._parent_scope(namespace, parent),
                 )
-                try:
-                    with os.fdopen(fd, "wb", closefd=False) as stream:
-                        stream.write(data)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                finally:
-                    os.close(fd)
-            filesystem._flush(pending.parent)
-            node = filesystem._file(pending)[0]
-            current()
+                current()
+                # Re-proved at use: the published record is the reserved node.
+                node = physical._reserved_pending_current(
+                    pending,
+                    (
+                        intent["closure_reservations"][record["source_root"]]["node"],
+                        intent["closure_reservations"][record["source_root"]][
+                            "security"
+                        ],
+                    ),
+                )
+            else:
+                # Legacy intent (no reservation): the original minting path;
+                # an interrupted leaf keeps its typed membership refusal.
+                with native._parent_scope(namespace, pending.parent):
+                    fd = os.open(
+                        pending,
+                        os.O_WRONLY
+                        | os.O_CREAT
+                        | os.O_EXCL
+                        | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_BINARY", 0),
+                        0o600,
+                    )
+                    try:
+                        with os.fdopen(fd, "wb", closefd=False) as stream:
+                            stream.write(data)
+                            stream.flush()
+                            os.fsync(stream.fileno())
+                    finally:
+                        os.close(fd)
+                filesystem._flush(pending.parent)
+                node = filesystem._file(pending)[0]
+                current()
             with native._parent_scope(namespace, path.parent):
                 move_file_between_owned_parents_exclusive(
                     pending,
@@ -425,7 +450,11 @@ def _bind():
                     "_census_residual",
                     "_capture",
                     "source_closure_records",
+                    "_require_journal_record",
                     "source_closure_location",
+                    "closure_reservations",
+                    "stage_reserved_closure",
+                    "_reserved_pending_current",
                 ),
             ),
             (filesystem, ("_file", "_identity", "_flush")),

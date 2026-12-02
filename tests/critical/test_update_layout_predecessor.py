@@ -382,9 +382,10 @@ class PlannedPredecessorTests(unittest.TestCase):
         os.symlink(outside, lock_parent)
         with self.assertRaises(ProjectLayoutPlanError) as raised:
             predecessor.metadata_lock_declarations(self.root, journal)
-        self.assertIn(raised.exception.code, {
-            "project.layout.foreign_state", "project.layout.path_unsafe"
-        })
+        self.assertIn(
+            raised.exception.code,
+            {"project.layout.foreign_state", "project.layout.path_unsafe"},
+        )
 
     def test_require_current_reruns_the_issuing_owner(self):
         value, _ = self.issue()

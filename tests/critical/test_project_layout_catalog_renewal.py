@@ -251,7 +251,18 @@ class CatalogRenewalHeldStageSwapTests(unittest.TestCase):
 
         record = {"binds": 0}
         bind_code = common.require_stage_bound.__code__
-        read_code = migration._file.__code__
+        # int20 (H): ``migration._file`` is wrapped by the observation owner
+        # (``@_owner("migration.file")``, a ``functools.wraps`` variadic
+        # wrapper whose frame has no ``path``). The arm profiles the ORIGINAL
+        # read boundary (the exact ``__wrapped__`` code object, whose frame
+        # binds ``path``), identity-bound to the installed wrapper; neither is
+        # replaced or unwrapped, and the observation still runs.
+        installed = migration._file
+        original_read = installed.__wrapped__
+        self.assertIsNot(original_read, installed)
+        self.assertFalse(hasattr(original_read, "__wrapped__"))
+        read_code = original_read.__code__
+        self.assertIn("path", read_code.co_varnames[: read_code.co_argcount])
 
         def held_stage():
             held = [root for root, _fds in common._HELD_STAGE.get()]
@@ -289,13 +300,16 @@ class CatalogRenewalHeldStageSwapTests(unittest.TestCase):
                 and code is read_code
                 and event == "call"
                 and record["binds"]
-                and not Path(frame.f_locals.get("path", stage)).is_relative_to(stage)
+                and migration._file is installed
+                and installed.__wrapped__ is original_read
+                and not Path(frame.f_locals["path"]).is_relative_to(stage)
             ):
                 swap(stage)
 
         root = self.project.root
         with ProjectConfigurationStore.layout_lock(root):
             prepared = self.helper.prepare(self.project)
+            prior = sys.getprofile()
             sys.setprofile(profile)
             try:
                 record["result"] = renewal.renew_placed_catalog_component(
@@ -307,7 +321,8 @@ class CatalogRenewalHeldStageSwapTests(unittest.TestCase):
             except Exception as error:  # asserted below
                 record["error"] = error
             finally:
-                sys.setprofile(None)
+                # Restore any instrumentation active before the arm (int20 H).
+                sys.setprofile(prior)
         return record
 
     def _assert_refused(self, record):

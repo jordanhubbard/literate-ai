@@ -43,7 +43,7 @@ messages; performance lines cite the source that changed.
 
 ## Upgrade
 
-- **R14** [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights), "Upgrading from 1.3.1": install 1.4.0 into a fresh Python 3.11-or-newer environment and run `litai doctor`; existing 1.3.1 root-layout projects keep their recorded paths.
+- **R14** [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights), "Upgrading from 1.3.1": install 1.4.0 into a fresh Python 3.11-or-newer environment and run `litai doctor`; for an existing 1.3.1 root-layout project, review the `litai update` plan, then apply that exact plan by running the exact `apply_command` the plan returns (it repeats `--apply --acknowledge --expect-plan` with the plan identity and, when bound, `--provenance-time`). 1.4.0 requires this migration into `litai/`; it is still being implemented ([project layout](https://github.com/jordanhubbard/literate-ai/blob/main/docs/user/project-layout.md#upgrading-a-131-project-with-litai-update)). Turn 06.02 claims only the review-before-apply step until the migration lands.
 - **R15** Same section and [SKILL.md](https://github.com/jordanhubbard/literate-ai/blob/main/SKILL.md): after an intentional non-editable wheel upgrade, use the reviewed `litai project lifecycle rebind-standard` plan and apply before rebuilding; never hand-edit a Standard distribution pin.
 
 ## Reconciliation before release

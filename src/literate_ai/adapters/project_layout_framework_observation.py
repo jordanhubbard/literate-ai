@@ -694,16 +694,81 @@ def prospective_framework_source_scope(predecessor, snapshot, context, live):
         _fail("scoped live source capture with its typed census required")
     nodes, contents, held, census = live
     nodes, contents = dict(nodes), dict(contents)
-    prospective_view(predecessor, snapshot.root, nodes, contents, None)
     framework = context.framework_root.relative_to(snapshot.root).as_posix()
+    from literate_ai.adapters.project_layout_predecessor import (
+        planned_directory_token as _token,
+    )
+    from literate_ai.adapters.project_layout_predecessor import (
+        predecessor_retained_shared as _retained_shared,
+    )
+
+    retained = framework in _retained_shared(predecessor)
+    if retained:
+        # §7.3 A5 (protecting root ONLY): the framework directory is a
+        # RETAINED-SHARED Q-ancestor the metadata owner writes beneath. The
+        # source walk holds it UNOPENED (output policy), so the prospective
+        # view proves it by a separate held read of its live node against the
+        # bound Q row, and the retained Q below it by the full Q
+        # re-validation and the child-set rule (``require_retained_shared``,
+        # run again by the retained token). Empty elsewhere: no change.
+        _token(predecessor, framework, retained=True)
+    prospective_view(
+        predecessor,
+        snapshot.root,
+        nodes,
+        contents,
+        None,
+        **({"held": (framework,)} if retained else {}),
+    )
     # The issued CHAIN creates the framework directory (P_meta), also when a
     # later link (P_cat) extends it: the latest link creating it wins.
     link, created = predecessor, None
     while link is not None and created is None:
         created = link.created.get(framework)
         link = link.previous
-    from literate_ai.adapters.project_layout_predecessor import applied_root
+    from literate_ai.adapters.project_layout_predecessor import (
+        applied_root,
+        planned_directory_token,
+    )
 
+    if created is None and retained:
+        # The retained-shared framework directory is held exactly once,
+        # unopened, by the same output policy; below it only the chain's
+        # planned rows (dropped: the planned subtree is never walked).
+        native = [
+            row
+            for row in held
+            if row["path"] == framework or row["path"].startswith(framework + "/")
+        ]
+        if native != [
+            {
+                "path": framework,
+                "kind": "unopened-output",
+                "reason": _OUTPUT_POLICY,
+                "source": False,
+            }
+        ]:
+            _fail("retained framework directory is not held as the Q directory")
+        for path in [
+            path
+            for path in nodes
+            if path == framework or path.startswith(framework + "/")
+        ]:
+            if "planned" not in nodes[path]:
+                _fail("live member below the retained framework directory")
+            nodes.pop(path)
+            contents.pop(path, None)
+        if (
+            type(planned_directory_token(predecessor, framework, retained=True))
+            is not dict
+        ):
+            _fail("retained framework directory token required")
+        return (
+            nodes,
+            contents,
+            tuple(sorted(held, key=lambda row: (row["path"], row["kind"]))),
+            census,
+        )
     if created is None and applied_root(predecessor) is not None:
         # PARTIAL continuation (design §4.2): the chain's FIRST link is the
         # metadata owner's APPLIED link for its COMPLETED placement, whose

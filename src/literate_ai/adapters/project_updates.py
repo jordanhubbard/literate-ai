@@ -507,9 +507,7 @@ def _planned_structural_layout(root: Path, observation, lift_shift: dict):
     if "adoption-shim" not in authoring.profiles or not any(
         item.name == "legacy.pipeline" for item in authoring.provides
     ):
-        raise RetainedLayoutError(
-            "selected Component lacks the retained-harness role"
-        )
+        raise RetainedLayoutError("selected Component lacks the retained-harness role")
     if declaration.implementation_directory == ".":
         name = ".literate/initialization-baseline.json"
         coordinate = retained_scaffold_coordinate(root, name, _observation=view)
@@ -523,7 +521,9 @@ def _planned_structural_layout(root: Path, observation, lift_shift: dict):
             raise RetainedLayoutError(message) from exc
         owned = set(declaration.framework_owned_paths)
         if not {item.path for item in baseline.files}.issubset(owned):
-            raise RetainedLayoutError("root ownership omits initialized framework files")
+            raise RetainedLayoutError(
+                "root ownership omits initialized framework files"
+            )
         metadata = retained_scaffold_coordinate(root, ".literate", _observation=view)
         for path in observation.paths_beneath(root / metadata):
             if path.relative_to(root).as_posix() not in owned:
@@ -781,6 +781,7 @@ def _framework_classification(
     upstream: ContentIdentity | None,
     *,
     catalog_roots: tuple[str, ...],
+    renewed: bool = False,
 ) -> ProjectUpdateClassification:
     """Retire untouched framework catalog authority without guessing dynamic files.
 
@@ -789,6 +790,14 @@ def _framework_classification(
     declared catalog root supplies the missing fact: it is authority that the framework
     can retire when the current template no longer contains it.  Files outside those
     taxonomic roots retain the conservative identity-only behavior.
+
+    ``renewed``: the composer's renewal owner binds this exact record to the original
+    Component producer in the SAME update (its bound ``renew`` row, or its ``current``
+    row: the producer's own check proved the pair is its current output).  That record
+    is not untouched authority even when it equals the baseline bytes: it is the
+    producer's project-specific output, so it is kept as ``preserved-dynamic`` (never
+    selected, never retired, never a local divergence that would change the
+    upstream-added adoption rule), exactly as a rendered dynamic file.
     """
 
     in_catalog = any(
@@ -797,10 +806,137 @@ def _framework_classification(
     if baseline is not None and upstream is None and in_catalog:
         if local is None:
             return ProjectUpdateClassification.ALREADY_CURRENT
+        if renewed:
+            return ProjectUpdateClassification.PRESERVED_DYNAMIC
         if local == baseline:
             return ProjectUpdateClassification.UPSTREAM_ONLY
         return ProjectUpdateClassification.LOCAL_ONLY
     return _classification(baseline, local, upstream)
+
+
+def _durable_producer_record(path: Path) -> bool:
+    """Whether ``path`` is an ESTABLISHED endpoint of the original Component
+    producer's persisted lock/audit pair, which an ordinary update never
+    retires.
+
+    Two questions are kept apart (Codex H9):
+
+    (a) PLACEMENT: is ``path`` a producer endpoint at all?  Only the
+        producer's own store coordinates answer it, never a baseline or an
+        import rewrite: ``path`` is a regular file beside a Component's
+        regular ``component.md`` AND it is exactly that Component's
+        ``ComponentLockStore`` endpoint, or exactly the
+        ``ComponentResolutionAuditStore`` endpoint for the portable target its
+        name carries.  Anything else is not producer authority: False, and
+        the ordinary catalog retirement rule applies unchanged.
+    (b) PROOF: is the established endpoint the producer's verified CURRENT
+        pair (``current_component_lock_binding``; the audit bound to that
+        lock's own target and identity)?  A failed or unavailable proof
+        (changed authorings or pinned inputs, a stale or foreign audit, an
+        unreadable store, a store that cannot be bound) proves nothing about
+        retirement: permission to delete is never inferred from a failed
+        verification.  The record is kept exactly as when the proof holds.
+
+    An ordinary content update has no positive retirement authority from the
+    original producer for its own records, so an established endpoint is
+    always kept (preserved-dynamic: never selected, never written); renewal
+    or removal remains the producer's own step.  When placement itself cannot
+    be decided (an I/O failure other than absence), the plan refuses typed
+    before any write."""
+    return _producer_record_authority(path) is not None
+
+
+def _producer_record_authority(path: Path) -> str | None:
+    """``None`` (not a producer endpoint), ``"current"`` (established and
+    proved current by the producer's own records) or ``"unproven"``
+    (established; the proof failed or was unavailable).  Refuses typed when
+    the placement facts cannot be read."""
+    import stat as stat_module
+
+    from .component_lock_application import (
+        ProjectComponentLockSetError,
+        current_component_lock_binding,
+    )
+    from .component_locks import (
+        LOCK_FILENAME,
+        ComponentLockStore,
+        ComponentLockStoreError,
+    )
+    from .component_resolution_audits import (
+        _AUDIT_PREFIX,
+        _AUDIT_SUFFIX,
+        _PORTABLE_TARGET,
+        ComponentResolutionAuditStore,
+        ComponentResolutionAuditStoreError,
+    )
+
+    def regular(candidate: Path) -> bool:
+        try:
+            metadata = candidate.lstat()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise ProjectUpdateError(
+                "project.update_producer_authority_unavailable",
+                f"{candidate.name}: producer record placement could not be read",
+            ) from exc
+        return stat_module.S_ISREG(metadata.st_mode)
+
+    path = Path(path)
+    component = path.parent
+    name = path.name
+    target_name = None
+    if name == LOCK_FILENAME:
+        kind = "lock"
+    elif (
+        name.startswith(_AUDIT_PREFIX)
+        and name.endswith(_AUDIT_SUFFIX)
+        and _PORTABLE_TARGET.fullmatch(
+            target_name := name[len(_AUDIT_PREFIX) : -len(_AUDIT_SUFFIX)]
+        )
+        is not None
+    ):
+        kind = "audit"
+    else:
+        return None
+    if not regular(path) or not regular(component / "component.md"):
+        return None
+    try:
+        store = (
+            ComponentLockStore(component)
+            if kind == "lock"
+            else ComponentResolutionAuditStore(component, target_name)
+        )
+        endpoint = store.path
+        resolved = path.resolve(strict=True)
+    except (
+        ComponentLockStoreError,
+        ComponentResolutionAuditStoreError,
+        OSError,
+        ValueError,
+    ):
+        # The name and the Component establish the endpoint; only binding
+        # the store failed. That is an unavailable proof, never retirement.
+        return "unproven"
+    if resolved != endpoint:
+        return None
+    try:
+        lock, _catalog = current_component_lock_binding(component)
+        if kind == "lock":
+            return "current"
+        if lock.target_name != target_name:
+            return "unproven"
+        if store.read().component_lock_identity != lock.identity:
+            return "unproven"
+        return "current"
+    except (
+        ProjectComponentLockSetError,
+        ComponentLockStoreError,
+        ComponentResolutionAuditStoreError,
+        OSError,
+        ValueError,
+    ):
+        return "unproven"
 
 
 def _protect_dangling_roadmap_queue_owners(
@@ -941,8 +1077,13 @@ class FilesystemProjectUpdateAdapter:
         adopt_added=False,
         resolutions=None,
         _observation=None,
+        _producer_renewals=None,
     ):
         self._observation = _observation
+        # {coordinate: (before, after)} bytes identities of the Component
+        # producer records the composer's renewal owner renews in the SAME
+        # update (``project_layout_content_step.renewed_producer_records``).
+        self._producer_renewals = dict(_producer_renewals or {})
         self._base_reader = base_reader
         self._origin_provider = origin_provider
         self._protected_paths = frozenset(protected_paths)
@@ -1080,27 +1221,78 @@ class FilesystemProjectUpdateAdapter:
         ):
             inherited |= {"literate.release.json", "litai/literate.release.json"}
         paths = sorted((set(baseline_by_path) | set(upstream_content)) - inherited)
+        renewals = self._producer_renewals
+
+        def local_identity(relative: str) -> ContentIdentity | None:
+            """The record's identity as the content owner applies over it.
+
+            A record the same update's renewal owner renews is classified at
+            its RECORDED post-renewal identity: natively the live bytes must
+            already be that identity; against a layout predecessor (which
+            never carries renewal bytes) the predecessor shows the recorded
+            pre-renewal identity and the renewal row supplies the after
+            identity. Any other state refuses typed."""
+            local = _local_identity(root, relative, observation)
+            renewal = renewals.get(relative)
+            if renewal is None:
+                return local
+            before, after = renewal
+            if local is not None and local.uri == after:
+                return local
+            if observation is not None and local is not None and local.uri == before:
+                return ContentIdentity.parse_uri(after)
+            raise ProjectUpdateError(
+                "project.update_producer_renewal_changed",
+                f"{relative} is not the renewal owner's recorded producer record",
+            )
+
+        catalog_roots = tuple(
+            {
+                *project.definition.component_roots,
+                *project.definition.flavor_roots,
+                *project.definition.skill_roots,
+                *project.definition.workflow_roots,
+                *project.definition.routing_roots,
+                *project.definition.mcp_roots,
+            }
+        )
+
+        def classify(relative, baseline, local, current):
+            classification = _framework_classification(
+                relative,
+                baseline,
+                local,
+                current,
+                catalog_roots=catalog_roots,
+                renewed=relative in renewals,
+            )
+            # DURABLE producer authority (every native plan, ordinary or
+            # layout): a would-be catalog retirement that IS the original
+            # Component producer's persisted lock/audit pair is kept. Only
+            # the candidate retirement is examined, so every other file
+            # (and every root without such a pair) is classified unchanged.
+            # An ESTABLISHED endpoint is kept whether or not its freshness
+            # proof holds: a failed or unavailable proof never grants retirement.
+            if (
+                classification is ProjectUpdateClassification.UPSTREAM_ONLY
+                and current is None
+                and observation is None
+                and _durable_producer_record(_project_path(root, relative))
+            ):
+                return ProjectUpdateClassification.PRESERVED_DYNAMIC
+            return classification
+
         files = tuple(
             ProjectUpdateFile(
                 relative,
-                _framework_classification(
+                classify(
                     relative,
                     baseline_by_path.get(relative),
-                    local := _local_identity(root, relative, observation),
+                    local := local_identity(relative),
                     current := (
                         _identity(upstream_content[relative])
                         if relative in upstream_content
                         else None
-                    ),
-                    catalog_roots=tuple(
-                        {
-                            *project.definition.component_roots,
-                            *project.definition.flavor_roots,
-                            *project.definition.skill_roots,
-                            *project.definition.workflow_roots,
-                            *project.definition.routing_roots,
-                            *project.definition.mcp_roots,
-                        }
                     ),
                 ),
                 baseline_by_path.get(relative),

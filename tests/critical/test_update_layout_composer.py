@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -113,6 +114,62 @@ class ComposerTests(unittest.TestCase):
         )
         self.assertFalse((self.root / "litai").exists())
 
+    def assert_metadata_only_residue(self, result):
+        """int21 (DESIGN 6.5) on THIS metadata-only fixture: the successor
+        owner is injected and moves no framework file, so the canonical
+        post-commit audit genuinely reports the legacy root framework files
+        the template placed. The committed update stays ``applied`` (never
+        compensated) and exits NONZERO; the residue is exactly the live
+        canonical audit, only pre-existing template members, and never the
+        root coordinate, the lock roots or the moved metadata record."""
+        from literate_ai.adapters.project_layout_planning import (
+            LEGACY_FRAMEWORK_DIRECTORIES,
+            LEGACY_FRAMEWORK_FILES,
+        )
+
+        residue = result.get("post_commit_residue")
+        self.assertTrue(residue, result)
+        self.assertEqual(result["status"], "applied", result)
+        self.assertNotIn("compensation", result)
+        self.assertFalse(result["full_containment"], result)
+        self.assertIs(result["qualification"], False, result)
+        self.assertEqual(result["exit_status"], 1, result)
+        self.assertEqual(residue, list(composer.containment_audit(self.root)))
+        # Independent of the audit implementation: EVERY legacy root
+        # framework file this metadata-only fixture leaves in place (the
+        # injected successor moves none) is residue, and residue is ONLY
+        # legacy root framework files or members of the legacy framework
+        # directories (e.g. ``.literate/`` records left at the root).
+        left = {
+            name for name in LEGACY_FRAMEWORK_FILES if os.path.lexists(self.root / name)
+        }
+        self.assertTrue(left, result)
+        self.assertLessEqual(left, set(residue), result)
+        for name in residue:
+            self.assertTrue(
+                name in LEGACY_FRAMEWORK_FILES
+                or name.split("/", 1)[0] in LEGACY_FRAMEWORK_DIRECTORIES,
+                (name, result),
+            )
+        # Every residue member pre-exists in the template EXCEPT the metadata
+        # owner's own L4 reservation coordinates: ``_reserve`` (F3) creates
+        # them during the update by design and records them as its root lock
+        # custody; their retirement belongs to the output/config owner
+        # (``IDLE_LOCK_FILES``), which this metadata-only fixture does not
+        # run. Only that closed set, as regular lock files absent from the
+        # template, may appear.
+        from literate_ai.adapters.project_layout_output_owner import IDLE_LOCK_FILES
+
+        for name in residue:
+            if os.path.lexists(self.template / name):
+                continue
+            self.assertIn(name, IDLE_LOCK_FILES, (name, result))
+            node = (self.root / name).lstat()
+            self.assertTrue(stat.S_ISREG(node.st_mode), name)
+        for name in (ROOT_COORDINATION, ".litai-locks", "literate.project.json"):
+            self.assertNotIn(name, residue)
+        self.assertTrue((self.root / "litai/literate.project.json").is_file())
+
     def test_legacy_plan_is_owner_planned_stable_and_writes_nothing(self):
         before = census(self.root)
         first = composer.plan_update_layout(self.root, _DECISIONS)
@@ -123,7 +180,15 @@ class ComposerTests(unittest.TestCase):
         # (S6: the framework owner is the metadata step's successor).
         self.assertEqual(
             [row["owner"] for row in first["steps"]],
-            ["metadata", "catalog", "framework", "renewal", "finalization", "output/config", "content"],
+            [
+                "metadata",
+                "catalog",
+                "framework",
+                "renewal",
+                "finalization",
+                "output/config",
+                "content",
+            ],
         )
         # Members no registered owner's plan covers stay typed blockers (here
         # the framework owner blocks without a modelled origin; since the
@@ -210,7 +275,7 @@ class ComposerTests(unittest.TestCase):
         plan = self.plan()
         result = self.apply(plan, audit=passing_audit)
         self.assertEqual(result["status"], "applied")
-        self.assertEqual(result["exit_status"], 0)
+        self.assert_metadata_only_residue(result)
         self.assertEqual(self.injected.calls, ["apply", "archive"])
         self.assertFalse(os.path.lexists(self.root / ROOT_COORDINATION))
         self.assertTrue(
@@ -277,6 +342,7 @@ class ComposerTests(unittest.TestCase):
         self.assertEqual(
             result["full_containment"], not result.get("post_commit_residue")
         )
+        self.assertEqual(result["exit_status"], 0 if result["full_containment"] else 1)
 
     def test_crash_after_root_archive_resumes_finalization(self):
         self.crash_at("root-archived")
@@ -307,6 +373,8 @@ class ComposerTests(unittest.TestCase):
         )
         self.assertFalse(result["full_containment"])
         self.assertIn(".litai-locks", result["post_commit_residue"])
+        # int21 (DESIGN 6.5): audit residue is a nonzero exit; still applied.
+        self.assertEqual(result["exit_status"], 1, result)
 
     def test_crash_inside_the_envelope_is_recovered_by_compensation(self):
         plan = self.plan()
@@ -399,7 +467,7 @@ class ComposerTests(unittest.TestCase):
             self.root, plan["update_plan_identity"], steps=self.steps
         )
         self.assertEqual(result["status"], "applied")
-        self.assertEqual(result["exit_status"], 0)
+        self.assert_metadata_only_residue(result)
         self.assertNotIn("compensate", self.injected.calls)
         self.assertFalse(os.path.lexists(self.root / ROOT_COORDINATION))
         # No recovery remains; this metadata-only fixture still has framework
@@ -643,6 +711,7 @@ class PendingQualificationChannelTests(unittest.TestCase):
         removed stands in for a decoded @1 envelope (no real canonical @1
         envelope is created or decoded here; the strict decoder test covers
         @1 decoding separately). A real @1 fixture remains to be added."""
+
         def legacy(value):
             value = dict(value)
             value.pop("pending_qualification")
@@ -735,7 +804,10 @@ class PendingQualificationChannelTests(unittest.TestCase):
             "node": [1, 2, 3],
         }
         cases = {
-            "v2-ok": ({"schema": envelope.SCHEMA, "pending_qualification": [_PENDING]}, True),
+            "v2-ok": (
+                {"schema": envelope.SCHEMA, "pending_qualification": [_PENDING]},
+                True,
+            ),
             "v1-ok": ({"schema": envelope.SCHEMA_V1}, True),
             "v2-missing": ({"schema": envelope.SCHEMA}, False),
             "v2-malformed": (
@@ -751,7 +823,13 @@ class PendingQualificationChannelTests(unittest.TestCase):
             with self.subTest(case=name):
                 directory = self.root.parent / f"envelope-{name}"
                 directory.mkdir(mode=0o700)
-                value = {**base, **fields}
+                # §7.3 rev10 §3.3: the decoder compares the recorded
+                # publication node with the live directory node, so the
+                # hand-written record names THIS directory's node (the subject
+                # here is the pending aggregate, not the node).
+                from literate_ai.adapters.exclusive_directory import directory_node
+
+                value = {**base, **fields, "node": list(directory_node(directory))}
                 value["identity"] = composer.canonical_identity(value).uri
                 (directory / "envelope.json").write_bytes(
                     canonical_json_bytes(value) + b"\n"

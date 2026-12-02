@@ -351,6 +351,25 @@ def catalog_step():
             _decode_intent(Path(root), plan_identity)
             return True
 
+        def protected_names(self, root: Path, plan_identity: str) -> dict:
+            """§7.3 rev4 §4: this owner's names in protected directories,
+            decoded from its OWN journal intent (none for a no-op step)."""
+            import os
+
+            from literate_ai.adapters.project_layout_continuation import (
+                _catalog_own,
+                _decode_intent,
+                journal_path,
+            )
+            from literate_ai.adapters.project_layout_historical_retention import (
+                scoped_names,
+            )
+
+            if not os.path.lexists(journal_path(Path(root), plan_identity)):
+                return {}
+            journal, intent = _decode_intent(Path(root), plan_identity)
+            return scoped_names(Path(root), _catalog_own(root, journal, intent))
+
         def compensate(self, root: Path, plan_identity: str) -> dict:
             if not self.applied(root, plan_identity):
                 return {"owner": OWNER, "status": "no-op"}

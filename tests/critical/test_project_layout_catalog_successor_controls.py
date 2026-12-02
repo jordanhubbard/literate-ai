@@ -82,11 +82,24 @@ class CatalogSuccessorControls(unittest.TestCase):
         record = json.loads(path.read_bytes())
         record.pop("identity")
         self.assertIsNone(record.pop("successor"))
+        # int17: the standalone call now writes the witnessed @4 profile; the
+        # historical v1 representation carries none of its witnesses, which
+        # are REMOVED (never fabricated), and the owner's v1 marker bytes.
+        self.assertEqual(record["schema"], "literate-ai/catalog-producer-renewal@4")
+        self.assertIsNone(record["bound"])
+        for name in renewal._V3_FIELDS:
+            record.pop(name)
+        for row in record["entries"].values():
+            row.pop("after_security")
+            row.pop("before_security")
         # Original v1 wire representation over the same genuine native files.
         # It describes custody; no source actor/lease is issued from this data.
         record["schema"] = "literate-ai/catalog-producer-renewal@1"
         record["identity"] = canonical_identity(record).uri
         path.write_bytes(canonical_json_bytes(record) + b"\n")
+        marker = path.parent / "renewed"
+        marker.unlink()
+        marker.write_bytes(renewal._MARKERS["renewed"])
         helper.recover(project, original, inodes, plan)
 
     @unittest.skipUnless(

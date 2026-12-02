@@ -30,9 +30,10 @@ project/
 This is the 1.4 layout for new projects. Minimal native adoption creates a smaller
 contained profile and preserves native build and release tools. Optional catalogs,
 delegates and receipts appear only when their profile or owner creates them.
-Existing 1.3.1/root-layout projects retain their declared paths until migrated;
-the [migration section below](#derived-project-containment-and-migration) records
-the supported phases and remaining qualification.
+Existing 1.3.1/root-layout projects retain their declared paths until
+`litai update` migrates them. 1.4.0 requires that migration, and it is still being
+implemented; the [upgrade section below](#upgrading-a-131-project-with-litai-update)
+describes the required journey.
 
 ## Framework authoring and legacy root layouts
 
@@ -166,6 +167,40 @@ qualification are tracked by
 [PROJECT-LAYOUT-001](../roadmap/active-work.md#project-layout-001-contain-derived-project-literate-ai-files-under-litai)
 and [ADR 0071](../decisions/0071-derived-project-litai-directory.md).
 
+### Upgrading a 1.3.1 project with litai update
+
+This section states the behavior that 1.4.0 requires. It is not implemented yet,
+and no part of it is qualified on any platform.
+
+Existing projects are contained by one reviewed `litai update`; no separate
+migration ladder is needed:
+
+1. Run `litai update` (no `--apply`) from the project root or any subdirectory. It
+   must write nothing and take no lock. Its plan reports the layout state
+   (`legacy`, `partial`, `contained`, `native`, `not-derived`, `recovery-required`
+   or `blocked`). For a legacy or partially contained project, it lists each move
+   of a framework-owned file into `litai/` with the proof that authorizes it, each
+   reference and root-delegate edit, each output that moves or retires through its
+   owner, and the three-way template and inherited-catalog update. One plan
+   identity binds all of it.
+2. Apply exactly that plan by running the exact `apply_command` the plan returns.
+   It repeats the discovered project root, every reviewed decision flag and
+   content choice, `--apply --acknowledge --expect-plan` with the plan identity
+   and, when the plan binds an import provenance instant, `--provenance-time`
+   with the reviewed instant. If anything changed since the plan, apply refuses
+   before writing. The relocation and the content update
+   run as one update. Before the update commits, a failure must be undone in
+   reverse order through each step's own recovery, preserving foreign changes,
+   and the command exits non-zero. After it commits, the committed payload is
+   kept and is never compensated. If committed finalization finds remaining
+   residue, apply reports it with the update still applied and exits non-zero.
+   An interrupted finalization is resumed, not undone, by the recovery in
+   step 3. A failure is never reported as success.
+3. If an update is interrupted, the next `litai update` must report
+   `recovery-required` with the exact `recover` command for that update
+   (`litai update --recover --acknowledge --expect-plan` and the reported
+   identity), which must complete the remaining recovery.
+
 When the combined plan of a project with repository parents refreshes inherited
 catalog provenance, it binds one import provenance instant (`provenance_time`) into
 its `update_plan_identity`. Apply in a separate invocation with the plan's
@@ -175,6 +210,37 @@ as `project.layout.provenance_time_required`; a different instant is `plan_stale
 Inside the containment update the source-intelligence provider is not invoked: a
 `required` project-maintenance policy is refused before any write, and a
 `preferred` one is listed for renewal by its owner.
+
+A plan is BLOCKED, with a typed reason and no write, for any of these: an unknown
+file in a framework location, or inside a whole Component, Flavor or Skill item;
+ambiguous or shared ownership; application text that references a moved path
+(approve each such file with `--rewrite-reference PATH`); a root delegate without
+its owned markers; an occupied or aliased `litai`; a nested Git checkout or
+independent project in a framework location; a held lock or live runtime; a
+replaced or foreign file; a link, junction, hardlink, special or cross-device
+member; or a Windows target path that is too long or uses a reserved name. An
+unknown file outside whole catalog items can be declared application-owned with
+`--declare-application PATH`. A decision flag that names a path which is not
+blocked is refused.
+
+Application source, application documentation, native build files, CI and the
+retained implementation of a converted project stay where they are. Only the owned
+regions of `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/literate-ai.mdc`,
+`agents/openai.yaml` and the README parent marker are rewritten to point into
+`litai/`. The root `.gitignore`, `Makefile`, `CHANGELOG.md` and CI are never edited.
+Projects at a Git toplevel, in a Git subdirectory and without Git are all in scope.
+The framework's own authoring checkout is never a derived project, so the update
+proposes no layout change for it.
+
+Migration never relabels old evidence as current. Component locks are renewed
+through their ordinary producer. The test receipt and the documentation-review
+marker move as history, and the result reports them under `pending_qualification`
+with the renewal command, such as `litai project test-receipt …` and
+`litai project documentation-review --record`. Lifecycle plans bound to the old
+manifest need a new plan. The result always reports `qualification: false`;
+`full_containment` comes only from the read-only containment audit.
+
+### Contained project coordinates
 
 A contained project's manifest is `litai/literate.project.json`. Its declared
 catalogs, onboarding skill, framework documentation, locks and durable receipts
@@ -317,6 +383,10 @@ Eligible root agent integrations are the finite `AGENTS.md`, `CLAUDE.md`,
 content delegates into the configured onboarding skill. Custom instructions and
 application-owned sections remain with their owners. Root ignore rules and native
 build entrypoints retain their explicitly owned integration regions.
+
+The `litai project layout …` commands below are the lower-level development
+surface for individual containment phases. `litai update` composes these owners
+internally, and 1.4.0 operators are not required to run them.
 
 Inspect the current ownership and unresolved transitions first:
 

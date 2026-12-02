@@ -78,7 +78,13 @@ def _view_security(previous, root, path):
 
             return _thaw(row["security"])
         link = link.previous
-    return native_security_identity(Path(root) / path)
+    # A live native security read is an R1 read owner (plain call outside
+    # an observation).
+    from literate_ai.adapters.project_layout_observation import observed_call
+
+    return observed_call(
+        "native_security.identity", native_security_identity, Path(root) / path
+    )
 
 
 def framework_predecessor(public, selection):
@@ -107,7 +113,10 @@ def framework_predecessor(public, selection):
         # also when a later link such as P_cat extends the chain), or, under
         # the metadata owner's APPLIED link (PARTIAL), the native node that
         # link's custody vouches for (``planned_directory_token``).
-        or plan["framework_node"] != planned_directory_token(previous, "litai")
+        # §7.3 A5: or the RETAINED-SHARED Q node token, whose Q row and
+        # child-set rule the token itself re-validates live.
+        or plan["framework_node"]
+        != planned_directory_token(previous, "litai", retained=True)
     ):
         _fail("P_fw requires the applicable prospective public plan it issues")
     root = Path(selection.context.root)

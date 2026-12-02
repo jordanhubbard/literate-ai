@@ -64,6 +64,31 @@ class _Crash(BaseException):
     """A killed process: no in-process recovery may run."""
 
 
+def _bounded(value) -> dict:
+    """Diagnostic only (a failure message): a public CLI value reduced to its
+    error and a bounded blocker summary (count per code, the first rows'
+    code/owner/path), never the whole plan."""
+    from collections import Counter
+
+    if not isinstance(value, dict):
+        return {"value": repr(value)[:2000]}
+    result = value.get("result") if isinstance(value.get("result"), dict) else {}
+    layout = result.get("layout") if isinstance(result.get("layout"), dict) else {}
+    blockers = [row for row in layout.get("blockers", []) if isinstance(row, dict)]
+    return {
+        "ok": value.get("ok"),
+        "error": value.get("error"),
+        "status": result.get("status"),
+        "applicable": layout.get("applicable"),
+        "blocker_count": len(blockers),
+        "blockers_by_code": dict(Counter(str(row.get("code")) for row in blockers)),
+        "first_blockers": [
+            {key: row.get(key) for key in ("code", "owner", "path")}
+            for row in blockers[:12]
+        ],
+    }
+
+
 def _origin(root):
     return _read_contract(root, _ORIGIN, ProjectInitializationOrigin)
 
@@ -1498,6 +1523,12 @@ class LocalEditCompositeJourneyTests(_LocalEdit):
                 {"owner": "content", "status": "refused_before_write"},
                 {"owner": "output/config", "status": "compensated"},
                 {"owner": "finalization", "status": "refused_before_write"},
+                # The renewal owner is REGISTERED in ``default_steps()``
+                # (``_RENEWAL_REGISTERED``), so ``_registered`` selects it
+                # between framework and finalization; this fixture binds no
+                # renewal journal, so its ``applied()`` is False and the
+                # reverse walk records it refused before any write.
+                {"owner": "renewal", "status": "refused_before_write"},
                 {
                     "owner": "framework",
                     "status": "recovery_required",
@@ -2139,7 +2170,9 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
 
         # A standalone framework apply is not P2-local authorized: the ladder
         # fixture carries no local edit.
-        (self.root / self.EDITED).write_bytes((self.template / self.EDITED).read_bytes())
+        (self.root / self.EDITED).write_bytes(
+            (self.template / self.EDITED).read_bytes()
+        )
         commit(self.root)
         meta = self.apply_metadata()
         options = _metadata_admissions(self.root, meta["plan_identity"])
@@ -2168,7 +2201,9 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
         custody = completed_metadata_placement(self.root)
         self.assertEqual(custody["plan_identity"], meta["plan_identity"])
         self.assertEqual(sorted(custody["completed_successors"]), ["framework"])
-        self.assertEqual(composer.detect_layout_state(self.root).state, composer.PARTIAL)
+        self.assertEqual(
+            composer.detect_layout_state(self.root).state, composer.PARTIAL
+        )
         before = secure_census(self.root)
         code, value = self.invoke("update", str(self.root))
         self.assertEqual(code, 0, value)
@@ -2219,7 +2254,12 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
         self.assertNotEqual(code, 0, value)
         self.assertIn(value["error"]["code"], codes, value)
         code, value = self.invoke(
-            "update", str(self.root), "--apply", "--acknowledge", "--expect-plan", identity
+            "update",
+            str(self.root),
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            identity,
         )
         self.assertNotEqual(code, 0, value)
         self.assertIn(value["error"]["code"], codes, value)
@@ -2283,9 +2323,7 @@ class PartialAndRecoveryPublicPathTests(LegacyRootUpdateJourneyTests):
     @unittest.skipUnless(shutil.which("setfacl"), "POSIX ACL tool")
     def test_framework_prefix_with_a_changed_journal_acl_refuses(self):
         def tamper(journal):
-            subprocess.run(
-                ["setfacl", "-m", "u:nobody:rx", str(journal)], check=True
-            )
+            subprocess.run(["setfacl", "-m", "u:nobody:rx", str(journal)], check=True)
 
         self._framework_prefix_refuses(tamper, self._PREFIX_REFUSED)
 
@@ -3353,19 +3391,49 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
     the default composition contains the project and merges framework AND
     catalog content in one envelope; a validation failure compensates exactly.
     Skipped ONLY while core's ``PENDING_OWNERS`` blocks every legacy plan
-    (static composer fact, see ``_public_pending``)."""
+    (static composer fact, see ``_public_pending``).
+
+    The REAL catalog owner moves an imported item only while its CURRENT
+    bytes are the recorded import (``catalog_item_blocked`` otherwise, as
+    ``CatalogPredecessorTests`` and the continuation's own guard tests pin),
+    so this journey keeps the imported catalog bytes current: the catalog
+    side of the merge is the modeled parent's upstream change. The local
+    edit sits beside it on a framework-owned file (``_Journey``'s
+    coordinate), which the framework owner places and content preserves.
+    The registered content step is bound to the fixture's initializing
+    origin exactly as ``_PublicParent`` and ``LegacyRootUpdateJourneyTests``
+    bind it (its default provider reads the installed origin, which this
+    fixture does not model)."""
+
+    EDITED = _Journey.EDITED
+
+    def setUp(self):
+        super().setUp()
+        target = self.root / _PARENT_FLAVOR
+        target.write_bytes((self.template / _PARENT_FLAVOR).read_bytes())
+        edited = self.root / self.EDITED
+        edited.write_bytes(edited.read_bytes() + _NOTE)
 
     def invoke(self, *arguments, validator=None):
         from unittest.mock import patch
 
+        from literate_ai.adapters import project_layout_content_step as module
         from tests.critical.test_update_layout_cli import invoke
 
+        registered = module.content_step
         with ExitStack() as stack:
             stack.enter_context(modeled_origin())
             stack.enter_context(
                 patch(
                     "literate_ai.cli.project._repository_fetch_provider",
                     return_value=self.provider,
+                )
+            )
+            stack.enter_context(
+                patch.object(
+                    module,
+                    "content_step",
+                    lambda: registered(origin_provider=lambda: self.origin),
                 )
             )
             if validator is not None:
@@ -3380,13 +3448,37 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
 
     def plan(self):
         code, value = self.invoke("--rewrite-reference", _REFERENCE)
-        self.assertEqual(code, 0, value)
-        self.assertIs(value["ok"], True, value)
+        self.assertEqual(code, 0, _bounded(value))
+        self.assertIs(value["ok"], True, _bounded(value))
         result = value["result"]
         plan = result["layout"]
-        self.assertTrue(plan["applicable"], plan["blockers"])
+        self.assertTrue(plan["applicable"], _bounded(value))
         self.assertEqual(plan["steps"][-1]["owner"], "content")
+        self.plan_result = result
         return result["update_plan_identity"], result["provenance_time"]
+
+    def test_local_edit_to_an_imported_catalog_file_is_a_typed_refusal(self):
+        """The ORIGINAL scenario of this journey, kept as an explicit oracle:
+        a local edit to an IMPORTED catalog file (the inherited _Parent
+        fixture's Local policy on the imported flavor) is not a supported
+        three-way merge on the public legacy path. Under the existing owner
+        contract the catalog owner refuses an imported item whose current
+        bytes are not the recorded import, so the public plan is a typed,
+        non-applicable refusal naming that file, and nothing is written."""
+        import json
+
+        target = self.root / _PARENT_FLAVOR
+        target.write_bytes(target.read_bytes() + b"\nLocal policy\n")
+        before = secure_census(self.root)
+        code, value = self.invoke("--rewrite-reference", _REFERENCE)
+        self.assertEqual(code, 1, value)
+        plan = value["result"]["layout"]
+        self.assertIs(plan["applicable"], False, plan)
+        blockers = json.dumps(plan["blockers"], sort_keys=True)
+        self.assertIn(_PARENT_FLAVOR, blockers)
+        self.assertIn("current imported source bytes changed or unavailable", blockers)
+        self.assertTrue(target.read_bytes().endswith(b"\nLocal policy\n"))
+        self.assertEqual(secure_census(self.root), before)
 
     def test_public_update_merges_framework_and_catalog_and_rolls_back(self):
         identity, stamp = self.plan()
@@ -3421,6 +3513,68 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
             [],
             "census differences outside the reported retained set",
         )
+        # The compensation RETAINS its evidence (rolled-back journals and the
+        # compensated envelope, never deleted; int7 chain coordinates), and
+        # the next attempt's owners plan over it, so the plan reviewed BEFORE
+        # the failed attempt is stale by contract (DESIGN §6.2 step 1): the
+        # old identity refuses plan_stale with nothing written. Re-planned
+        # under the SAME reviewed instant, a real owner closure differs (not
+        # the instant); the fresh review then applies.
+        reviewed = self.plan_result
+        after_compensation = secure_census(self.root)
+        code, value = self.invoke(
+            "--rewrite-reference",
+            _REFERENCE,
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            identity,
+            "--provenance-time",
+            stamp,
+        )
+        self.assertNotEqual(code, 0, value)
+        self.assertEqual(value["error"]["code"], "project.layout.plan_stale", value)
+        self.assertEqual(secure_census(self.root), after_compensation)
+        code, value = self.invoke(
+            "--rewrite-reference", _REFERENCE, "--provenance-time", stamp
+        )
+        # The compensation's own retained history (the compensated envelope,
+        # the rolled-back journal and its preserved future) records moved
+        # framework coordinates; admitted by its owners' decoders it is
+        # history, never a resident consumer the content owner must retire.
+        self.assertEqual(code, 0, _bounded(value))
+        self.assertIs(value["result"]["layout"]["applicable"], True, _bounded(value))
+        self.assertEqual(value["result"]["provenance_time"], stamp, _bounded(value))
+        self.assertNotEqual(value["result"]["update_plan_identity"], identity)
+        history = self.root / ".literate-layout-migration"
+        self.assertTrue(
+            any(name.startswith("compensated-update-") for name in os.listdir(history))
+        )
+        self.assertTrue(
+            any(name.startswith("rolled-back-") for name in os.listdir(history))
+        )
+        changed = [
+            old["owner"]
+            for old, new in zip(
+                reviewed["layout"]["steps"],
+                value["result"]["layout"]["steps"],
+                strict=True,
+            )
+            if old["owner"] == new["owner"] and old["closure"] != new["closure"]
+        ]
+        self.assertTrue(changed, "a stale plan names a changed owner closure")
+        # Not nondeterminism: the same inputs and instant re-plan identically.
+        code, again = self.invoke(
+            "--rewrite-reference", _REFERENCE, "--provenance-time", stamp
+        )
+        self.assertEqual(code, 0, _bounded(again))
+        self.assertEqual(
+            again["result"]["update_plan_identity"],
+            value["result"]["update_plan_identity"],
+            changed,
+        )
+        self.assertEqual(secure_census(self.root), after_compensation)
+        identity, stamp = self.plan()
         code, value = self.invoke(
             "--rewrite-reference",
             _REFERENCE,
@@ -3435,7 +3589,111 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
         self.assertEqual(value["result"]["status"], "applied", value)
         merged = (self.root / "litai" / _PARENT_FLAVOR).read_bytes()
         self.assertIn(b"# Parent", merged)
-        self.assertTrue(merged.endswith(b"Local policy\n"))
+        self.assertFalse(os.path.lexists(self.root / _PARENT_FLAVOR))
+        local = (self.root / "litai" / self.EDITED).read_bytes()
+        self.assertTrue(local.endswith(_NOTE))
+        self.assertFalse(os.path.lexists(self.root / self.EDITED))
+
+
+class CompositeProducerPairWiringTests(unittest.TestCase):
+    """Codex #12b (gap d control): the composite (parented) content owner
+    binds the SAME producer pairs as the contained owner: its bound native
+    apply hands ``plan_composite_content`` exactly the pairs
+    ``renewed_producer_records`` proves from the bound framework producer
+    placement and renewal rows (current and renew alike), and its identity
+    binds them (a different binding is a different identity)."""
+
+    LOCK = "litai/samples/c/component.lock.json"
+    AUDIT = "litai/samples/c/component.resolution-audit.host.json"
+
+    def steps(self, action):
+        before = {self.LOCK: "sha256:" + "a" * 64, self.AUDIT: "sha256:" + "b" * 64}
+        after = (
+            dict(before)
+            if action == "current"
+            else {self.LOCK: "sha256:" + "c" * 64, self.AUDIT: "sha256:" + "d" * 64}
+        )
+        producer = [
+            {
+                "kind": "placements",
+                "row": {"owner": "original-component-producer", "destination": path},
+            }
+            for path in (self.LOCK, self.AUDIT)
+        ]
+        renewal = {
+            "kind": "producer-renewal",
+            "path": "litai/samples/c",
+            "placed_by": "framework",
+            "action": action,
+            "outputs": [self.LOCK, self.AUDIT],
+            "before": before,
+            "after": after,
+        }
+        return [
+            {"owner": "framework", "effects": producer},
+            {"owner": "renewal", "effects": [renewal]},
+        ]
+
+    def test_bound_composite_apply_plans_with_the_bound_pairs(self):
+        from unittest import mock
+
+        from literate_ai.adapters import project_layout_composite_content as composite
+        from literate_ai.adapters import project_layout_content_step as module
+
+        class Planned(Exception):
+            pass
+
+        for action in ("current", "renew"):
+            with self.subTest(action):
+                steps = self.steps(action)
+                expected = module.renewed_producer_records(steps)
+                self.assertEqual(set(expected), {self.LOCK, self.AUDIT})
+                seen = []
+
+                def plan(*_args, seen=seen, **kwargs):
+                    seen.append(kwargs.get("producer_renewals"))
+                    raise Planned()
+
+                step = module.content_step(origin_provider=lambda: None)
+                with (
+                    mock.patch.object(composite, "plan_composite_content", plan),
+                    mock.patch.object(module, "_provider", lambda: object()),
+                    self.assertRaises(Planned),
+                ):
+                    step._apply_composite(
+                        Path("/nonexistent-root"),
+                        {"effects": [], "plan_identity": "sha256:" + "0" * 64},
+                        dict(module._DEFAULT_CHOICES),
+                        None,
+                        {"steps": steps},
+                    )
+                self.assertEqual(seen, [expected])
+
+    def test_composite_identity_binds_the_pairs(self):
+        from types import SimpleNamespace
+
+        from literate_ai.adapters import project_layout_content_step as module
+
+        composite = SimpleNamespace(record=lambda: {"schema": "x"})
+        choices = dict(module._DEFAULT_CHOICES)
+        unbound = module._composite_identity(composite, choices, [])
+        current = module._composite_identity(
+            composite,
+            choices,
+            [],
+            renewals=module.renewed_producer_records(self.steps("current")),
+        )
+        renewed = module._composite_identity(
+            composite,
+            choices,
+            [],
+            renewals=module.renewed_producer_records(self.steps("renew")),
+        )
+        self.assertEqual(len({unbound, current, renewed}), 3)
+        # No pairs bind nothing: the identity bytes are unchanged.
+        self.assertEqual(
+            module._composite_identity(composite, choices, [], renewals={}), unbound
+        )
 
 
 if __name__ == "__main__":
