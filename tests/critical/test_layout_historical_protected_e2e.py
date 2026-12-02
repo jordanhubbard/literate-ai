@@ -44,17 +44,23 @@ class EndToEndProtectedUpdateTests(_ProtectedRootFixture):
             # Surface the owner's own typed message (the result carries only
             # its code): re-enter the same recovery entry point.
             migration.recover_legacy_layout_migration(
-                self.root, metadata["plan_identity"], acknowledge=True)
-        self.assertEqual((result["status"], result["exit_status"]), ("compensated", 1),
-                         result)
-        self.assertEqual(result["error"]["code"], "project.layout.containment_incomplete")
+                self.root, metadata["plan_identity"], acknowledge=True
+            )
+        self.assertEqual(
+            (result["status"], result["exit_status"]), ("compensated", 1), result
+        )
+        self.assertEqual(
+            result["error"]["code"], "project.layout.containment_incomplete"
+        )
         self.assertEqual(manifest.read_bytes(), before)
         self.assertFalse((self.root / "litai/literate.project.json").exists())
         self.assertEqual(_census(self.journal), self.retained)
-        self.assertEqual(_census(self.root / "litai/.literate/framework-placement-x"),
-                         self.placement)
-        live = hp.v_journal_coordinate(hp.load_retention(self.root, self.coordination),
-                                       metadata["plan_identity"])
+        self.assertEqual(
+            _census(self.root / "litai/.literate/framework-placement-x"), self.placement
+        )
+        live = hp.v_journal_coordinate(
+            hp.load_retention(self.root, self.coordination), metadata["plan_identity"]
+        )
         self.assertFalse(os.path.lexists(live))
         hp.revalidate(hp.load_retention(self.root, self.coordination))
 
@@ -74,13 +80,11 @@ class EndToEndProtectedUpdateTests(_ProtectedRootFixture):
         state, plan, result = self.update()
         self.assertIn(state.state, {composer.CONTAINED, composer.NATIVE}, state)
         self.assertIn("historical_protects", plan)
-        self.assertEqual((plan["blockers"], plan["steps"], plan["applicable"]),
-                         ([], [], False), plan)
+        self.assertEqual(
+            (plan["blockers"], plan["steps"], plan["applicable"]), ([], [], False), plan
+        )
         self.assertIsNone(result)
         self.assertEqual(_census(self.journal), self.retained)
-
-
-
 
 
 class LaterAppliedVTests(_ProtectedRootFixture):
@@ -93,7 +97,6 @@ class LaterAppliedVTests(_ProtectedRootFixture):
     contained root owner (three-way template update) and APPLIES it with
     exit 0, Q intact and the first V's members admitted only through its
     witnessed members record; the FOLLOWING update is a clean no-op."""
-
 
     @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
     def test_later_template_change_commits_through_the_public_update(self):
@@ -129,14 +132,18 @@ class LaterAppliedVTests(_ProtectedRootFixture):
             mock.patch.object(updates, "_upstream_template", side_effect=upstream),
             mock.patch.object(publication, "_upstream_template", side_effect=upstream),
             mock.patch.object(
-                project, "FilesystemProjectUpdateAdapter",
+                project,
+                "FilesystemProjectUpdateAdapter",
                 side_effect=lambda: updates.FilesystemProjectUpdateAdapter(
-                    origin_provider=origin)),
+                    origin_provider=origin
+                ),
+            ),
         ):
             # The contained protecting root is CONTAINED: the layout stage is
             # a clean no-op and the public update reaches the contained owner.
-            self.assertEqual(composer.detect_layout_state(self.root).state,
-                             composer.CONTAINED)
+            self.assertEqual(
+                composer.detect_layout_state(self.root).state, composer.CONTAINED
+            )
             status, out, err = self.invoke("--apply")
             self.assertEqual(status, 0, out + err)
             result = json.loads(out)["result"]
@@ -146,7 +153,8 @@ class LaterAppliedVTests(_ProtectedRootFixture):
             self.assertEqual(_census(self.journal), self.retained)
             self.assertEqual(
                 _census(self.root / "litai/.literate/framework-placement-x"),
-                self.placement)
+                self.placement,
+            )
             hp.revalidate(hp.load_retention(self.root, self.coordination))
             # The FOLLOWING update: nothing upstream moved, nothing applied.
             status, out, err = self.invoke()
@@ -154,13 +162,20 @@ class LaterAppliedVTests(_ProtectedRootFixture):
             again = json.loads(out)["result"]
             self.assertEqual(again["mode"], "read-only-plan", again)
             rows = {row["path"]: row for row in again["framework"]["files"]}
-            self.assertIn(rows.get(relative, {}).get("classification", "unchanged"),
-                          {"unchanged", "already-current"}, rows.get(relative))
+            self.assertIn(
+                rows.get(relative, {}).get("classification", "unchanged"),
+                {"unchanged", "already-current"},
+                rows.get(relative),
+            )
             self.assertFalse(
-                [path for path, row in rows.items()
-                 if row.get("classification") not in ("unchanged", "already-current",
-                                                      "preserved-dynamic")],
-                rows)
+                [
+                    path
+                    for path, row in rows.items()
+                    if row.get("classification")
+                    not in ("unchanged", "already-current", "preserved-dynamic")
+                ],
+                rows,
+            )
         later = hp.admitted_v_names(hp.load_retention(self.root, self.coordination))
         for directory, names in first.items():
             self.assertLessEqual(set(names), set(later.get(directory, ())))

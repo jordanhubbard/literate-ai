@@ -1015,9 +1015,7 @@ def detect_layout_state(start: Path, *, declared: Sequence[str] = ()) -> LayoutS
             # the produced copies, BOTH manifests exist by design; an ACTIVE
             # anchored historical recovery still reports its anchored U.
             try:
-                historical = _historical_state(
-                    selected, layout_coordination(selected)
-                )
+                historical = _historical_state(selected, layout_coordination(selected))
             except (ProjectLayoutPlanError, OSError, ValueError):
                 historical = None
             if historical is not None and historical["active"] is not None:
@@ -1116,7 +1114,9 @@ def detect_layout_state(start: Path, *, declared: Sequence[str] = ()) -> LayoutS
                 legacy=_legacy_detail(exc),
             )
         if orphan is not None:
-            orphan = {key: value for key, value in orphan.items() if key != "historical"}
+            orphan = {
+                key: value for key, value in orphan.items() if key != "historical"
+            }
             return LayoutState(
                 RECOVERY_REQUIRED,
                 root,
@@ -3059,8 +3059,9 @@ def _children_reported(path: Path, reported: set, root: Path) -> list[str] | Non
     )
 
     # A4 (§7.3): a protecting U's exact Q rows are not foreign members.
-    names = sorted(name for name in os.listdir(path)
-                   if not retained_excluded(path / name))
+    names = sorted(
+        name for name in os.listdir(path) if not retained_excluded(path / name)
+    )
     prefix = path.relative_to(root).as_posix() + "/"
     if all(prefix + name in reported for name in names):
         return names
@@ -3304,7 +3305,9 @@ def _exact_v_members(root, selected, coordination, identities) -> dict:
             members.get(directory, set()).difference_update(names)
     exact = {}
     for directory, names in sorted(members.items()):
-        live = sorted(name for name in names if os.path.lexists(root / directory / name))
+        live = sorted(
+            name for name in names if os.path.lexists(root / directory / name)
+        )
         if live:
             exact[directory] = live
     return exact
@@ -3343,9 +3346,10 @@ def _archive_historical(root: Path, coordination, v_history: list) -> dict:
     result = archive_historical(
         root, coordination, v_committed=True, v_history_node=v_history
     )
-    if type(result) is not dict or result.get("retained", {}).get(
-        "location"
-    ) != "git-admin":
+    if (
+        type(result) is not dict
+        or result.get("retained", {}).get("location") != "git-admin"
+    ):
         _fail("recovery_conflict", "historical archival ended without its §7.5 proof")
     return {"archived": result["archived"], "retained": result["retained"]}
 
@@ -3396,8 +3400,10 @@ def recover_update_layout(
                 for row in historical["protecting"]
             ):
                 _fail("recovery_unavailable", "the historical recovery is complete")
-        if envelope is None and _exists(coordination.journal) and not (
-            historical is not None and historical["protecting"]
+        if (
+            envelope is None
+            and _exists(coordination.journal)
+            and not (historical is not None and historical["protecting"])
         ):
             # int15 (§7.3): owner journals without an envelope. Re-derived
             # under the layout lock; ``None`` (row-16 PARTIAL) falls through.

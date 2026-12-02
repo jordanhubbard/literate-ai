@@ -31,10 +31,20 @@ class ProtectedFullVPlanTests(_ProtectedRootFixture):
         manifest = (self.root / "literate.project.json").read_bytes()
         litai = _census(self.root / "litai")
         plan = self.plan_only()
-        self.assertTrue(plan["applicable"], json.dumps(
-            {"blockers": plan.get("blockers"),
-             "steps": [{k: row.get(k) for k in ("owner", "applicable", "blockers")}
-                       for row in plan["steps"]]}, indent=1, default=str))
+        self.assertTrue(
+            plan["applicable"],
+            json.dumps(
+                {
+                    "blockers": plan.get("blockers"),
+                    "steps": [
+                        {k: row.get(k) for k in ("owner", "applicable", "blockers")}
+                        for row in plan["steps"]
+                    ],
+                },
+                indent=1,
+                default=str,
+            ),
+        )
         self.assertIn("historical_protects", plan)
         framework = next(row for row in plan["steps"] if row["owner"] == "framework")
         token = framework["effects"][0]["token"]
@@ -82,8 +92,11 @@ class ProtectedFullVSafetyTests(_ProtectedRootFixture):
         with modeled_origin():
             try:
                 result = composer.apply_update_layout(
-                    self.root, plan["update_plan_identity"], decisions,
-                    steps=self.default_steps())
+                    self.root,
+                    plan["update_plan_identity"],
+                    decisions,
+                    steps=self.default_steps(),
+                )
             except ProjectLayoutPlanError as exc:
                 code = exc.code
             else:

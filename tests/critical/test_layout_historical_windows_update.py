@@ -40,21 +40,24 @@ class WindowsModelledProtectedUpdateTests(_ProtectedRootFixture):
         self.kernel = _ModelledWindowsKernel()
         # The state root (created private by the fixture) is the one
         # provably private parent; everything else is modelled foreign.
-        self.kernel.is_private_root = lambda path: hasattr(self, "base") and (
-            os.path.realpath(path) == os.path.realpath(self.base / "state"))
+        self.kernel.is_private_root = lambda path: (
+            hasattr(self, "base")
+            and (os.path.realpath(path) == os.path.realpath(self.base / "state"))
+        )
         context = native.modelled(self.kernel)
         context.__enter__()
         self.addCleanup(context.__exit__, None, None, None)
         for name, value in (
             ("_windows_lock_handoff", lambda: True),
-            ("_lock_file_identity",
-             lambda path: (os.lstat(path).st_dev, os.lstat(path).st_ino)),
+            (
+                "_lock_file_identity",
+                lambda path: (os.lstat(path).st_dev, os.lstat(path).st_ino),
+            ),
         ):
             patcher = mock.patch.object(migration, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         super().setUp()
-
 
     def test_protected_v_applies_through_native_custody_and_lock_handoff(self):
         from unittest import mock

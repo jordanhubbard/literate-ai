@@ -32,7 +32,6 @@ class ResidueDriftTests(_ProtectedRootFixture):
     re-proves the unit with its original owner's decoder before the move and
     refuses typed: nothing moves, the record and the drifted node stay."""
 
-
     def _crash_after_record(self):
         from unittest import mock
 
@@ -43,8 +42,9 @@ class ResidueDriftTests(_ProtectedRootFixture):
         original = migration._move_unit
 
         def crashing(source, target, row, *, namespace=None):
-            if (Path(source).is_relative_to(self.root / "litai")
-                    and "/future/" in str(target)):
+            if Path(source).is_relative_to(self.root / "litai") and "/future/" in str(
+                target
+            ):
                 raise _Crash(row["path"])
             return original(source, target, row, namespace=namespace)
 
@@ -66,8 +66,13 @@ class ResidueDriftTests(_ProtectedRootFixture):
         first, then by path), so no unit may legitimately move before the
         drifted one is reached: a regular file inside it, or (``regular``
         False and no file) the unit itself."""
-        first = sorted(units, key=lambda row: (
-            (self.root / row["path"] / "intent.json").exists(), row["path"]))[0]
+        first = sorted(
+            units,
+            key=lambda row: (
+                (self.root / row["path"] / "intent.json").exists(),
+                row["path"],
+            ),
+        )[0]
         unit = self.root / first["path"]
         if unit.is_file():
             return unit
@@ -91,7 +96,8 @@ class ResidueDriftTests(_ProtectedRootFixture):
         with modeled_origin():
             try:
                 result = composer.recover_update_layout(
-                    self.root, plan["update_plan_identity"], steps=self.default_steps())
+                    self.root, plan["update_plan_identity"], steps=self.default_steps()
+                )
             except ProjectLayoutPlanError as exc:
                 code = exc.code
             else:
@@ -99,33 +105,53 @@ class ResidueDriftTests(_ProtectedRootFixture):
                 # cannot compensate is a ``recovery_required`` ROW carrying
                 # its typed code; the result has no top-level error.
                 self.assertNotEqual(result.get("status"), "compensated", result)
-                self.assertEqual((result.get("status"), result.get("exit_status")),
-                                 ("recovery_required", 1), result)
-                rows = [row for row in result.get("compensation", ())
-                        if row.get("status") == "recovery_required"]
+                self.assertEqual(
+                    (result.get("status"), result.get("exit_status")),
+                    ("recovery_required", 1),
+                    result,
+                )
+                rows = [
+                    row
+                    for row in result.get("compensation", ())
+                    if row.get("status") == "recovery_required"
+                ]
                 self.assertEqual(len(rows), 1, result)
                 # The FIRST owner (reverse order) whose own re-proof covers
                 # the drifted residue refuses: the framework owner re-proves
                 # its rolled-back residue during its re-compensation, or the
                 # metadata owner's relocation re-proves it before the move.
                 owner, code = rows[0].get("owner"), rows[0].get("error")
-                self.assertIn((owner, code), {
-                    ("framework", "project.layout.framework_transaction_conflict"),
-                    ("metadata", "project.layout.recovery_conflict"),
-                    ("metadata", "project.layout.recovery_pending"),
-                }, result)
+                self.assertIn(
+                    (owner, code),
+                    {
+                        ("framework", "project.layout.framework_transaction_conflict"),
+                        ("metadata", "project.layout.recovery_conflict"),
+                        ("metadata", "project.layout.recovery_pending"),
+                    },
+                    result,
+                )
                 # Every owner before it re-compensated or never wrote.
-                before = result["compensation"][:result["compensation"].index(rows[0])]
-                self.assertTrue(all(row["status"] in ("compensated",
-                                                      "refused_before_write")
-                                    for row in before), result)
+                before = result["compensation"][: result["compensation"].index(rows[0])]
+                self.assertTrue(
+                    all(
+                        row["status"] in ("compensated", "refused_before_write")
+                        for row in before
+                    ),
+                    result,
+                )
         # Both branches: exactly the governing typed refusals. The metadata
         # relocation's own codes, or the framework owner's when its
         # re-compensation re-proves its own drifted rolled-back residue.
         self.assertIsInstance(code, str)
-        self.assertIn(code, {"project.layout.recovery_conflict",
-                             "project.layout.recovery_pending",
-                             "project.layout.framework_transaction_conflict"}, code)
+        self.assertIn(
+            code,
+            {
+                "project.layout.recovery_conflict",
+                "project.layout.recovery_pending",
+                "project.layout.framework_transaction_conflict",
+            },
+            code,
+        )
         # No move: litai and future are exactly as the crash left them
         # (plus the drift), and the record is unchanged.
         self.assertEqual(_nodes(self.root / "litai"), litai)
@@ -164,9 +190,13 @@ class ResidueDriftTests(_ProtectedRootFixture):
         mode = stat.S_IMODE(os.lstat(member).st_mode)
         # A POSIX ACL (version 2) granting a NAMED user read: USER_OBJ,
         # USER(uid), GROUP_OBJ, MASK, OTHER.
-        entries = [(0x01, (mode >> 6) & 7, 0xFFFFFFFF), (0x02, 4, os.getuid()),
-                   (0x04, (mode >> 3) & 7, 0xFFFFFFFF), (0x10, 4, 0xFFFFFFFF),
-                   (0x20, mode & 7, 0xFFFFFFFF)]
+        entries = [
+            (0x01, (mode >> 6) & 7, 0xFFFFFFFF),
+            (0x02, 4, os.getuid()),
+            (0x04, (mode >> 3) & 7, 0xFFFFFFFF),
+            (0x10, 4, 0xFFFFFFFF),
+            (0x20, mode & 7, 0xFFFFFFFF),
+        ]
         raw = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
         try:
             os.setxattr(member, "system.posix_acl_access", raw)
@@ -176,8 +206,10 @@ class ResidueDriftTests(_ProtectedRootFixture):
             raise
         self._resume_refuses(plan, record, units, member)
 
-    @unittest.skipUnless(os.name == "posix" and os.geteuid() == 0,
-                         "owner drift needs a second uid (root only)")
+    @unittest.skipUnless(
+        os.name == "posix" and os.geteuid() == 0,
+        "owner drift needs a second uid (root only)",
+    )
     def test_in_place_owner_drift_refuses_with_no_move(self):
         plan, record, units = self._crash_after_record()
         member = self._member(units)

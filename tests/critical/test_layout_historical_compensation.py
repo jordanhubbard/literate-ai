@@ -49,8 +49,9 @@ class ProtectedSuccessorCompensationTests(_ProtectedRootFixture):
         before = self._outside({})
         result = self._apply(plan, boom)
         self.assertTrue(seen["litai"], "no successor effect reached the shared litai")
-        self.assertEqual((result["status"], result["exit_status"]), ("compensated", 1),
-                         result)
+        self.assertEqual(
+            (result["status"], result["exit_status"]), ("compensated", 1), result
+        )
         statuses = {row["owner"]: row["status"] for row in result["compensation"]}
         self.assertEqual(statuses["metadata"], "compensated", result)
         self.assertEqual(statuses["framework"], "compensated", result)
@@ -72,8 +73,9 @@ class ProtectedSuccessorCompensationTests(_ProtectedRootFixture):
 
         def crashing(source, target, row, *, namespace=None):
             original(source, target, row, namespace=namespace)
-            if (Path(source).is_relative_to(self.root / "litai")
-                    and "/future/" in str(target)):
+            if Path(source).is_relative_to(self.root / "litai") and "/future/" in str(
+                target
+            ):
                 moved.append(row["path"])
                 raise _Crash(row["path"])
 
@@ -98,7 +100,8 @@ class ProtectedSuccessorCompensationTests(_ProtectedRootFixture):
 
         with modeled_origin():
             result = composer.recover_update_layout(
-                self.root, plan["update_plan_identity"], steps=self.default_steps())
+                self.root, plan["update_plan_identity"], steps=self.default_steps()
+            )
         self.assertEqual(result["status"], "compensated", result)
         self._assert_clean(before, litai, manifest, result)
 
@@ -121,11 +124,13 @@ class ProtectedSuccessorCompensationTests(_ProtectedRootFixture):
         # Never adopted, never moved; Q untouched; no relocation recorded.
         self.assertEqual(foreign.read_text(), "no decoder proves this\n")
         self.assertEqual(_census(self.journal), self.retained)
-        self.assertEqual(_census(self.root / "litai/.literate/framework-placement-x"),
-                         self.placement)
+        self.assertEqual(
+            _census(self.root / "litai/.literate/framework-placement-x"), self.placement
+        )
         self.assertFalse(self._residue_record(plan).exists())
-        self.assertEqual(composer.detect_layout_state(self.root).state,
-                         composer.RECOVERY_REQUIRED)
+        self.assertEqual(
+            composer.detect_layout_state(self.root).state, composer.RECOVERY_REQUIRED
+        )
 
 
 if __name__ == "__main__":

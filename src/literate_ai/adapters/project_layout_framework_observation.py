@@ -756,7 +756,10 @@ def prospective_framework_source_scope(predecessor, snapshot, context, live):
                 _fail("live member below the retained framework directory")
             nodes.pop(path)
             contents.pop(path, None)
-        if type(planned_directory_token(predecessor, framework, retained=True)) is not dict:
+        if (
+            type(planned_directory_token(predecessor, framework, retained=True))
+            is not dict
+        ):
             _fail("retained framework directory token required")
         return (
             nodes,

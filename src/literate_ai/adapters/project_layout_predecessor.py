@@ -315,9 +315,7 @@ def issue_predecessor(
     if retained_shared:
         if applied:
             _fail("an applied predecessor states no retained-shared directory")
-        claimed = (
-            set(created) | set(renamed) | set(removed) | set(rewritten or {})
-        )
+        claimed = set(created) | set(renamed) | set(removed) | set(rewritten or {})
         if previous is not None:
             from literate_ai.adapters.project_layout_planning import (
                 predecessor_created,
@@ -426,7 +424,9 @@ def predecessor_retained_shared(predecessor) -> dict:
     shared: dict = {}
     for link in reversed(chain):
         moved = (
-            set(link.created) | set(link.removed) | set(link.rewritten)
+            set(link.created)
+            | set(link.removed)
+            | set(link.rewritten)
             | set(link.renamed)
         )
         if moved & set(shared):

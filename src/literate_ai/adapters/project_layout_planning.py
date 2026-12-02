@@ -1189,9 +1189,7 @@ def observe_project_layout(
     }
     if not contained and any(
         unicodedata.normalize("NFC", name.casefold()) == "litai"
-        for name in {
-            path.split("/", 1)[0] for path in observed if path not in retained
-        }
+        for name in {path.split("/", 1)[0] for path in observed if path not in retained}
     ):
         _fail("target_occupied", "the litai target is already occupied or aliased")
     # The opening capture as observed (Q included): the closing stability

@@ -1445,11 +1445,14 @@ def _owned_stage_problem(journal: Path, staged: Path, data: bytes) -> str | None
         directory = native.open_node(journal, directory=True, code="recovery_conflict")
         try:
             _named, content, security = native.read_file(
-                directory, staged.name, maximum=_MAX_FILE_BYTES,
+                directory,
+                staged.name,
+                maximum=_MAX_FILE_BYTES,
                 code="recovery_conflict",
             )
-            native.require_private(security, code="recovery_conflict",
-                                   label=staged.name)
+            native.require_private(
+                security, code="recovery_conflict", label=staged.name
+            )
         finally:
             native.close(directory)
     except (HistoricalRecoveryError, OSError) as exc:
@@ -1507,7 +1510,8 @@ def _write_complete_or_absent(journal: Path, name: str, record: dict) -> None:
             descriptor = None
             live = os.lstat(staged) if os.path.lexists(staged) else None
             if live is not None and (live.st_dev, live.st_ino) == (
-                created.st_dev, created.st_ino
+                created.st_dev,
+                created.st_ino,
             ):
                 os.unlink(staged)
             raise
@@ -1586,7 +1590,9 @@ def _residue_units(
     shared = _shared_set(intent)
     units = set()
     for name in sorted(names):
-        full = "litai/" + canonical_relative_posix_path(name, label="residue").as_posix()
+        full = (
+            "litai/" + canonical_relative_posix_path(name, label="residue").as_posix()
+        )
         if full in shared:
             _fail(
                 "recovery_conflict",
@@ -1632,7 +1638,11 @@ def _residue_units(
         else:
             _fail("recovery_conflict", f"unrelocatable successor residue: {unit}")
         rows.append(
-            {"path": unit, "kind": kind, "node": [info.st_dev, info.st_ino, info.st_mode]}
+            {
+                "path": unit,
+                "kind": kind,
+                "node": [info.st_dev, info.st_ino, info.st_mode],
+            }
         )
     return rows
 
@@ -1756,7 +1766,9 @@ def _subtree(root: Path, unit: str) -> set[str]:
     if os.path.isdir(root / unit) and not os.path.islink(root / unit):
         for current, dirs, files in os.walk(root / unit):
             for child in [*dirs, *files]:
-                found.add((Path(current) / child).relative_to(root / "litai").as_posix())
+                found.add(
+                    (Path(current) / child).relative_to(root / "litai").as_posix()
+                )
     return found
 
 
@@ -1790,11 +1802,13 @@ def _relocate_residue(
     admitted = _residue_admitted(root, journal, intent, units)
     ordered = sorted(
         units,
-        key=lambda row: (os.path.lexists(root / row["path"] / "intent.json")
-                         or os.path.lexists(
-                             future / Path(row["path"]).relative_to("litai")
-                             / "intent.json"),
-                         row["path"]),
+        key=lambda row: (
+            os.path.lexists(root / row["path"] / "intent.json")
+            or os.path.lexists(
+                future / Path(row["path"]).relative_to("litai") / "intent.json"
+            ),
+            row["path"],
+        ),
     )
     for row in ordered:
         source = root / row["path"]
@@ -3422,8 +3436,9 @@ def _rollback(
         _flush(directory)
 
 
-def _restore_originals(root: Path, directory: Path, files: dict, edits: dict,
-                       namespace=None) -> None:
+def _restore_originals(
+    root: Path, directory: Path, files: dict, edits: dict, namespace=None
+) -> None:
     """The recorded originals' checks and inverse moves (``_rollback``'s own
     order: edits back, then every moved original back)."""
     for path, item in files.items():
@@ -3445,7 +3460,9 @@ def _restore_originals(root: Path, directory: Path, files: dict, edits: dict,
         if not backup_present and (not live_present or not staged_present):
             _fail("recovery_conflict", f"reference recovery cannot identify {path}")
         if backup_present and live_present == staged_present:
-            _fail("recovery_conflict", f"reference recovery found a collision at {path}")
+            _fail(
+                "recovery_conflict", f"reference recovery found a collision at {path}"
+            )
         node, data, mode = _file(backup if backup_present else live)
         if (node, _identity(data), mode) != (item["node"], item["from"], item["mode"]):
             _fail("recovery_conflict", f"original reference changed: {path}")
@@ -3527,7 +3544,9 @@ def _rollback_protected(
     states = set()
     for row in (record or {"units": []})["units"]:
         relative = row["path"].removeprefix("litai/")
-        if any(lock == relative or lock.startswith(relative + "/") for lock in lock_units):
+        if any(
+            lock == relative or lock.startswith(relative + "/") for lock in lock_units
+        ):
             states.add(_unit_node(root / row["path"]) is not None)
     if len(states) > 1:
         _fail(
@@ -3805,9 +3824,7 @@ def _recover_legacy_layout_migration(
             )
         # A3: on a protecting root THIS plan's journal is at its own
         # coordinate beside the retained singleton (unchanged elsewhere).
-        coordination, _retention = protected_coordination(
-            root, coordination, expected
-        )
+        coordination, _retention = protected_coordination(root, coordination, expected)
         journal, intent = _load_journal(coordination, expected)
         if intent["plan"]["project"] != str(root):
             _fail("recovery_conflict", "journal belongs to another worktree")
@@ -4072,9 +4089,7 @@ def completed_metadata_placement(root: Path) -> dict | None:
     ):
         _fail("recovery_conflict", "the placement does not bind this protection")
     if list(directory_node(journal)) != intent["journal_node"] or (
-        list(
-            directory_node(root / "litai" if shared is None else journal / "future")
-        )
+        list(directory_node(root / "litai" if shared is None else journal / "future"))
         != intent["future_node"]
     ):
         _fail("recovery_conflict", "completed placement directory node changed")
