@@ -449,6 +449,7 @@ def plan_composite_content(
     observation=None,
     materialized_at: str | None = None,
     replacement_candidates=(),
+    producer_renewals=None,
 ) -> CompositeContent:
     """Plan the composite content (see the module docstring). Raises the
     owners' typed errors; writes nothing.
@@ -456,7 +457,12 @@ def plan_composite_content(
     ``materialized_at``: the import provenance timestamp. The prospective plan
     fixes it once (now) and binds it in the provenance effect row; the native
     re-plan reuses exactly the bound value, so the post-image is a function of
-    the reviewed plan."""
+    the reviewed plan.
+
+    ``producer_renewals``: the Component producer pairs the renewal owner of
+    the same update binds (``renewed_producer_records``); the framework
+    classification keeps them producer-owned exactly as the contained
+    content owner does (never a catalog retirement)."""
     from datetime import UTC, datetime
 
     from literate_ai.application.project_updates import ProjectUpdateService
@@ -550,6 +556,8 @@ def plan_composite_content(
     def framework_adapter(**options):
         if observation is not None:
             options["_observation"] = observation
+        if producer_renewals:
+            options["_producer_renewals"] = dict(producer_renewals)
         return FilesystemProjectUpdateAdapter(
             origin_provider=origin_provider,
             protected_paths=protected,

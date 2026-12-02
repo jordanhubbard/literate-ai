@@ -25,11 +25,12 @@ The prospective plan is marked prospective (the mutator refuses it). Its
 identity binds the whole public plan, the choices and the selected effects.
 
 The renewal owner issues no predecessor: a Component lock/audit record it
-RENEWS in the same update is classified at the renewal row's recorded
-post-renewal identity (``renewed_producer_records``: joined exactly to the
-framework owner's original-component-producer placement rows), prospectively
-and natively alike, and is kept as producer-owned (``local-only``), never
-retired as untouched framework authority.
+RENEWS (or proves CURRENT) in the same update is classified at the renewal
+row's recorded post-renewal identity (``renewed_producer_records``: joined
+exactly to the framework owner's original-component-producer placement rows),
+prospectively and natively alike, contained and composite alike, and is kept
+as producer-owned (``local-only``), never retired as untouched framework
+authority.
 
 APPLY (successor; the composer holds L1 and L2): the owner re-plans NATIVELY
 after its predecessors published; the fresh plan's identity and effects must
@@ -326,9 +327,13 @@ def renewed_producer_records(steps) -> dict[str, tuple[str, str]]:
     ``destination`` of exactly one ORIGINAL-COMPONENT-PRODUCER placement row of
     the framework step of the same chain (the same join the renewal owner
     planned under, ``_producer_rows``), and must not be a successor consumer
-    the framework owner requires this owner to retire. ``current`` rows write
-    nothing and bind nothing (their records stay untouched framework
-    authority). ``steps`` are the planned StepPlans (``plan_after``) or the
+    the framework owner requires this owner to retire. A ``current`` row binds
+    its pair exactly the same way, at ``before == after``: the initializer's
+    current lock/audit pair is still exactly the original Component
+    producer's output (the producer's own check proved it current), never
+    untouched catalog authority, so the content owner keeps it (local-only)
+    and never retires it even when local equals the baseline and upstream
+    lacks it. ``steps`` are the planned StepPlans (``plan_after``) or the
     bound update plan's step dicts (``apply_bound``; the composer re-planned
     and identity-checked them). A malformed or ambiguous row refuses typed."""
     producer: dict[str, int] = {}
@@ -360,7 +365,10 @@ def renewed_producer_records(steps) -> dict[str, tuple[str, str]]:
             )
     out: dict[str, tuple[str, str]] = {}
     for effect in rows:
-        if effect.get("placed_by") != "framework" or effect.get("action") != "renew":
+        if effect.get("placed_by") != "framework" or effect.get("action") not in (
+            "renew",
+            "current",
+        ):
             continue
         outputs = effect.get("outputs")
         before, after = effect.get("before"), effect.get("after")
@@ -376,6 +384,7 @@ def renewed_producer_records(steps) -> dict[str, tuple[str, str]]:
                 _sha256_uri(before[path]) and _sha256_uri(after[path])
                 for path in outputs
             )
+            or (effect["action"] == "current" and before != after)
         ):
             raise ProjectLayoutPlanError(
                 "producer_renewal_binding_invalid",
@@ -594,7 +603,13 @@ def source_intelligence_gate(definition) -> tuple[tuple[dict, ...], dict | None]
 
 
 def _composite_identity(
-    composite, choices: dict, effects, pending=(), local_edits=None, placements=None
+    composite,
+    choices: dict,
+    effects,
+    pending=(),
+    local_edits=None,
+    placements=None,
+    renewals=None,
 ) -> str:
     return canonical_identity(
         {
@@ -603,7 +618,7 @@ def _composite_identity(
             "choices": choices,
             "effects": list(effects),
             "pending_qualification": list(pending),
-            **_local_record(local_edits, placements),
+            **_local_record(local_edits, placements, renewals),
         }
     ).uri
 
@@ -890,6 +905,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                         observation=observation,
                         materialized_at=_PROVENANCE.get(),
                         replacement_candidates=_replacement_candidates(planned),
+                        producer_renewals=renewals,
                     )
                     effects = tuple(effect_rows(list(composite.writes)))
                     observation.close()
@@ -902,11 +918,18 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                         return _local_edit_conflict_blocked(StepPlan, unresolved)
                     local_edits = _composite_local_edits(composite, placements)
                     identity = _composite_identity(
-                        composite, choices, effects, pending, local_edits, placements
+                        composite,
+                        choices,
+                        effects,
+                        pending,
+                        local_edits,
+                        placements,
+                        renewals,
                     )
 
                     composite_choices = dict(choices)
                     composite_placements = dict(placements)
+                    composite_renewals = dict(renewals)
 
                     def recompute(
                         private,
@@ -921,7 +944,13 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                             placements = composite_placements
                         mine = _composite_local_edits(private, placements)
                         return mine, _composite_identity(
-                            private, choices, effects, pending, mine, placements
+                            private,
+                            choices,
+                            effects,
+                            pending,
+                            mine,
+                            placements,
+                            composite_renewals,
                         )
 
                     _issue(composite, identity, recompute)
@@ -1115,6 +1144,10 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 if row.get("proof") == "provenance" and "bound" in row
             ]
             try:
+                # The bound renewal step's recorded producer pairs, exactly
+                # as the contained apply binds them (the live pair must
+                # already BE the recorded post-renewal identity).
+                renewals = renewed_producer_records((plan or {}).get("steps"))
                 composite = plan_composite_content(
                     root,
                     choices,
@@ -1125,6 +1158,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     replacement_candidates=_replacement_candidates(
                         (plan or {}).get("steps")
                     ),
+                    producer_renewals=renewals,
                 )
                 effects = effect_rows(list(composite.writes))
                 placements = local_edit_placements((plan or {}).get("steps"))
@@ -1135,6 +1169,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                     _live_pending(root),
                     _composite_local_edits(composite, placements),
                     placements,
+                    renewals,
                 ) != bound["plan_identity"] or effects != list(bound["effects"]):
                     raise ProjectLayoutPlanError(
                         "closure_changed",

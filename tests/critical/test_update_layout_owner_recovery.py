@@ -1074,6 +1074,81 @@ class GenuineLadderMixin(FrameworkLadderMixin):
     def _genuine(self):
         self.assertIn("samples/hello-component", self.roots)
 
+    def assert_producer_pair_kept(self, action):
+        """After a full continuation: the bound renewal row of the genuine
+        Component has ``action``; BOTH records exist with exactly the row's
+        recorded ``after`` bytes (never retired by the content owner), and the
+        ORIGINAL native producer checker (``prepare_component_lock`` +
+        ``operate_component_lock(check=True)``, the producer API the CLI
+        ``lock --check`` runs) reports the pair current under the live
+        project's own flavor roots."""
+        import hashlib
+
+        from literate_ai.adapters import component_lock_operations as operations
+        from literate_ai.adapters.component_lock_planning import (
+            FilesystemComponentLockPlanner,
+        )
+
+        (renewal,) = [
+            row for row in self.update_plan["steps"] if row["owner"] == "renewal"
+        ]
+        rows = [
+            effect
+            for effect in renewal["effects"]
+            if effect["path"] == "litai/samples/hello-component"
+            and effect["placed_by"] == "framework"
+        ]
+        self.assertEqual(len(rows), 1, renewal["effects"])
+        (row,) = rows
+        self.assertEqual(row["action"], action, row)
+        self.assertEqual(len(row["outputs"]), 2, row)
+        for path in row["outputs"]:
+            self.assertTrue((self.root / path).is_file(), path)
+            self.assertEqual(
+                "sha256:" + hashlib.sha256((self.root / path).read_bytes()).hexdigest(),
+                row["after"][path],
+            )
+        (content,) = [
+            row for row in self.update_plan["steps"] if row["owner"] == "content"
+        ]
+        for effect in content["effects"]:
+            self.assertNotIn(effect.get("path"), row["outputs"], effect)
+        component = self.root / row["path"]
+        definition = ProjectConfigurationStore(self.root).read().definition
+        with self._modeled(), ProjectConfigurationStore.layout_lock(self.root):
+            planner = FilesystemComponentLockPlanner()
+            roots = tuple(self.root / path for path in definition.flavor_roots)
+            prepared = operations.prepare_component_lock(
+                component,
+                target=row["target"],
+                flavors=(),
+                flavor_roots=roots,
+                planner=planner,
+            )
+            self.assertEqual(
+                sorted(
+                    path.relative_to(self.root).as_posix()
+                    for path in (
+                        operations.ComponentLockStore(prepared.component_root).path,
+                        operations.ComponentResolutionAuditStore(
+                            prepared.component_root, row["target"]
+                        ).path,
+                    )
+                ),
+                sorted(row["outputs"]),
+            )
+            report, status = operations.operate_component_lock(
+                prepared,
+                target=row["target"],
+                flavors=(),
+                flavor_roots=roots,
+                planner=planner,
+                check=True,
+                difference=False,
+            )
+        self.assertEqual(status, 0, report)
+        self.assertIs(report["current"], True, report)
+
 
 @unittest.skipUnless(os.name == "posix", "POSIX ladder fixture")
 class GenuineOwnerRecoveryTests(
@@ -1102,6 +1177,28 @@ class GenuineOwnerRecoveryTests(
             "native_close_records"
         ]
         self.assertTrue(any(name.startswith("retired-source/") for name in records))
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX ladder fixture")
+class CurrentGenuinePairContinuationTests(
+    OwnerRecoveryAssertions, GenuineLadderMixin, unittest.TestCase
+):
+    """Codex #12-1: the genuine starter pair is CURRENT (the initializer's own
+    producer output; local == baseline and the template lacks it). A full
+    continuation keeps BOTH records (the renewal row's ``current`` binding,
+    joined to the framework owner's original-component-producer placement),
+    never a catalog retirement, and the original checker reports them
+    current."""
+
+    STALE = False
+
+    def test_current_pair_full_continuation_keeps_both_records(self):
+        self.fresh_update()
+        self.assert_producer_pair_kept("current")
+        (content,) = [
+            row for row in self.update_plan["steps"] if row["owner"] == "content"
+        ]
+        self.assertTrue(content["applicable"], content)
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX ladder fixture")
@@ -1170,9 +1267,11 @@ class StandaloneUnderBoundFrameworkTests(
         from literate_ai.adapters.project_layout_lease import current_layout_lease
 
         self.fresh_update()
+        # Both renewed records are kept and valid under the ORIGINAL checker.
+        self.assert_producer_pair_kept("renew")
         # The bound renewal RENEWED the stale genuine pair; the content owner
         # of the same update keeps exactly those recorded after-images
-        # (producer-owned, local-only), never retires them.
+        # (producer-owned, preserved-dynamic), never retires them.
         (renewal,) = [
             row for row in self.update_plan["steps"] if row["owner"] == "renewal"
         ]

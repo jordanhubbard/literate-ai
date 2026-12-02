@@ -791,11 +791,13 @@ def _framework_classification(
     can retire when the current template no longer contains it.  Files outside those
     taxonomic roots retain the conservative identity-only behavior.
 
-    ``renewed``: the composer's renewal owner rewrites this exact record through the
-    original Component producer in the SAME update (its bound ``renew`` row).  That
-    record is not untouched authority even when the producer's output happens to equal
-    the baseline bytes: it is producer-owned, so it is kept (``local-only``), never
-    retired by the content owner that runs after the renewal.
+    ``renewed``: the composer's renewal owner binds this exact record to the original
+    Component producer in the SAME update (its bound ``renew`` row, or its ``current``
+    row: the producer's own check proved the pair is its current output).  That record
+    is not untouched authority even when it equals the baseline bytes: it is the
+    producer's project-specific output, so it is kept as ``preserved-dynamic`` (never
+    selected, never retired, never a local divergence that would change the
+    upstream-added adoption rule), exactly as a rendered dynamic file.
     """
 
     in_catalog = any(
@@ -804,7 +806,9 @@ def _framework_classification(
     if baseline is not None and upstream is None and in_catalog:
         if local is None:
             return ProjectUpdateClassification.ALREADY_CURRENT
-        if local == baseline and not renewed:
+        if renewed:
+            return ProjectUpdateClassification.PRESERVED_DYNAMIC
+        if local == baseline:
             return ProjectUpdateClassification.UPSTREAM_ONLY
         return ProjectUpdateClassification.LOCAL_ONLY
     return _classification(baseline, local, upstream)
