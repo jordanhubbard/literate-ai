@@ -7,16 +7,31 @@ Two groups:
   name is accepted, anything else refuses; the hint maps a refusal to None;
 * counter controls through the REAL composed route (real mediated roadmap
   unit, real documentation unit, real evidence owners) under LABELLED TEST
-  TRUST patched inside each test, as in ``test_documentation_authority_run``:
-  each listed closure input invalidates exactly its participants plus the
-  composition, an input outside every closure reuses everything, and a
-  conservative listing change re-executes ``P_D``. Nothing here is production
+  TRUST patched inside each test (``enter_test_trust(real_participant_gates=
+  True)``). Exactly these TEST overrides are in force, and nothing else:
+  - the pin-shape registry (``C_D`` and ``C_C`` registered), the reviewed
+    profile set and the external ``C_C`` TCB approval of the current bytes;
+  - ``production_residual_gate``: the REAL gate for ``P_R`` and ``P_D``
+    documents; a TEST gate (empty) for ``C_C`` documents only, because source
+    keeps ``composition-participant-residual`` open;
+  - ``production_key_purpose_gate``: a TEST gate (empty) for every
+    participant (the source gate stays closed until review);
+  - the stamp wall clock shifted by ``later_ns`` (+10 s), because fixtures
+    are younger than the racy margin;
+  - signing keys are the FIXED PUBLIC TEST SEED fixture files in a temporary
+    directory: fixture credentials only, never operator, development-key or
+    K0 provisioning.
+  Each listed closure input invalidates exactly its participants plus the
+  composition; the toolchain/policy flips (served stdlib, runtime target,
+  ``C_D`` and ``C_C`` contract bytes) force execution or no reuse; an input
+  outside every closure reuses everything. Nothing here is production
   evidence, and every source approval set stays EMPTY.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from contextlib import ExitStack
@@ -37,6 +52,14 @@ from tests.support.development_evidence_fixtures import (
 from tests.support.documentation_authority_fixtures import TestTrust
 
 COMPOSITION = "documentation-authority"
+
+
+def canonical_documentation_identity(document):
+    from literate_ai.contracts.identity import canonical_identity
+
+    return canonical_identity(document())
+
+
 R, D = contract.ROADMAP_COORDINATE, contract.DOCUMENTATION_COORDINATE
 
 
@@ -182,7 +205,7 @@ class CompositionInvalidationCounterTests(ComposedTestCase):
         # the project-root listing is the same in every run.
         (self.root / "other").mkdir()
         (self.root / "other" / "notes.txt").write_text("v1\n")
-        self.labelled_test_trust()
+        self.labelled_test_trust(real_participant_gates=True)
         cold = self.run_once()
         self.assertTrue(cold.accepted, cold.reason)
         self.assertEqual(cold.verdict, "pass")
@@ -227,6 +250,71 @@ class CompositionInvalidationCounterTests(ComposedTestCase):
         self.assertTrue(result.accepted, result.reason)
         self.assertNotEqual(result.sources[D], "reuse")
         self.assertNotEqual(result.sources[COMPOSITION], "reuse")
+
+    def test_served_stdlib_flip_forces_documentation_execution(self):
+        """A served stdlib module observed changed (its ``lstat`` stamp under
+        the runtime anchor) is RUN. The host runtime itself is never written:
+        the flip is injected at the observation boundary only, and only for
+        runtime-anchored ``.py`` coordinates (the served stdlib)."""
+        from literate_ai.adapters import documentation_stamps as stamps
+
+        original = stamps._observe
+        flipped = []
+
+        def observe(anchor, relative):
+            value = original(anchor, relative)
+            if os.fspath(anchor) == "/" and relative.endswith(".py"):
+                flipped.append(relative)
+                return (*value[:5], value[5] + 1, value[6])
+            return value
+
+        with mock.patch.object(stamps, "_observe", observe):
+            result = self.run_once()
+        self.assertTrue(flipped, "no served stdlib coordinate was stamped")
+        self.assertEqual(result.sources[D], "run", result.sources)
+        self.assertNotEqual(result.sources[COMPOSITION], "reuse")
+
+    def test_runtime_target_flip_never_reuses(self):
+        from literate_ai.contracts.identity import canonical_identity
+
+        original = run_module.documentation_target_identity
+
+        def other_runtime(executable):
+            return canonical_identity({"flipped-runtime": original(executable).uri})
+
+        with mock.patch.object(
+            run_module, "documentation_target_identity", other_runtime
+        ):
+            result = self.run_once()
+        self.assertNotEqual(result.sources.get(D), "reuse", result.sources)
+        self.assertNotEqual(result.sources.get(COMPOSITION), "reuse")
+
+    def test_documentation_contract_byte_change_never_reuses(self):
+        original = run_module.documentation_consumer_contract_document
+
+        def changed():
+            return {**original(), "review-bundle-counter": "C_D byte change"}
+
+        with mock.patch.object(
+            run_module, "documentation_consumer_contract_document", changed
+        ):
+            self.assertNotEqual(
+                run_module.documentation_consumer_identity(),
+                canonical_documentation_identity(original),
+            )
+            result = self.run_once()
+        self.assertNotEqual(result.sources.get(D), "reuse", result.sources)
+        self.assertNotEqual(result.sources.get(COMPOSITION), "reuse")
+
+    def test_composition_contract_byte_change_never_reuses(self):
+        original = run_module.composition_contract_document
+
+        def changed():
+            return {**original(), "review-bundle-counter": "C_C byte change"}
+
+        with mock.patch.object(run_module, "composition_contract_document", changed):
+            result = self.run_once()
+        self.assertNotEqual(result.sources.get(COMPOSITION), "reuse", result.sources)
 
     def test_unregistered_shapes_never_reuse_after_a_warm_run(self):
         # Back to the SOURCE registry and approval set inside labelled trust.

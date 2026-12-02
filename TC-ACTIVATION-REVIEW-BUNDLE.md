@@ -73,25 +73,54 @@ coverage: an omission is `composition-snapshot-incomplete`, a disagreement
 non-current participant, a snapshot mismatch, an open composition residual,
 an unapproved TCB.
 
-## 3. Counter evidence (focused, labelled TEST trust; not production evidence)
+## 3. Counter evidence (focused, labelled TEST trust; DEV only, not production evidence)
 
-Real composed route (real mediated roadmap unit, real documentation unit,
-real owners; registry/approval patched INSIDE each test only).
+**Correction (after Codex review of a6bc695f2).** The earlier text said only
+the registry and approval were patched. That was incomplete. The counters run
+the real mediated roadmap unit, the real documentation unit and the real
+evidence owners UNDER these TEST overrides, entered by
+`enter_test_trust` (`tests/support/documentation_authority_fixtures.py`)
+inside each test:
 
-Existing (`tests/critical/test_documentation_authority_run.py`): warm = all
-reuse with no `P_D` child, listing or documentation open; release policy =>
-{R, C}; ordinary document => {D, C}; shared queue => {R, D, C}; mutation after
-owner checks never publishes a mixed composition; shared change between
-decisions => snapshot mismatch; forged catalog/pointer never skips;
-interrupted publication => later miss; concurrent producers converge;
-deadline expiry per phase.
+| Override | run5 (a6bc695f2) counters | counters from this batch |
+|---|---|---|
+| `REGISTERED_PIN_SHAPES` + `C_D`, `C_C` | patched | patched |
+| `REVIEWED_COMPOSITION_PROFILES`, `REVIEWED_TCB_APPROVALS` (exact current TCB bytes) | patched | patched |
+| `production_residual_gate` | `test_gate` (EMPTY for every participant) | REAL gate for `P_R` and `P_D`; `test_gate` (EMPTY) for `C_C` documents only (source keeps `composition-participant-residual` open) |
+| `production_key_purpose_gate` | `test_key_gate` (EMPTY) | `test_key_gate` (EMPTY) — explicit TEST exception; the source gate stays closed |
+| stamp wall clock | `later_ns` (+10 s; fixtures are younger than the racy margin) | same |
+| signing keys | FIXED PUBLIC TEST SEED fixture files in a temporary directory | same |
 
-New (`tests/critical/test_tc_activation_counters.py`):
+The fixed public test seed files are FIXTURE CREDENTIALS only: they are not
+operator provisioning, not the ADR 0078 development key and not K0, and they
+sign only into a temporary store.
+
+Existing (`tests/critical/test_documentation_authority_run.py`, test gates):
+warm = all reuse with no `P_D` child, listing or documentation open; release
+policy => {R, C}; ordinary document => {D, C}; shared queue => {R, D, C};
+mutation after owner checks never publishes a mixed composition; shared
+change between decisions => snapshot mismatch; forged catalog/pointer never
+skips; interrupted publication => later miss; concurrent producers converge;
+deadline expiry per phase. `test_documentation_native_mediation.py`
+`RealGateComposedTests` / `ProductionRunnerTests` already use the real
+participant gates.
+
+New (`tests/critical/test_tc_activation_counters.py`, REAL participant gates
+from this batch on; baseline cold run + warm all-reuse in every test):
 - agent skill change => {R reuse, D run, C run};
 - new linked document (listing + bytes) => {R reuse, D run, C run};
 - change in a directory outside every closure => all reuse, nothing published;
 - new project-root entry => `P_D` and `P_C` never reuse (conservative held
   root listing for the skill's link);
+- **served-stdlib flip** (a runtime-anchored `.py` stamp observed changed;
+  injected at the `lstat` observation boundary, the host runtime is never
+  written) => `P_D` RUN, `P_C` not reused;
+- **runtime-target flip** (`documentation_target_identity` yields another
+  runtime's `T`) => `P_D` and `P_C` never reuse;
+- **`C_D` contract byte change** (the consumer contract document gains a
+  field, so its canonical identity changes) => `P_D` and `P_C` never reuse;
+- **`C_C` contract byte change** (same, composition contract) => `P_C` never
+  reused;
 - after a warm run, the SOURCE registry and EMPTY approval set => `P_D`/`P_C`
   never reuse and nothing of theirs is published;
 - configuration field: absent/null => None; a defined name is held but the
@@ -99,12 +128,13 @@ New (`tests/critical/test_tc_activation_counters.py`):
   refuse (`development_evidence.composition_profile_invalid`) in both the
   hint reader and the full loader; the hint maps a refusal to canonical.
 
-Not yet covered by a counter (reviewer to decide whether required before
-activation): a served-stdlib byte change and a runtime-target change for
-`P_D` (both fold into `T`/served closure, so they are RUN by construction of
-the signed binding, but no test flips them on the real route); `C_D` /
-`C_C` contract byte change (trust scoped to the old workflow => not
-configured => RUN).
+Limits of these counters (stated, not hidden): the stdlib flip is an
+observation-boundary injection (a real stdlib write would mutate the shared
+reviewed runtime); the target and contract flips are identity substitutions
+in the TEST process (a real new runtime or contract edit is a different
+binary or source byte, which these model by its identity only); the
+key-purpose gate and the `C_C` residual gate are TEST gates; all of it is
+DEV evidence under fixture credentials.
 
 ## 4. Configuration (implemented in this batch)
 
@@ -152,3 +182,4 @@ the consolidated TC batch after review of the drift since the last re-pin on thi
 (gate_attempts, installed_e2e_gate, project_validation, cli/project,
 cli/dispatch, development_evidence_configuration, documentation_authority_run,
 contracts/documentation_composition), together with any R2-line drift.
+- Proposed ADR 0081 amendment for the optional field: `ADR-0081-AMENDMENT-COMPOSITION-PROFILE.md` (for review; ADR text unchanged).
