@@ -274,7 +274,7 @@
         "selected": 7,
         "skipped": 0
       },
-      "report_sha256": "4fa168d9dc0d8ac528a790b08e08cbe9230dbdc252f7c33d7c3e59163c3476b3",
+      "report_sha256": "fefb391f25f54627218c8acc504dc51c041bf48bba31258a3de9fbc7d557375d",
       "outcomes": [
         {
           "annotation_identity": null,
@@ -325,7 +325,12 @@
           "status": "passed",
           "test_key": "tests.smoke.test_nonhost_lock_health.NonhostLockHealthTests.test_substituted_target_does_not_find_another_audit"
         }
-      ]
+      ],
+      "revalidation": {
+        "source_commit": "864b931d98e030d1f0c57ce8285d1e4d5f9d4c40",
+        "reason": "The initial seven lock-health controls preceded the layout production repair. Re-ran them on the committed repaired source so the final runtime files are exercised together.",
+        "preceding_report_sha256": "4fa168d9dc0d8ac528a790b08e08cbe9230dbdc252f7c33d7c3e59163c3476b3"
+      }
     }
   ],
   "initial_failure": {
