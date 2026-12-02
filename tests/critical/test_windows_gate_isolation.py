@@ -3,14 +3,49 @@
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from literate_ai.adapters._processes import run_with_tree_kill
+
+# Main run 46965714638 deleted this test's temp directory after the watchdog
+# had killed the child and poll() had observed the exit. Windows still
+# returned WinError 32, then WinError 5, on the directory. Retry only those
+# two errors, and only while every owned process is already dead.
+_LOCKED_DIRECTORY_SECONDS = 2.0
+_LOCKED_DIRECTORY_WINERRORS = frozenset({32, 5})
+
+
+def _delete_after_owned_exit(
+    path: Path,
+    processes: list[subprocess.Popen],
+    close: Callable[[subprocess.Popen], None],
+) -> None:
+    if any(process.poll() is None for process in processes):
+        raise AssertionError("owned process is still running")
+    for process in processes:
+        close(process)
+    deadline = time.monotonic() + _LOCKED_DIRECTORY_SECONDS
+    while True:
+        try:
+            shutil.rmtree(path)
+            return
+        except OSError as exc:
+            winerror = getattr(exc, "winerror", None)
+            if winerror not in _LOCKED_DIRECTORY_WINERRORS:
+                raise
+            if any(process.poll() is None for process in processes):
+                raise AssertionError("owned process is still running") from None
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
 
 
 class WindowsGateIsolationTests(unittest.TestCase):
@@ -69,14 +104,15 @@ class WindowsGateIsolationTests(unittest.TestCase):
         self.assertIn("--environment", result.stdout)
 
     def test_whole_script_watchdog_cancels_its_real_child(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+        directory = Path(tempfile.mkdtemp())
+        processes = []
+        try:
+            root = directory
             marker = root / "started"
             program = (
                 "from pathlib import Path; import time; "
                 f"Path({str(marker)!r}).write_text('started'); time.sleep(60)"
             )
-            processes = []
             popen = subprocess.Popen
 
             def start(*args, **kwargs):
@@ -98,6 +134,63 @@ class WindowsGateIsolationTests(unittest.TestCase):
             self.assertEqual(marker.read_text(), "started")
             self.assertTrue(processes)
             self.assertTrue(all(process.poll() is not None for process in processes))
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+            if any(process.poll() is None for process in processes):
+                raise AssertionError("owned process is still running")
+            _delete_after_owned_exit(
+                directory, processes, self.gate._close_exited_process
+            )
+
+    def test_teardown_rejects_a_live_owned_process(self):
+        process = Mock()
+        process.poll.return_value = None
+        remove = Mock()
+        with patch.object(shutil, "rmtree", remove):
+            with self.assertRaisesRegex(AssertionError, "still running"):
+                _delete_after_owned_exit(Path("unused"), [process], Mock())
+        remove.assert_not_called()
+
+    def test_teardown_retries_only_windows_share_errors_after_exit(self):
+        process = Mock()
+        process.poll.return_value = 124
+        locked = OSError("locked")
+        locked.winerror = 32
+        denied = OSError("denied")
+        denied.winerror = 5
+        other = OSError("other")
+        other.winerror = 2
+        calls = {"count": 0}
+
+        def remove(_path):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise locked
+            if calls["count"] == 2:
+                raise denied
+
+        with patch.object(shutil, "rmtree", remove):
+            _delete_after_owned_exit(Path("unused"), [process], Mock())
+        self.assertEqual(calls["count"], 3)
+
+        def remove_other(_path):
+            raise other
+
+        with patch.object(shutil, "rmtree", remove_other):
+            with self.assertRaises(OSError) as caught:
+                _delete_after_owned_exit(Path("unused"), [process], Mock())
+        self.assertEqual(caught.exception.winerror, 2)
+
+        def remove_while_alive(_path):
+            process.poll.return_value = None
+            raise locked
+
+        with patch.object(shutil, "rmtree", remove_while_alive):
+            with self.assertRaisesRegex(AssertionError, "still running"):
+                _delete_after_owned_exit(Path("unused"), [process], Mock())
 
     def test_whole_script_watchdog_preserves_success_and_original_arguments(self):
         with tempfile.TemporaryDirectory() as directory:

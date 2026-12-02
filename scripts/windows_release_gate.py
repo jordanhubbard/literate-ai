@@ -199,6 +199,31 @@ def _gate_child_command(argv: list[str]) -> list[str]:
     ]
 
 
+def _close_exited_process(process: subprocess.Popen) -> None:
+    """Drop handles that keep a Windows working directory after the process exits.
+
+    The process object holds the current-directory reference until its handle
+    is closed. ``poll()`` can already show the exit code while that handle is
+    still open, and ``RemoveDirectory`` then returns WinError 32.
+    """
+
+    if process.poll() is None:
+        return
+    for stream in (process.stdin, process.stdout, process.stderr):
+        if stream is not None:
+            stream.close()
+    handle = getattr(process, "_handle", None)
+    if handle is None:
+        return
+    close = getattr(handle, "Close", None)
+    if close is not None:
+        try:
+            close()
+        except OSError:
+            pass
+    process._handle = None
+
+
 def _run_with_budget(
     argv: list[str] | None = None,
     *,
@@ -242,6 +267,7 @@ def _run_with_budget(
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=5)
+                _close_exited_process(process)
         finally:
             owner.release()
 
