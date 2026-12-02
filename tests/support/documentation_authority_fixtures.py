@@ -268,18 +268,20 @@ def composed_project_files(root: Path) -> Path:
 
 
 def documentation_project(root: Path):
-    from types import SimpleNamespace
+    """The REAL loaded project (documentation root ``docs``, skill
+    ``SKILL.md``), carrying its held configuration snapshot: the composed
+    ``P_D`` binds its interpretation to exactly those definition bytes."""
+    from literate_ai.projects import load_project
 
-    return SimpleNamespace(
-        root=root,
-        roots=lambda _kind: (root / "docs",),
-        agent_skill=root / "SKILL.md",
-        definition=SimpleNamespace(
-            agent_skill="SKILL.md",
-            framework_directory=None,
-            project_id=bound_project_id(),
-        ),
-    )
+    project = load_project(Path(root))
+    if (
+        project.roots("documentation") != (project.root / "docs",)
+        or project.definition.agent_skill != "SKILL.md"
+        or project.definition.framework_directory is not None
+        or project.definition.project_id != bound_project_id()
+    ):
+        raise AssertionError("documentation fixture definition drifted")
+    return project
 
 
 def roadmap_bridge(root: Path, *, toolchain=None):

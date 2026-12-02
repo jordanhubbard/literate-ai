@@ -43,9 +43,11 @@ import json
 import os
 import platform
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -91,6 +93,10 @@ from .documentation_composition import (
     prepublication_boundary,
     select_documentation_participant,
 )
+
+# Loaded with the composed operation so the production residual gate can
+# consult the reviewed scoped C_C closure without importing anything itself.
+from .documentation_composition_gate import composition_gate_closure  # noqa: F401
 from .documentation_stamps import (
     StampCatalog,
     StampUnavailable,
@@ -590,6 +596,10 @@ class _Held:
 
     It is attached exactly once (the original); a second attach refuses. The
     scope rechecks it and releases it (with every stack it owns) once.
+
+    Only its ORIGINAL owner (the process and thread that created it, inside
+    the operation) releases it; a foreign release is refused and changes
+    nothing, so the owner's custody stays held.
     """
 
     def __init__(self, name: str) -> None:
@@ -597,6 +607,8 @@ class _Held:
         self._check: Callable[[], None] | None = None
         self._releases: list[Callable[[], None]] = []
         self._released = False
+        self._pid = os.getpid()
+        self._thread = threading.get_ident()
 
     def attach(self, check: Callable[[], None]) -> None:
         if self._check is not None:
@@ -617,6 +629,8 @@ class _Held:
     def release(self) -> None:
         if self._released:
             return
+        if self._pid != os.getpid() or self._thread != threading.get_ident():
+            raise CompositionUnknown(f"capability_release_foreign:{self.name}")
         self._released = True
         failures = []
         for release in reversed(self._releases):
@@ -770,6 +784,11 @@ class _Progress:
     executed: bool = False
     sources: dict[str, str] = field(default_factory=dict)
     published: list[str] = field(default_factory=list)
+    # Participant pins the owner ADMITTED in this operation under its
+    # production gates: a SKIP (an empty residual and key-purpose gate held at
+    # the trusted tail) or a publication (both gates empty before signing).
+    # The scoped C_C gate closure reads only this record (TC-R1R3).
+    admitted: dict[str, str] = field(default_factory=dict)
     documentation: Any = None
     roadmap: Any = None
 
@@ -975,6 +994,7 @@ def _roadmap(
         held.attach(observation.require_current)
         progress.sources[ROADMAP_COORDINATE] = "reuse"
         documents = observation.documents
+        progress.admitted[ROADMAP_COORDINATE] = documents.pin.identity.uri
         result = observation.result
         if result is None:
             # The zero-child selection executed nothing. Its documents' S is
@@ -1014,6 +1034,9 @@ def _roadmap(
         )
         if production.published:
             progress.published.append(ROADMAP_COORDINATE)
+            progress.admitted[ROADMAP_COORDINATE] = (
+                production.documents.pin.identity.uri
+            )
         if not ran:
             raise CompositionUnknown(f"participant_unknown:roadmap:{production.reason}")
         observation = ran[-1]
@@ -1137,6 +1160,38 @@ def _documentation_candidate(project, *, common, target, anchors, ledger, hold):
     return OwnedStampCandidate(pin.identity.uri, catalog, catalog.identity), documents
 
 
+def _definition_binding(project) -> tuple[str, str]:
+    """(closure label, content identity) of the definition bytes the caller's
+    project INTERPRETS; a project without its held snapshot is Unknown."""
+
+    snapshot = getattr(project, "_snapshot", None)
+    if snapshot is None:
+        raise CompositionUnknown("participant_unknown:documentation:definition_unbound")
+    root = Path(os.path.abspath(project.root))
+    relative = Path(os.path.abspath(snapshot.manifest_path)).relative_to(root)
+    return "definition:" + relative.as_posix(), snapshot.content_identity.uri
+
+
+def _definition_bound(project, documents) -> bool:
+    """Whether a reuse candidate's pinned definition is the caller's.
+
+    ``P_D`` pins the definition bytes it interpreted into its held closure
+    (``bind_definition``); its stamps then prove the CURRENT file is those
+    bytes. A reuse is sound only when the caller interprets the same bytes,
+    at the same location; anything else, or an unreadable record, is a miss.
+    """
+
+    label, identity = _definition_binding(project)
+    try:
+        inputs = json.loads(documents.manifests_bytes)["data"]["inputs"]
+        recorded = [
+            ident for labels, ident in inputs if any(item == label for item in labels)
+        ]
+    except (ValueError, KeyError, TypeError):
+        return False
+    return recorded == [identity]
+
+
 def _documentation(
     scope,
     project,
@@ -1158,6 +1213,9 @@ def _documentation(
     )
     from .roadmap_unit import _package_root
 
+    # The caller's interpretation must be bound to its held definition bytes
+    # (refused here, before any capability is taken, when it cannot be).
+    _definition_binding(project)
     held = scope.adopt(DOCUMENTATION_COORDINATE, _Held(DOCUMENTATION_COORDINATE))
     target = documentation_target_identity(runtime_executable)
     custody: list = []
@@ -1208,6 +1266,12 @@ def _documentation(
         # A candidate naming another pin than the documents it carries never
         # decides anything: RUN.
         selection = type(selection)("run", "candidate_pin_mismatch")
+    if selection.action == "reuse_candidate" and not _definition_bound(
+        project, candidate_documents
+    ):
+        # The candidate's verdict was computed for another interpretation of
+        # the project definition than the caller's: RUN.
+        selection = type(selection)("run", "candidate_definition_mismatch")
     if selection.action == "reuse_candidate":
         capability = _StampCapability(candidate.catalog, anchors, ledger, custody)
         subject = json.loads(candidate_documents.subject_bytes)
@@ -1235,6 +1299,9 @@ def _documentation(
             held.attach(lambda: capability.verify("currentness"))
             progress.sources[DOCUMENTATION_COORDINATE] = "reuse"
             documents, result = candidate_documents, outcome
+            progress.admitted[DOCUMENTATION_COORDINATE] = (
+                candidate_documents.pin.identity.uri
+            )
         else:
             failure = owner._release(operation)
             for item in (closed, failure):
@@ -1280,6 +1347,7 @@ def _documentation(
                 adopt=adopt,
                 mediation=True,
                 adopt_mediation=adopt_mediation,
+                bind_definition=True,
             )
             ran.append(observed)
             built = None
@@ -1348,6 +1416,9 @@ def _documentation(
         )
         if production.published:
             progress.published.append(DOCUMENTATION_COORDINATE)
+            progress.admitted[DOCUMENTATION_COORDINATE] = (
+                production.documents.pin.identity.uri
+            )
         if not ran:
             raise CompositionUnknown(
                 f"participant_unknown:documentation:{production.reason}"
@@ -1497,41 +1568,97 @@ def _operate(
     )
 
 
+def composition_subject_bytes(composition) -> bytes:
+    """``P_C``'s S: the exact canonical subject of one composition record."""
+
+    return canonical_json_bytes(
+        {
+            "schema": COMPOSITION_SUBJECT_SCHEMA,
+            "contract": composition_consumer_identity().uri,
+            "status": composition.status,
+            "participants": [list(item) for item in composition.participants],
+            "shared": [list(item) for item in composition.shared],
+        }
+    )
+
+
+def composition_documents(
+    pin: Pin,
+    composition,
+    *,
+    project_id: str,
+    manifests_bytes: bytes,
+    journal_bytes: bytes | None,
+) -> owner.BoundUnitDocuments:
+    """``P_C``'s documents for one composition record (decision and producer)."""
+
+    return _documents(
+        pin,
+        composition_consumer_identity(),
+        composition_target_identity(),
+        project_id=project_id,
+        revision=canonical_identity({"composition": pin.identity.uri}),
+        subject_bytes=composition_subject_bytes(composition),
+        manifests_bytes=manifests_bytes,
+        journal_bytes=journal_bytes,
+        residuals=COMPOSITION_RESIDUALS_KEPT,
+        suite="documentation-authority-composition",
+    )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class CompositionGateProof:
+    """The in-process facts the scoped ``C_C`` gate closure checks (TC-R1R3).
+
+    Set ONLY around ``P_C``'s own decision and producer calls of one live
+    operation: the live scope, its exact composition record, and the
+    participant pins the owner admitted in that operation under its
+    production gates. It grants nothing: the closure re-derives the subject,
+    the pin and the TCB from it and still needs the reviewed records
+    (``documentation_composition_approval``), which are EMPTY.
+    """
+
+    scope: Any
+    composition: Any
+    admitted: tuple[tuple[str, str], ...]
+    # The ledger phase the closure's own TCB reads are charged to.
+    phase: str
+
+
+_COMPOSITION_GATE_PROOF: ContextVar[CompositionGateProof | None] = ContextVar(
+    "literate_ai_composition_gate_proof", default=None
+)
+
+
+def composition_gate_proof() -> CompositionGateProof | None:
+    """The proof of the ``P_C`` decision or publication now in progress."""
+
+    return _COMPOSITION_GATE_PROOF.get()
+
+
 def _publish_composition(
     scope, composition, pins, *, common, revision, ledger, hooks, progress
 ):
     """Decide ``P_C``; on a miss publish it through the producer (PASS only)."""
 
     pin = composition_pin(pins)
-    contract = composition_consumer_identity()
-    subject = canonical_json_bytes(
-        {
-            "schema": COMPOSITION_SUBJECT_SCHEMA,
-            "contract": contract.uri,
-            "status": composition.status,
-            "participants": [list(item) for item in composition.participants],
-            "shared": [list(item) for item in composition.shared],
-        }
-    )
-    target = composition_target_identity()
 
     def documents(journal):
-        return _documents(
+        return composition_documents(
             pin,
-            contract,
-            target,
+            composition,
             project_id=common["project_id"],
-            revision=canonical_identity({"composition": pin.identity.uri}),
-            subject_bytes=subject,
             manifests_bytes=tcb,
             journal_bytes=journal,
-            residuals=COMPOSITION_RESIDUALS_KEPT,
-            suite="documentation-authority-composition",
         )
 
     tcb = _charged(ledger, "composition", "composition", _tcb_document, ledger)
+    admitted = tuple(sorted(progress.admitted.items()))
     observation = _CompositionObservation(documents(None), scope, composition)
     stack, operation = ExitStack(), ExitStack()
+    token = _COMPOSITION_GATE_PROOF.set(
+        CompositionGateProof(scope, composition, admitted, "decision")
+    )
     try:
         decision = _charged(
             ledger,
@@ -1547,6 +1674,8 @@ def _publish_composition(
     except BaseException as exc:
         owner._release_under(exc, stack, operation)
         raise
+    finally:
+        _COMPOSITION_GATE_PROOF.reset(token)
     for item in (owner._release(stack), owner._release(operation)):
         if item is not None and not owner._expected(item):
             raise item
@@ -1558,32 +1687,50 @@ def _publish_composition(
     publishing = _CompositionObservation(
         documents(canonical_json_bytes({"in_process": True})), scope, composition
     )
-    production = _charged(
-        ledger,
-        "composition",
-        "prepublication",
-        owner.produce_in_operation,
-        shape=owner.COMPOSITION_PIN_SHAPE,
-        operation=None,
-        run_unit=lambda _deadline, _handoff: publishing,
-        revision=revision,
-        **common,
+    token = _COMPOSITION_GATE_PROOF.set(
+        CompositionGateProof(scope, composition, admitted, "prepublication")
     )
+    try:
+        production = _charged(
+            ledger,
+            "composition",
+            "prepublication",
+            owner.produce_in_operation,
+            shape=owner.COMPOSITION_PIN_SHAPE,
+            operation=None,
+            run_unit=lambda _deadline, _handoff: publishing,
+            revision=revision,
+            **common,
+        )
+    finally:
+        _COMPOSITION_GATE_PROOF.reset(token)
     if production.published:
         progress.published.append(COMPOSITION_COORDINATE)
     _hook(hooks, "after_composition_publication")
 
 
 def configured_composition_profile() -> str | None:
-    """The operator's composition-profile hint: NONE exists.
+    """The operator's composition-profile hint, or None (canonical).
 
-    The development-evidence configuration schema has no composition-profile
-    field, and adding one is an explicit schema change that is not authorized
-    here, so no configuration is read and the route stays canonical. Tests
-    that show the composed route patch this hint inside the test.
+    Reads ONLY the optional ``composition_profile`` field of the operator's
+    private development-evidence configuration (absent or null: None). It is
+    consulted only by ``documentation_review_route`` for a resolved
+    ``development`` purpose while some profile is REVIEWED; today none is, so
+    in source it is never called. A configuration that refuses (unknown
+    profile, unsafe or unreadable file) is canonical here, never composed: an
+    unknown hint means fresh execution. The hint grants nothing; every
+    participant still loads and validates the full configuration.
     """
 
-    return None
+    from .development_evidence_configuration import (
+        DevelopmentEvidenceConfigurationError,
+        read_development_evidence_composition_profile,
+    )
+
+    try:
+        return read_development_evidence_composition_profile()
+    except DevelopmentEvidenceConfigurationError:
+        return None
 
 
 def production_documentation_gate(run: Callable) -> Callable:
@@ -1678,6 +1825,10 @@ def production_composed_runner(
 
 __all__ = [
     "ComposedDocumentationResult",
+    "CompositionGateProof",
+    "composition_documents",
+    "composition_gate_proof",
+    "composition_subject_bytes",
     "configured_composition_profile",
     "production_composed_runner",
     "DOCUMENTATION_UNIT_RESIDUALS",

@@ -840,6 +840,27 @@ until the focused run and review):
     production runner concurrently on one project and one TEST trust; a later
     operation must reuse and accept the converged, verified chains.
 
+Amendment (TEST-CACHE R1/R3 activation preparation; inactive):
+
+30. **Optional composition profile field.** Item 13's record that the hint
+    reads nothing was true when written and is kept. Later, the
+    development-evidence configuration (`@1`) gained ONE optional field,
+    `composition_profile`, alongside the existing optional
+    `mediated_profile`. Absent or `null` keeps the previous behaviour
+    (canonical); any other value must be a name in
+    `DEFINED_COMPOSITION_PROFILES` (`documentation-authority@1`), otherwise
+    the configuration refuses (`composition_profile_invalid`). Older
+    configurations keep their behaviour; no forward compatibility is
+    claimed (an older strict reader may reject a configuration that names
+    the field). A DEFINED name is not a REVIEWED one:
+    `REVIEWED_COMPOSITION_PROFILES` stays empty, so the route stays
+    canonical. `configured_composition_profile()` reads only that field
+    (bounded, private-guarded; no trust is granted) and treats a refusal as
+    canonical; it is consulted only for a reconciled `development` purpose
+    while some profile is reviewed. `contracts.documentation_composition`
+    is a `C_C` TCB module, so any approval artifact must name its final
+    bytes. This item approves no activation step.
+
 Still NOT met (open gaps):
 
 - **Meter limits.** The operation meter charges this process's audit events

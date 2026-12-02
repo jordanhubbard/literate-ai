@@ -2220,6 +2220,13 @@ def _parser() -> JsonArgumentParser:
             qualify.add_argument("--max-bytes", type=int, default=256 * 1024 * 1024)
     project_validate = project_commands.add_parser("validate")
     project_validate.add_argument("path", nargs="?", default=".")
+    project_validate.add_argument(
+        "--purpose",
+        default=None,
+        metavar="PURPOSE",
+        help="operation purpose: release-fresh or development; release-fresh "
+        "from the argument, LITAI_OPERATION_PURPOSE or CI always dominates",
+    )
     project_layout = project_commands.add_parser(
         "layout", help="plan, apply, renew, finalize or recover framework placement"
     )

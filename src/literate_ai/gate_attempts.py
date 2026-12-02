@@ -6,13 +6,18 @@ whose input coverage is unknown, so neither grants reuse:
 * **Consumer lock.** One cross-process consumer holds a checkpoint state at a time.
   A second consumer, or a reset, refuses instead of interleaving its
   read-modify-write with a live run (which could lose known-failure debt).
-* **Closing source check.** The Git subject (HEAD, status, and the bytes of every
-  changed or untracked path) is observed before and after the run. A difference
-  fails the run as ``changed-during-run``; a run is never accepted for a mixed
-  candidate. Outside a Git work tree root the source is ``unobserved``, which
-  changes nothing because these runners never reuse results. This is a
-  before/after observation, not an atomic guard: a change reverted during the run
-  and inputs outside Git remain unqualified.
+* **Closing source check.** The Git subject (HEAD, status, the bytes of every
+  changed or untracked path, and a metadata stamp of every Git-visible path) is
+  observed before and after the run. A difference fails the run as
+  ``changed-during-run``; a run is never accepted for a mixed candidate. The
+  stamp (type, device, inode, size, mtime and ctime of every tracked and
+  untracked non-ignored path) makes a change reverted during the run visible
+  for Git-visible paths: restoring the bytes does not restore the ctime.
+  Outside a Git work tree root the source is ``unobserved``, which changes
+  nothing because these runners never reuse results. This is a before/after
+  observation, not an atomic guard: inputs outside Git (and ignored files)
+  remain unqualified, and a filesystem whose timestamps cannot tell two writes
+  apart can hide a reverted change.
 * **Bounded retry.** Only an owning producer can classify a failure as
   infrastructure, by raising :class:`InfrastructureFailure` before the gate's own
   work starts (today: the gate process could not be spawned for a transient
@@ -299,6 +304,62 @@ def _path_digest(path: Path) -> str:
     return _regular_digest(path, metadata)
 
 
+def _path_stamp(path: Path) -> str:
+    """The ``lstat`` metadata of one path; never opens or follows it."""
+
+    try:
+        metadata = os.lstat(path)
+    except FileNotFoundError:
+        return "absent"
+    except OSError as exc:
+        raise SourceUnknown(f"stamp-lstat:{exc.errno}") from exc
+    return (
+        f"{metadata.st_mode}:{metadata.st_dev}:{metadata.st_ino}:"
+        f"{metadata.st_size}:{metadata.st_mtime_ns}:{metadata.st_ctime_ns}"
+    )
+
+
+def _work_tree_stamps(resolved: Path) -> str:
+    """One digest of the metadata of every Git-visible path under ``resolved``.
+
+    Git-visible means tracked (index) or untracked and not ignored. A write
+    that is later reverted, or a delete followed by a re-create, leaves the
+    bytes equal but changes the node's ctime (and usually its mtime or inode),
+    so the stamp differs (TEST-CACHE-001 row 6, the reverted-change
+    obligation). Ignored paths and inputs outside the work tree are not
+    stamped.
+    """
+
+    listing = _git(
+        resolved, "ls-files", "-z", "--cached", "--others", "--exclude-standard"
+    )
+    digest = hashlib.sha256()
+    for path in sorted({item for item in listing.split(b"\0") if item}):
+        digest.update(path + b"\0")
+        digest.update(_path_stamp(resolved / os.fsdecode(path)).encode() + b"\0")
+    return "sha256:" + digest.hexdigest()
+
+
+def work_tree_observation(root: Path) -> str:
+    """The metadata stamp of every Git-visible path at a Git work tree root.
+
+    ``unobserved`` only where Git proves ``root`` is not a work tree root; any
+    failure is ``unknown:<reason>`` and never matches (see :func:`source_match`).
+    It runs no ``git status``, so a caller's own status probes keep their order.
+    """
+
+    try:
+        try:
+            resolved = Path(root).resolve(strict=True)
+        except OSError as exc:
+            raise SourceUnknown(f"root:{exc.errno}") from exc
+        if not _work_tree_root(resolved):
+            return SOURCE_UNOBSERVED
+        return _work_tree_stamps(resolved)
+    except SourceUnknown as exc:
+        return f"{SOURCE_UNKNOWN_PREFIX}{exc.reason}"
+
+
 def source_observation(root: Path) -> str:
     """Return one identity of the Git subject at ``root``.
 
@@ -310,10 +371,15 @@ def source_observation(root: Path) -> str:
     ``unknown:<reason>``, which never equals another observation and fails the
     closing check; an error is never counted as an unchanged source.
 
+    It also covers the metadata stamp of every Git-visible path
+    (:func:`work_tree_observation`), so a change reverted during the run is
+    seen for those paths.
+
     This is a LIMITED, Git-scoped before/after guard for the generic gate and
     Python runners only. Inputs outside Git (interpreter, toolchain,
-    environment, ignored files, remote state) and a change reverted during the
-    run are not seen; it is not dependency coverage for any reusable pipeline.
+    environment, ignored files, remote state) are not seen, nor is a revert on
+    a filesystem whose timestamps cannot tell the two writes apart; it is not
+    dependency coverage for any reusable pipeline.
     """
 
     try:
@@ -343,6 +409,7 @@ def source_observation(root: Path) -> str:
         for path in sorted(set(paths)):
             digest.update(path + b"\0")
             digest.update(_path_digest(resolved / os.fsdecode(path)).encode() + b"\0")
+        digest.update(b"stamps\0" + _work_tree_stamps(resolved).encode() + b"\0")
     except SourceUnknown as exc:
         return f"{SOURCE_UNKNOWN_PREFIX}{exc.reason}"
     return "sha256:" + digest.hexdigest()
@@ -384,4 +451,5 @@ __all__ = [
     "source_observation",
     "spawn_failure",
     "utc_now",
+    "work_tree_observation",
 ]

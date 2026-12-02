@@ -526,19 +526,31 @@ class OperationResourceScope(_NotCopyable):
                 ) from exc
 
     def release(self) -> None:
-        """Release every capability once, by this scope, on every unwind path."""
+        """Release every capability once, by this scope, on every unwind path.
+
+        Only the ORIGINAL owner releases: the process, thread and execution
+        context that entered the scope. A release from anywhere else (another
+        thread, a forked child, another or copied context) is refused before
+        anything changes, so the owner's scope stays live and its custody
+        held; the owner's own unwind still releases everything exactly once.
+        """
 
         if self._closed:
             return
-        self._closed = True
+        if self._entered and (
+            self._pid != os.getpid()
+            or self._thread != threading.get_ident()
+            or _ACTIVE_SCOPE.get() is not self
+        ):
+            raise CompositionUnknown("scope_release_foreign")
         if self._token is not None:
             try:
                 _ACTIVE_SCOPE.reset(self._token)
             except ValueError:
-                # Released from another context: never leave this scope active.
-                if _ACTIVE_SCOPE.get() is self:
-                    _ACTIVE_SCOPE.set(None)
+                # A copy of the owner's context: foreign, and nothing changed.
+                raise CompositionUnknown("scope_release_foreign") from None
             self._token = None
+        self._closed = True
         failures = []
         for _owner, capability in reversed(self._order):
             try:
