@@ -316,6 +316,90 @@ class GenuineRecoveryHistoryTests(unittest.TestCase):
                 self.assert_visible(relative, content)
                 self.assertEqual(target.lstat().st_ino, replaced.st_ino)
 
+    def test_every_path_the_decoders_read_is_charged_first(self):
+        """Charge coverage: inside the ORIGINAL framework read ledger, every
+        path opened or listed below the root while the history is decoded
+        (successor decoders included, via the audit hook's ``open`` /
+        ``os.scandir`` / ``os.listdir`` events) was charged to that ledger.
+        Stat-only probes and dir_fd ancestor-component directory opens raise
+        no mappable event and are not covered here."""
+        import sys
+
+        from literate_ai.adapters import project_layout_framework_observation as fo
+        from literate_ai.adapters import project_layout_framework_selection as fs
+
+        events = []
+        active = [False]
+
+        def audit(event, arguments):
+            if not active[0] or event not in {"open", "os.scandir", "os.listdir"}:
+                return
+            target = arguments[0] if arguments else None
+            if isinstance(target, int) or target is None:
+                return
+            flags = arguments[2] if event == "open" and len(arguments) > 2 else None
+            if isinstance(flags, int) and flags & getattr(os, "O_DIRECTORY", 0):
+                # ``require_safe_directory`` walks ancestor COMPONENTS by
+                # dir_fd (relative names); every directory below the
+                # container is charged by the walk itself.
+                return
+            events.append((event, os.fsdecode(os.fspath(target))))
+
+        sys.addaudithook(audit)
+        with fo.framework_read_budget() as state:
+            active[0] = True
+            try:
+                history = fs._recovery_history(self.root)
+            finally:
+                active[0] = False
+            charged = {
+                path for root, path in state["charged"] if root == str(self.root)
+            }
+        self.assertEqual(sorted(history), sorted(self.history))
+        unmapped = [path for _event, path in events if not os.path.isabs(path)]
+        self.assertEqual(unmapped, [], "relative (dir_fd) reads cannot be mapped")
+        read = {
+            Path(path).relative_to(self.root).as_posix()
+            for _event, path in events
+            if Path(path).is_relative_to(self.root)
+        }
+        self.assertTrue(read, events)
+        self.assertTrue(any("/future/.literate/" in path for path in read), read)
+        self.assertEqual(sorted(read - charged), [], (len(read), len(charged)))
+
+    def test_budget_refusal_inside_a_successor_decoder_propagates(self):
+        """A ledger refusal raised by a read INSIDE a successor residue decoder
+        (through the read hook) is the refusal the caller sees: never
+        swallowed as unproven residue, never rewrapped by the decoder."""
+        from literate_ai.adapters import project_layout_migration as migration
+
+        refusal = ProjectLayoutPlanError(
+            "reference_consumers_unresolved", "modelled ledger bound reached"
+        )
+        inside = [False]
+        raised_inside = []
+        original = migration._successor_residue
+
+        def decoder(*args, **kwargs):
+            inside[0] = True
+            try:
+                return original(*args, **kwargs)
+            finally:
+                inside[0] = False
+
+        def charge(relative):
+            if inside[0]:
+                raised_inside.append(relative)
+                raise refusal
+
+        before = _files(self.root)
+        with mock.patch.object(migration, "_successor_residue", decoder):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                migration.retained_recovery_history(self.root, charge)
+        self.assertIs(raised.exception, refusal)
+        self.assertTrue(raised_inside, "the decoder read through the ledger")
+        self.assertEqual(_files(self.root), before)
+
 
 if __name__ == "__main__":
     unittest.main()

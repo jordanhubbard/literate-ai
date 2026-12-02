@@ -580,6 +580,7 @@ def retained_recovery_history(
     ledger's bound) propagates; it is never swallowed as a decoder
     rejection. The container is enumerated as a stream with ``limit``
     entries at most (no read-ahead)."""
+    from literate_ai.adapters.project_layout_filesystem import charging_reads
     from literate_ai.adapters.project_layout_output_owner import (
         admit_output_config_residue,
     )
@@ -590,7 +591,60 @@ def retained_recovery_history(
     )
 
     root = Path(root)
-    charge = charge if charge is not None else (lambda _relative: None)
+    ledger = charge if charge is not None else (lambda _relative: None)
+    # A ledger refusal is remembered and re-raised after every decoder call:
+    # decoders wrap ValueError (ProjectLayoutPlanError is one) into their own
+    # typed rejection, which must never turn a BUDGET refusal into ordinary
+    # unproven history.
+    refused: list[BaseException] = []
+    counted = [0]
+
+    def charge(relative: str) -> None:
+        if refused:
+            raise refused[0]
+        try:
+            ledger(relative)
+        except Exception as exc:
+            refused.append(exc)
+            raise
+
+    def propagate() -> None:
+        if refused:
+            raise refused[0]
+
+    def bound() -> None:
+        counted[0] += 1
+        if counted[0] > limit:
+            exc = ProjectLayoutPlanError(
+                "reference_consumers_unresolved",
+                f"retained recovery history exceeds its entry bound of {limit}",
+            )
+            refused.append(exc)
+            raise exc
+
+    def on_read(path: Path) -> None:
+        # Every migration file read inside a decoder (``_file`` /
+        # ``read_migration_file``) is charged before its first access.
+        path = Path(os.path.abspath(path))
+        charge(
+            path.relative_to(root).as_posix()
+            if path.is_relative_to(root)
+            else str(path)
+        )
+
+    def walk(directory: Path, relative: str) -> None:
+        """Charge EVERY node below an entry (recorded, foreign or newly
+        appeared) before a decoder reads it: the directory before its
+        listing, each streamed child name before any access to it."""
+        charge(relative)
+        with os.scandir(directory) as stream:
+            for child in stream:
+                bound()
+                path = f"{relative}/{child.name}"
+                charge(path)
+                if child.is_dir(follow_symlinks=False):
+                    walk(directory / child.name, path)
+
     try:
         coordination = layout_coordination(root)
     except (
@@ -619,107 +673,115 @@ def retained_recovery_history(
             "recovery_pending",
             "the project-scoped layout coordinate could not be listed",
         ) from exc
-    with stream:
-        for count, entry in enumerate(stream, start=1):
-            if count > limit:
-                raise ProjectLayoutPlanError(
-                    "reference_consumers_unresolved",
-                    f"retained recovery history exceeds its entry bound of {limit}",
-                )
+    rejected = (ProjectLayoutPlanError, OSError, KeyError, TypeError, ValueError)
+    with stream, charging_reads(on_read):
+        for entry in stream:
+            bound()
             name = entry.name
             # Charged BEFORE any read of the entry; a ledger refusal
             # propagates.
             charge(f"{base}/{name}")
-            if name.startswith(COMPENSATED_PREFIX):
-                for member in (_RECORD, "compensated"):
-                    charge(f"{base}/{name}/{member}")
-                try:
+            if not name.startswith((COMPENSATED_PREFIX, "rolled-back-")):
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                walk(container / name, f"{base}/{name}")
+            try:
+                if name.startswith(COMPENSATED_PREFIX):
                     envelopes[name] = require_retired_compensated(
                         coordination, root, name
                     )
-                except (
-                    ProjectLayoutPlanError,
-                    OSError,
-                    KeyError,
-                    TypeError,
-                    ValueError,
-                ):
                     continue
-            elif name.startswith("rolled-back-"):
-                for member in ("intent.json", "rolled-back", "future"):
-                    charge(f"{base}/{name}/{member}")
-                try:
-                    intent = _require_rolled_back(coordination, name)
-                    future = container / name / "future"
-                    if list(directory_node(future)) != intent["future_node"]:
-                        continue
-                except (
-                    ProjectLayoutPlanError,
-                    OSError,
-                    KeyError,
-                    TypeError,
-                    ValueError,
-                ):
+                intent = _require_rolled_back(coordination, name)
+                future = container / name / "future"
+                if list(directory_node(future)) != intent["future_node"]:
                     continue
                 journals[name] = intent
-    admitted: dict[str, str | None] = {}
-    for name in sorted(envelopes):
-        admitted[f"{base}/{name}/{_RECORD}"] = None
-        admitted[f"{base}/{name}/compensated"] = None
-    for name, intent in sorted(journals.items()):
-        entry = container / name
-        relative = f"{base}/{name}"
-        identity = intent["plan"]["plan_identity"]
-        bound = [
-            value
-            for value in envelopes.values()
-            if any(
-                step["owner"] == "metadata" and step["plan_identity"] == identity
-                for step in value["steps"]
-            )
-        ]
-        rows: dict[str, str | None] = {
-            f"{relative}/intent.json": None,
-            f"{relative}/rolled-back": None,
-        }
-        records = [
-            (f"future/{path}", row["placed_node"], row["to"], row["mode"])
-            for path, row in intent["files"].items()
-        ] + [
-            (f"edited/{path}", row["edited_node"], row["to"], row["mode"])
-            for path, row in intent.get("edits", {}).items()
-        ]
-        for member, node, digest, mode in records:
-            location = entry / member
-            charge(f"{relative}/{member}")
-            if not os.path.lexists(location):
+            except rejected:
+                propagate()
                 continue
-            try:
-                live_node, content, live_mode = _file(location)
-            except (ProjectLayoutPlanError, OSError):
-                continue
-            if (live_node, _identity(content), live_mode) == (node, digest, mode):
-                rows[f"{relative}/{member}"] = digest
-        if len(bound) == 1:
-            preserved = bound[0].get("preserved_predecessors") or []
-            successors = tuple(
-                (step["owner"], step["plan_identity"])
-                for step in bound[0]["steps"]
-                if step["owner"] != "metadata" and step["owner"] not in preserved
+            propagate()
+        admitted: dict[str, str | None] = {}
+        for name in sorted(envelopes):
+            admitted[f"{base}/{name}/{_RECORD}"] = None
+            admitted[f"{base}/{name}/compensated"] = None
+        for name, intent in sorted(journals.items()):
+            admitted.update(
+                _recovery_journal_rows(
+                    root,
+                    container / name,
+                    f"{base}/{name}",
+                    intent,
+                    envelopes,
+                    charge=charge,
+                    propagate=propagate,
+                    residue=lambda future, successors: (
+                        set(_successor_residue(root, future, successors))
+                        | set(admit_output_config_residue(root, future))
+                    ),
+                )
             )
-            future = entry / "future"
-            try:
-                names = set(_successor_residue(root, future, successors))
-                names |= set(admit_output_config_residue(root, future))
-            except (ProjectLayoutPlanError, OSError, KeyError, TypeError, ValueError):
-                names = set()  # unproven successor residue: none admitted
-            for member in sorted(names):
-                path = future / member
-                charge(f"{relative}/future/{member}")
-                if os.path.isfile(path) and not os.path.islink(path):
-                    rows.setdefault(f"{relative}/future/{member}", None)
-        admitted.update(rows)
+    propagate()
     return admitted
+
+
+def _recovery_journal_rows(
+    root, entry, relative, intent, envelopes, *, charge, propagate, residue
+) -> dict:
+    """One decoded rolled-back journal's exact recorded members (see
+    ``retained_recovery_history``)."""
+    identity = intent["plan"]["plan_identity"]
+    bound = [
+        value
+        for value in envelopes.values()
+        if any(
+            step["owner"] == "metadata" and step["plan_identity"] == identity
+            for step in value["steps"]
+        )
+    ]
+    rows: dict[str, str | None] = {
+        f"{relative}/intent.json": None,
+        f"{relative}/rolled-back": None,
+    }
+    records = [
+        (f"future/{path}", row["placed_node"], row["to"], row["mode"])
+        for path, row in intent["files"].items()
+    ] + [
+        (f"edited/{path}", row["edited_node"], row["to"], row["mode"])
+        for path, row in intent.get("edits", {}).items()
+    ]
+    for member, node, digest, mode in records:
+        location = entry / member
+        charge(f"{relative}/{member}")
+        if not os.path.lexists(location):
+            continue
+        try:
+            live_node, content, live_mode = _file(location)
+        except (ProjectLayoutPlanError, OSError):
+            propagate()
+            continue
+        propagate()
+        if (live_node, _identity(content), live_mode) == (node, digest, mode):
+            rows[f"{relative}/{member}"] = digest
+    if len(bound) == 1:
+        preserved = bound[0].get("preserved_predecessors") or []
+        successors = tuple(
+            (step["owner"], step["plan_identity"])
+            for step in bound[0]["steps"]
+            if step["owner"] != "metadata" and step["owner"] not in preserved
+        )
+        future = entry / "future"
+        try:
+            names = residue(future, successors)
+        except (ProjectLayoutPlanError, OSError, KeyError, TypeError, ValueError):
+            propagate()
+            names = set()  # unproven successor residue: none admitted
+        propagate()
+        for member in sorted(names):
+            path = future / member
+            charge(f"{relative}/future/{member}")
+            if os.path.isfile(path) and not os.path.islink(path):
+                rows.setdefault(f"{relative}/future/{member}", None)
+    return rows
 
 
 def _worktree(root: Path) -> Path:

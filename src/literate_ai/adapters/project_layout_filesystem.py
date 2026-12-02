@@ -17,6 +17,32 @@ from pathlib import Path
 
 from literate_ai._filesystem import require_safe_directory, stat_is_link_or_reparse
 
+# A caller's read ledger for migration file reads (``charging_reads``): when
+# set, every ``read_migration_file`` charges its path BEFORE the first
+# metadata or byte access. Unset (the default), reads are unchanged.
+_READ_CHARGE: contextvars.ContextVar = contextvars.ContextVar(
+    "migration_read_charge", default=None
+)
+
+
+@contextmanager
+def charging_reads(hook):
+    """Charge every migration file read in this context to ``hook(path)``
+    before it happens (outer hooks are charged first)."""
+    outer = _READ_CHARGE.get()
+    if outer is not None:
+        inner = hook
+
+        def hook(path):
+            outer(path)
+            inner(path)
+
+    token = _READ_CHARGE.set(hook)
+    try:
+        yield
+    finally:
+        _READ_CHARGE.reset(token)
+
 
 def _windows():
     return os.name == "nt"
@@ -68,6 +94,9 @@ def _read(path, *, maximum_bytes, fail, stamp):
 def read_migration_file(path: Path, *, maximum_bytes, fail, stamp):
     """Return the existing wire identity; add native Windows custody, not a new ID."""
     path = Path(path)
+    hook = _READ_CHARGE.get()
+    if hook is not None:
+        hook(path)
     if not _windows():
         return _read(path, maximum_bytes=maximum_bytes, fail=fail, stamp=stamp)
     from literate_ai._cache_lock import _Kernel32Windows
