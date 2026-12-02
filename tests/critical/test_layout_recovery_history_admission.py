@@ -28,6 +28,8 @@ import os
 import shutil
 import tempfile
 import unittest
+from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -62,6 +64,119 @@ def _member(history, root: Path, relative: str) -> bool:
     return recovery_history_member(
         history, relative, content, {"kind": "file", "identity": identity}
     )
+
+
+class _AccessAudit:
+    """Asserts charge-before-access AT THE MOMENT OF ACCESS: every path-based
+    ``open`` / ``os.scandir`` / ``os.listdir`` below ``root`` (audit events,
+    raised before the syscall) and every path-based ``os.stat`` /
+    ``os.lstat`` below the coordination container (and anywhere below
+    ``root`` while the decoders run inside ``charging_reads``) must already
+    be charged (``charged_now(path)``) when it happens. fd-relative accesses
+    (the custody walk's ``openat``/``fstatat``/``scandir(fd)``, O_DIRECTORY
+    component opens) emit no mappable path and are charged by construction
+    immediately before each access. Stat probes below ``root`` but outside
+    the container that happen OUTSIDE the decoders (the caller's own
+    ``layout_coordination``: the root and its ``.git`` marker) are counted in
+    ``unasserted`` and are NOT asserted (stated limit)."""
+
+    def __init__(self, root: Path, charged_now):
+        self.root, self.container = root, root / ".literate-layout-migration"
+        self.charged_now = charged_now
+        self.observed: list = []
+        self.violations: list = []
+        self.unasserted: list = []
+        self.active = False
+
+    def _check(self, kind, target, *, stat_probe=False):
+        from literate_ai.adapters import project_layout_filesystem as pfs
+
+        if target is None or isinstance(target, int):
+            return
+        path = os.fsdecode(os.fspath(target))
+        if not os.path.isabs(path):
+            self.violations.append((kind, "relative", path))
+            return
+        if not Path(path).is_relative_to(self.root):
+            return
+        decoding = pfs._READ_CHARGE.get() is not None
+        if (
+            stat_probe
+            and not decoding
+            and not Path(path).is_relative_to(self.container)
+        ):
+            self.unasserted.append((kind, path))
+            return
+        self.observed.append((kind, path))
+        if not self.charged_now(path):
+            self.violations.append((kind, "uncharged", path))
+
+    @contextmanager
+    def watching(self):
+        import sys
+
+        def audit(event, arguments):
+            if not self.active or event not in {"open", "os.scandir", "os.listdir"}:
+                return
+            target = arguments[0] if arguments else None
+            flags = arguments[2] if event == "open" and len(arguments) > 2 else None
+            if isinstance(flags, int) and flags & getattr(os, "O_DIRECTORY", 0):
+                return  # fd-relative component opens: charged by construction
+            self.active = False
+            try:
+                self._check(event, target)
+            finally:
+                self.active = True
+
+        real_stat, real_lstat = os.stat, os.lstat
+
+        def stat_probe(path, *args, dir_fd=None, follow_symlinks=True):
+            if self.active and dir_fd is None:
+                self.active = False
+                try:
+                    self._check("stat", path, stat_probe=True)
+                finally:
+                    self.active = True
+            return real_stat(
+                path, *args, dir_fd=dir_fd, follow_symlinks=follow_symlinks
+            )
+
+        def lstat_probe(path, *args, dir_fd=None):
+            if self.active and dir_fd is None:
+                self.active = False
+                try:
+                    self._check("lstat", path, stat_probe=True)
+                finally:
+                    self.active = True
+            return real_lstat(path, *args, dir_fd=dir_fd)
+
+        sys.addaudithook(audit)  # permanent; inert once ``active`` is False
+        with (
+            mock.patch.object(os, "stat", stat_probe),
+            mock.patch.object(os, "lstat", lstat_probe),
+        ):
+            self.active = True
+            try:
+                yield self
+            finally:
+                self.active = False
+
+    def summary(self, limit: int = 12) -> str:
+        """A BOUNDED report: counts per access kind (observed / uncharged),
+        the unasserted count, and the first ``limit`` uncharged accesses."""
+        observed = Counter(kind for kind, _path in self.observed)
+        uncharged = Counter(kind for kind, _why, _path in self.violations)
+        first = [
+            (kind, why, os.path.relpath(path, self.root))
+            for kind, why, path in self.violations[:limit]
+        ]
+        return (
+            f"observed={dict(sorted(observed.items()))} "
+            f"uncharged={dict(sorted(uncharged.items()))} "
+            f"total_uncharged={len(self.violations)} "
+            f"unasserted_outside_decoders={len(self.unasserted)} "
+            f"first={first}"
+        )
 
 
 def _foreign_container(test) -> Path:
@@ -187,6 +302,113 @@ class RecoveryHistoryBudgetTests(unittest.TestCase):
         )
         self.assertTrue(link.is_symlink())
         self.assertEqual((outside / "FOREIGN-OUTSIDE.txt").read_bytes(), _MOVED)
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX-backed model of the NT kernel")
+class WindowsModelledRecoveryHistoryTests(unittest.TestCase):
+    """MODELLED Windows (``project_layout_historical_native.modelled``, the
+    seam the native module's own controls use): the custody walk runs
+    through the held NT namespace and STREAMED children, never a POSIX-only
+    primitive (``openat``/``fstatat``/``scandir(fd)``). Native Windows
+    acceptance is separate."""
+
+    def setUp(self):
+        from literate_ai.adapters import project_layout_historical_native as native
+        from literate_ai.adapters import project_layout_migration as migration
+        from tests.critical.test_layout_historical_recovery import (
+            _ModelledWindowsKernel,
+        )
+
+        self.kernel = _ModelledWindowsKernel()
+        self.real_posix_walk = migration._walk_recovery_history_posix
+        posix = mock.patch.object(
+            migration,
+            "_walk_recovery_history_posix",
+            side_effect=AssertionError("POSIX-only walk on Windows"),
+        )
+        self.posix = posix.start()
+        self.addCleanup(posix.stop)
+        self.native = native
+
+    def test_no_history_root_admits_nothing_without_posix_primitives(self):
+        """An ordinary root with NO coordination container: the root is held
+        natively, the absent container is ``{}``, nothing is enumerated and
+        every handle is closed."""
+        from literate_ai.adapters.project_layout_migration import (
+            retained_recovery_history,
+        )
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve() / "project"
+        root.mkdir()
+        (root / "README.md").write_bytes(b"# ordinary\n")
+        charged = []
+        with self.native.modelled(self.kernel):
+            self.assertEqual(retained_recovery_history(root, charged.append), {})
+        self.assertEqual(charged, [".", ".literate-layout-migration"])
+        self.assertEqual(self.posix.call_count, 0)
+        self.assertEqual(self.kernel.opened, 1)  # the root, held
+        self.assertEqual(self.kernel.enumerated, 0)
+        self.assertEqual(self.kernel.handles, {})
+
+    def test_history_walk_runs_through_the_held_namespace(self):
+        """A history container (owner names no decoder accepts, plus a link
+        to OUTSIDE): the modelled NT walk charges exactly the nodes the POSIX
+        walk charges, streams every entry once per walk (first and closing),
+        records the link without descending it, admits nothing, and leaves
+        no handle or search open."""
+        from literate_ai.adapters import project_layout_migration as migration
+
+        root = _foreign_container(self)
+        outside = root.parent / "outside"
+        outside.mkdir()
+        (outside / "FOREIGN-OUTSIDE.txt").write_bytes(_MOVED)
+        (journal,) = [
+            path
+            for path in (root / ".literate-layout-migration").iterdir()
+            if path.name.startswith("rolled-back-")
+        ]
+        link = journal / "future" / "linked"
+        link.symlink_to(outside, target_is_directory=True)
+        before = _files(root)
+        # The POSIX control run (the real walker, outside the model).
+        posix_charged = []
+        with mock.patch.object(
+            migration, "_walk_recovery_history_posix", self.real_posix_walk
+        ):
+            self.assertEqual(
+                migration.retained_recovery_history(root, posix_charged.append), {}
+            )
+        nt_charged = []
+        with self.native.modelled(self.kernel):
+            self.assertEqual(
+                migration.retained_recovery_history(root, nt_charged.append), {}
+            )
+        self.assertEqual(self.posix.call_count, 0)
+        walked = [path for path in posix_charged if path.startswith(".literate")]
+        self.assertEqual(
+            sorted(set(path for path in nt_charged if path.startswith(".literate"))),
+            sorted(set(walked)),
+        )
+        relative = link.relative_to(root).as_posix()
+        self.assertIn(relative, nt_charged)
+        self.assertEqual(
+            [path for path in nt_charged if path.startswith(relative + "/")], []
+        )
+        # Every node below the container streamed once per walk (the first
+        # and the closing walk); the link is listed, never descended.
+        below = sum(
+            len(directories) + len(files)
+            for _current, directories, files in os.walk(
+                root / ".literate-layout-migration"
+            )
+        )
+        self.assertEqual(self.kernel.enumerated, 2 * below)
+        self.assertEqual(self.kernel.handles, {})
+        self.assertEqual(getattr(self.kernel, "searches", 0), 0)
+        self.assertEqual(_files(root), before)
+        self.assertTrue(link.is_symlink())
 
 
 @unittest.skipUnless(os.name == "posix", "metadata owner fixture")
@@ -350,108 +572,96 @@ class GenuineRecoveryHistoryTests(unittest.TestCase):
 
     def test_every_path_the_decoders_read_is_charged_first(self):
         """Charge coverage, asserted AT THE MOMENT OF ACCESS inside the
-        ORIGINAL framework read ledger: every path-based ``open`` /
-        ``os.scandir`` / ``os.listdir`` below the root (audit events) and
-        every path-based ``os.stat`` / ``os.lstat`` below the coordination
-        container is already charged when it happens. Coverage limit: the
-        walk's own fd-relative accesses (openat/fstatat/scandir on a held
-        fd) emit no mappable event; they are charged by construction
-        immediately before each access. Stat probes OUTSIDE the container
-        (the root, its ``.git`` marker, decoders' lock-coordinate probes)
-        are not asserted here."""
-        import sys
-
+        ORIGINAL framework read ledger (``_AccessAudit``): every path-based
+        open / listing below the root and every path-based stat / lstat below
+        the coordination container (anywhere below the root while the
+        decoders run), ABSENT-name probes included, is already charged when
+        it happens. The failure message is a bounded summary (counts per
+        access kind and the first uncharged paths). Coverage limits are
+        stated in ``_AccessAudit``; the caller's own pre-walk
+        ``layout_coordination`` probes are counted, not asserted."""
         from literate_ai.adapters import project_layout_framework_observation as fo
         from literate_ai.adapters import project_layout_framework_selection as fs
 
         root = self.root
-        container = root / ".literate-layout-migration"
-        violations, observed = [], []
         state_box = {}
 
         def charged_now(path) -> bool:
             relative = Path(path).relative_to(root).as_posix()
             return (str(root), relative) in state_box["state"]["charged"]
 
-        def check(kind, target, scope):
-            if target is None or isinstance(target, int):
-                return
-            path = os.fsdecode(os.fspath(target))
-            if not os.path.isabs(path):
-                violations.append((kind, "relative", path))
-                return
-            if not Path(path).is_relative_to(scope):
-                return
-            observed.append((kind, path))
-            if not charged_now(path):
-                violations.append((kind, "uncharged", path))
-
-        active = [False]
-
-        def audit(event, arguments):
-            if not active[0] or event not in {"open", "os.scandir", "os.listdir"}:
-                return
-            target = arguments[0] if arguments else None
-            flags = arguments[2] if event == "open" and len(arguments) > 2 else None
-            if isinstance(flags, int) and flags & getattr(os, "O_DIRECTORY", 0):
-                return  # fd-relative component opens: charged by construction
-            check(event, target, root)
-
-        real_stat, real_lstat = os.stat, os.lstat
-
-        def stat_probe(path, *args, dir_fd=None, follow_symlinks=True):
-            if active[0] and dir_fd is None:
-                check("stat", path, container)
-            return real_stat(
-                path, *args, dir_fd=dir_fd, follow_symlinks=follow_symlinks
-            )
-
-        def lstat_probe(path, *args, dir_fd=None):
-            if active[0] and dir_fd is None:
-                check("lstat", path, container)
-            return real_lstat(path, *args, dir_fd=dir_fd)
-
-        sys.addaudithook(audit)
-        with (
-            fo.framework_read_budget() as state,
-            mock.patch.object(os, "stat", stat_probe),
-            mock.patch.object(os, "lstat", lstat_probe),
-        ):
+        audit = _AccessAudit(root, charged_now)
+        with fo.framework_read_budget() as state:
             state_box["state"] = state
-            active[0] = True
-            try:
+            with audit.watching():
                 history = fs._recovery_history(root)
-            finally:
-                active[0] = False
         self.assertEqual(sorted(history), sorted(self.history))
         self.assertTrue(
-            any("/future/.literate/" in path for _kind, path in observed), observed
+            any("/future/.literate/" in path for _kind, path in audit.observed),
+            audit.summary(),
         )
-        self.assertEqual(violations, [], len(observed))
+        # Absent-name probes are observed AND charged (the catalog chain
+        # probes a placement journal the fixture never wrote).
+        self.assertTrue(
+            any(
+                kind == "lstat" and not os.path.lexists(path)
+                for kind, path in audit.observed
+            ),
+            audit.summary(),
+        )
+        self.assertEqual(len(audit.violations), 0, audit.summary())
 
     def test_node_added_after_the_walk_refuses_typed(self):
         """A node that appears after the custody walk (here: while the
-        successor decoders run) is never admitted: the walk is re-verified
-        after the decoders and the drift refuses typed; the node stays."""
+        successor decoders run, inside the output/config journal's
+        ``custody`` area that its decoder lists and then stats member by
+        member) is CHARGED BEFORE ANY ACCESS to it: asserted inside the
+        access callback (``_AccessAudit``), and the decoder's own access to
+        it is observed. It is never admitted: the walk is re-verified after
+        the decoders and the drift refuses typed; the node stays."""
         from literate_ai.adapters import project_layout_migration as migration
 
+        (custody,) = [
+            path
+            for path in (self.journal() / "future" / ".literate").glob("*/custody")
+            if path.is_dir()
+        ]
+        late = custody / "LATE.json"
         original = migration._successor_residue
         added = []
 
         def decoder(root, future, successors):
             if not added:
-                late = Path(future) / "LATE.json"
                 late.write_bytes(_MOVED)
                 added.append(late)
             return original(root, future, successors)
 
-        with mock.patch.object(migration, "_successor_residue", decoder):
+        charged: set[str] = set()
+
+        def ledger(relative):
+            charged.add(relative)
+
+        audit = _AccessAudit(
+            self.root,
+            lambda path: Path(path).relative_to(self.root).as_posix() in charged,
+        )
+        with (
+            mock.patch.object(migration, "_successor_residue", decoder),
+            audit.watching(),
+        ):
             with self.assertRaises(ProjectLayoutPlanError) as raised:
-                migration.retained_recovery_history(self.root)
+                migration.retained_recovery_history(self.root, ledger)
         self.assertEqual(
             raised.exception.code, "project.layout.framework_source_changed"
         )
-        self.assertEqual(added[0].read_bytes(), _MOVED)
+        self.assertEqual(added, [late])
+        # The late node was accessed by a decoder (not only by the closing
+        # walk's fd-relative probes), and charged before each such access.
+        self.assertIn(
+            str(late), [path for _kind, path in audit.observed], audit.summary()
+        )
+        self.assertEqual(len(audit.violations), 0, audit.summary())
+        self.assertEqual(late.read_bytes(), _MOVED)
 
     def test_directory_swapped_for_a_link_refuses_typed(self):
         """A history directory swapped for a symlink to OUTSIDE between its
