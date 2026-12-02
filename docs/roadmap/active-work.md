@@ -11213,6 +11213,16 @@ slice here before implementation so this file always names the resumable frontie
 
 ### [~] RELEASE-CLOSURE-001 — Make release closure executable and continuous
 
+- **Sample coverage integration batch (in progress):** PR
+  [#523](https://github.com/jordanhubbard/literate-ai/pull/523) at `0bf694b9f`
+  is absent from this draft's ancestry. Its feature-specific sample handlers and
+  three newly discovered harnesses repair greeting-only or missing coverage.
+  Integrate the reviewed source while preserving newer harness custody and
+  native guards, all current release goals, and the deferred owner-record wave.
+  Import `SAMPLE-COVERAGE-001` into the current release manifest, verify interface
+  identities and the affected recipe/oracle controls, and keep actual generated
+  application/native execution qualification separate from fixture consistency.
+
 - **Source style repair batch (scoped checks passed):** The full candidate lint
   gate initially reported 1,765 findings in 23 files, predominantly
   source-intelligence code and tests; formatting reported 21 files. Lint and
