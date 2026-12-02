@@ -248,10 +248,14 @@ class GenuineRecoveryHistoryTests(unittest.TestCase):
         return history
 
     def journal(self) -> Path:
+        # The metadata owner's rolled-back journal directly in the container
+        # (successor residue in its future may carry its own intent.json).
         (key,) = [
             key
             for key in self.history
-            if "/rolled-back-" in key and key.endswith("/intent.json")
+            if key.count("/") == 2
+            and key.startswith(".literate-layout-migration/rolled-back-")
+            and key.endswith("/intent.json")
         ]
         return self.root / key.removesuffix("/intent.json")
 
