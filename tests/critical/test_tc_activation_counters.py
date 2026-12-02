@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
@@ -48,11 +49,18 @@ class CompositionProfileFieldTests(unittest.TestCase):
         self.trust = TestTrust(base / "trust", project_id=bound_project_id())
         self.workflow = run_module.composition_consumer_identity()
         self.target = run_module.composition_target_identity()
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.paths_installed = False
 
     def configured(self, **changes):
         inputs = self.trust.register(
             workflow=self.workflow, target=self.target, **changes
         )
+        if not self.paths_installed:
+            # The loader's user paths are the loading configuration's own.
+            self.trust.install_paths(self.stack, inputs)
+            self.paths_installed = True
         return inputs
 
     def load(self):
@@ -133,8 +141,12 @@ class CompositionProfileFieldTests(unittest.TestCase):
                 )
                 with self.assertRaises(
                     configuration.DevelopmentEvidenceConfigurationError
-                ):
+                ) as loaded:
                     self.load()
+                self.assertEqual(
+                    loaded.exception.code,
+                    "development_evidence.composition_profile_invalid",
+                )
                 # The route hint treats a refusal as canonical (unknown means
                 # fresh execution), never as composed.
                 with mock.patch.object(
