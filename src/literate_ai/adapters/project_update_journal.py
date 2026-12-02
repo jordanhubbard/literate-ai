@@ -51,6 +51,7 @@ from typing import Any
 from literate_ai._filesystem import stat_is_link_or_reparse
 from literate_ai.adapters.initialized_records import ProjectUpdateError
 from literate_ai.adapters.project_layout_filesystem import (
+    charge_access,
     charged_lexists,
     charged_listdir,
 )
@@ -218,6 +219,7 @@ def _write_record(path: Path, value: dict) -> None:
 
 
 def _read_bounded(path: Path) -> tuple[bytes, os.stat_result]:
+    charge_access(path)
     node = path.lstat()
     if (
         stat_is_link_or_reparse(node)
@@ -248,6 +250,7 @@ def _read_bounded(path: Path) -> tuple[bytes, os.stat_result]:
 
 def _exact_file(path: Path, node: list, identity: str, security: dict) -> bool:
     """Whether ``path`` is EXACTLY the recorded node, bytes and security."""
+    charge_access(path)
     try:
         live = path.lstat()
     except FileNotFoundError:
@@ -1102,24 +1105,24 @@ def _issued_members(
     if rolled:
         _marker(journal, "rolled-back", identity, digest)
         allowed |= {"rolled-back"}
-        if os.path.lexists(journal / "completed"):
+        if charged_lexists(journal / "completed"):
             _marker(journal, "completed", identity, digest)
             allowed.add("completed")
     for entry in intent["entries"]:
         record = journal / f"w-{entry['index']}.json"
-        if os.path.lexists(record):
+        if charged_lexists(record):
             allowed.add(record.name)
     for position in range(len(intent["directories"])):
         record = journal / f"d-{position}.json"
-        if os.path.lexists(record):
+        if charged_lexists(record):
             allowed.add(record.name)
-    names = set(os.listdir(journal))
+    names = set(charged_listdir(journal))
     if not names <= allowed:
         _fail("foreign", "content journal membership differs")
     members = set(names)
     entries = {str(entry["index"]): entry for entry in intent["entries"]}
     for area in _AREAS:
-        for leaf in os.listdir(journal / area):
+        for leaf in charged_listdir(journal / area):
             path = journal / area / leaf
             if area == "before":
                 entry = entries.get(leaf)
@@ -1130,7 +1133,7 @@ def _issued_members(
                     _fail("foreign", f"unissued content pre-image: {leaf}")
             elif area == "after":
                 record = journal / f"w-{leaf}.json"
-                if leaf not in entries or not os.path.lexists(record):
+                if leaf not in entries or not charged_lexists(record):
                     _fail("foreign", f"unissued content post-image: {leaf}")
                 row = _read_bound(
                     record,
@@ -1143,7 +1146,7 @@ def _issued_members(
                     _fail("foreign", f"content post-image changed: {leaf}")
             else:
                 record = journal / f"d-{leaf}.json"
-                if not os.path.lexists(record):
+                if not charged_lexists(record):
                     _fail("foreign", f"unissued content directory: {leaf}")
                 row = _read_bound(
                     record,
@@ -1151,7 +1154,7 @@ def _issued_members(
                     digest,
                     directory=intent["directories"][int(leaf)]["path"],
                 )
-                if _directory_node(path) != row["node"] or any(path.iterdir()):
+                if _directory_node(path) != row["node"] or bool(charged_listdir(path)):
                     _fail("foreign", f"content directory changed: {leaf}")
             members.add(f"{area}/{leaf}")
     return members

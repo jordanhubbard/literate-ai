@@ -304,6 +304,102 @@ class RecoveryHistoryBudgetTests(unittest.TestCase):
         self.assertEqual((outside / "FOREIGN-OUTSIDE.txt").read_bytes(), _MOVED)
 
 
+class _Refused(Exception):
+    """The modelled ledger's bound."""
+
+
+class ChargedEnumerationTests(unittest.TestCase):
+    """Under an ACTIVE ledger, enumeration STREAMS and charges each entry
+    before the next one is consumed (no materialized read-ahead): with a
+    small budget and a large directory, at most budget+1 entries are ever
+    consumed before the refusal. ``os.listdir`` / ``os.walk`` (which
+    materialize or classify ahead of the caller) are never used then."""
+
+    BUDGET = 3
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.top = Path(directory.name).resolve() / "large"
+        self.top.mkdir()
+        for index in range(64):
+            (self.top / f"f{index:02d}").write_bytes(b"x")
+        for index in range(8):
+            nested = self.top / f"d{index}"
+            nested.mkdir()
+            for leaf in range(8):
+                (nested / f"g{leaf}").write_bytes(b"y")
+
+    def _run(self, consume):
+        from literate_ai.adapters import project_layout_filesystem as pfs
+
+        consumed, charged = [0], []
+        real_scandir = os.scandir
+
+        class Stream:
+            def __init__(self, path):
+                self.inner = real_scandir(path)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.inner.close()
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                entry = next(self.inner)
+                consumed[0] += 1
+                return entry
+
+        def ledger(path):
+            if len(charged) >= self.BUDGET:
+                raise _Refused(str(path))
+            charged.append(Path(path))
+
+        forbidden = AssertionError("materializing enumeration under a ledger")
+        with (
+            mock.patch.object(os, "scandir", Stream),
+            mock.patch.object(os, "listdir", side_effect=forbidden),
+            mock.patch.object(os, "walk", side_effect=forbidden),
+            pfs.charging_reads(ledger),
+        ):
+            with self.assertRaises(_Refused):
+                consume(self.top)
+        self.assertEqual(len(charged), self.BUDGET)
+        self.assertEqual(charged[0], self.top)  # the directory, before listing
+        self.assertLessEqual(consumed[0], self.BUDGET + 1)
+        return consumed[0]
+
+    def test_charged_listdir_streams_and_refuses_at_the_budget(self):
+        from literate_ai.adapters.project_layout_filesystem import charged_listdir
+
+        self._run(charged_listdir)
+
+    def test_charged_walk_streams_and_refuses_at_the_budget(self):
+        from literate_ai.adapters.project_layout_filesystem import charged_walk
+
+        self._run(lambda top: list(charged_walk(top)))
+
+    def test_without_a_ledger_the_original_listing_is_unchanged(self):
+        from literate_ai.adapters.project_layout_filesystem import (
+            charged_listdir,
+            charged_walk,
+        )
+
+        self.assertEqual(
+            sorted(charged_listdir(self.top)), sorted(os.listdir(self.top))
+        )
+        expected = sorted(
+            Path(current) / name
+            for current, directories, files in os.walk(self.top)
+            for name in (*directories, *files)
+        )
+        self.assertEqual(sorted(charged_walk(self.top)), expected)
+
+
 @unittest.skipUnless(os.name == "posix", "POSIX-backed model of the NT kernel")
 class WindowsModelledRecoveryHistoryTests(unittest.TestCase):
     """MODELLED Windows (``project_layout_historical_native.modelled``, the

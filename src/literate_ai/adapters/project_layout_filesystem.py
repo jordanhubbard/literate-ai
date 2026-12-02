@@ -62,16 +62,49 @@ def charged_lexists(path) -> bool:
 
 
 def charged_listdir(path) -> list[str]:
-    """``os.listdir`` charged at access: the directory before the listing,
-    then EACH listed child before the caller can touch it (a child that
-    appeared after an earlier walk is charged here, before its first
-    stat, open or listing)."""
+    """``os.listdir`` charged at access. Without a ledger it is exactly
+    ``os.listdir``. Under an active ledger the directory is charged before
+    it is opened and the listing STREAMS (``os.scandir``, one entry per
+    step, no materialized read-ahead): each entry is charged as it is
+    consumed, BEFORE the next one is, so a directory enlarged after an
+    earlier walk refuses at the ledger's ceiling having consumed at most one
+    entry past it, and each child is charged before the caller touches it."""
     charge_access(path)
-    names = os.listdir(path)
-    if _READ_CHARGE.get() is not None:
-        for name in names:
-            charge_access(Path(path) / name)
+    if _READ_CHARGE.get() is None:
+        return os.listdir(path)
+    names = []
+    with os.scandir(path) as stream:
+        for entry in stream:
+            charge_access(Path(path) / entry.name)
+            names.append(entry.name)
     return names
+
+
+def charged_walk(top):
+    """Every entry below ``top`` (never ``top`` itself), as paths. Without a
+    ledger: ``os.walk`` (top-down, links not followed), unchanged. Under an
+    active ledger: a STREAMED charge-first walk: ``top`` is charged before it
+    is listed, each entry is charged as it is consumed (before the next is
+    consumed, before it is yielded and before it is classified), and only
+    then classified by a no-follow ``lstat`` (never ``DirEntry.is_dir``,
+    which may stat uncharged); a directory is listed only after its own
+    charge, and a link is never descended."""
+    if _READ_CHARGE.get() is None:
+        for current, directories, files in os.walk(top):
+            for name in (*directories, *files):
+                yield Path(current) / name
+        return
+    charge_access(top)
+    pending = [Path(top)]
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as stream:
+            for entry in stream:
+                path = directory / entry.name
+                charge_access(path)
+                if stat.S_ISDIR(os.lstat(path).st_mode):
+                    pending.append(path)
+                yield path
 
 
 def _windows():

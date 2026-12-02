@@ -46,6 +46,7 @@ from literate_ai.adapters.project_layout_filesystem import (
     charge_access,
     charged_lexists,
     charged_listdir,
+    charged_walk,
     flush_migration_directory,
     write_migration_file,
 )
@@ -2080,13 +2081,11 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
                         and inner == CODEGRAPH_WRITER_LOCK_NAME
                     ),
                 )
-        charge_access(journal)
-        for current, directories, files in os.walk(journal):
-            for name in (*directories, *files):
-                # Top-down: each entry is charged before ``os.walk`` lists a
-                # directory entry's own members (its next step).
-                charge_access(Path(current) / name)
-                admitted.add((Path(current) / name).relative_to(base).as_posix())
+        # Streamed and charge-first under an active ledger (``os.walk``
+        # otherwise): every entry is charged before it is consumed further,
+        # classified or listed.
+        for path in charged_walk(journal):
+            admitted.add(path.relative_to(base).as_posix())
         admitted.add(journal.relative_to(base).as_posix())
         # Created coordinates OUTSIDE the journal and inside ``base``: only
         # domain paths (already canonical, checked before this I/O).
