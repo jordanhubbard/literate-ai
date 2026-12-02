@@ -2032,13 +2032,13 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
       while one is in flight refuses before any call. `CWF_CREATE_ONLY` still guards across processes.
     - **Tests (in-process, `python -B`).** windows_nt: 90 run, OK. windows_bundle and platforms: 105 run, 2
       skipped, OK. The focused suite is still OWED.
-    - **sha256.**
+    - **sha256** (updated to the item 15 bytes; item 14 itself was `0bee4628…` and NT tests `ce5d60eb…`).
 
       | File | sha256 |
       |---|---|
-      | `source_intelligence_windows_nt` | `0bee4628f676195bc464cecf7239ca49c608d8a4fe56dcf83a29052bc45bcc92` |
+      | `source_intelligence_windows_nt` | `8f8c9b4deaeedde10640a5339c0792b6be8a76a298818b08581c34dac943f733` |
       | `source_intelligence_windows` | `8dd9aedda7c5b42cc16ab76f9032ce5982e6bc3776ebf5fc67de4737744ebc8b` |
-      | NT tests | `ce5d60eb…` |
+      | NT tests | `9979e427939b85869d0fcbc02af7186985dfe8d03f4ca4aec14845b9a79878b6` |
 
     - **Union.** The re-pin stays deferred.
 15. **Addendum: the per-open byte-range-lock Key** (design fixed here, then implemented in the mediator;
