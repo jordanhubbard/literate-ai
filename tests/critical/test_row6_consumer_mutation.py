@@ -381,7 +381,8 @@ class DocumentationSetTests(unittest.TestCase):
     def test_document_added_during_validation_is_refused(self) -> None:
         for name in ("added.md", "asset.txt"):
             with self.subTest(name=name):
-                (self.root / "docs" / name).unlink(missing_ok=True)
+                for stale in ("added.md", "asset.txt"):
+                    (self.root / "docs" / stale).unlink(missing_ok=True)
                 with (
                     self._with_addition(name),
                     self.assertRaises(ProjectValidationError) as refused,
