@@ -1614,6 +1614,215 @@ class Win32PortsAtTheFakeDllBoundary(unittest.TestCase):
         self.assertEqual(captured["flags"] & win.MEDIATED_CREATION_FLAGS, win.MEDIATED_CREATION_FLAGS)
 
 
+LOCK_BYTE = 0x40000000  # SQLite's PENDING_BYTE: its pending/reserved/shared locks start here
+
+
+class PerOpenLockKey(unittest.TestCase):
+    """ADR 0082 Q7 item 15: every served output open owns its own byte-range-lock Key (MOCK only)."""
+
+    def _two_db_opens(self):
+        m, ports = make_mediator()
+        a = open_(m, DATA + "\\codegraph.db", *DB_OPEN).handle
+        b = open_(m, DATA + "\\codegraph.db", *DB_OPEN).handle
+        return m, ports, a, b
+
+    def test_each_output_open_has_a_distinct_never_reused_key(self):
+        m, ports, a, b = self._two_db_opens()
+        shm = open_(m, DATA + "\\codegraph.db-shm", *DB_OPEN).handle
+        keys = [m.served[v].lock_key for v in (a, b, shm)]
+        self.assertEqual(len(set(keys)), 3)
+        self.assertNotIn(0, keys)
+        self.assertEqual(m.close_handle(a).action, "continue")
+        ports.close_provider(a)
+        again = open_(m, DATA + "\\codegraph.db", *DB_OPEN).handle
+        self.assertNotIn(m.served[again].lock_key, keys)  # a closed open's key never returns
+        source = open_(m, PROJECT + "\\src\\a.ts", 0x120089, 7, nt.FILE_OPEN, 0x60).handle
+        self.assertEqual(m.served[source].lock_key, 0)  # an input is its own file object
+
+    def test_another_open_can_neither_take_nor_release_the_lock(self):
+        m, _, a, b = self._two_db_opens()
+        self.assertEqual(m.lock_file(a, LOCK_BYTE, 2, 0, True, True).status, nt.STATUS_SUCCESS)
+        self.assertEqual(m.lock_file(b, LOCK_BYTE, 2, 0, True, True).status, nt.STATUS_LOCK_NOT_GRANTED)
+        self.assertEqual(m.lock_file(b, LOCK_BYTE + 1, 1, 0, True, False).status, nt.STATUS_LOCK_NOT_GRANTED)
+        self.assertEqual(m.unlock_file(b, LOCK_BYTE, 2, 0).status, nt.STATUS_RANGE_NOT_LOCKED)  # wrong owner
+        self.assertEqual(len(m.locks), 1)
+        self.assertEqual(m.locks[0].owner, m.served[a].lock_key)
+        # The owner may stack a shared lock on its own exclusive one; the exclusive is released first.
+        self.assertEqual(m.lock_file(a, LOCK_BYTE, 2, 0, True, False).status, nt.STATUS_SUCCESS)
+        self.assertEqual(m.unlock_file(a, LOCK_BYTE, 2, 0).status, nt.STATUS_SUCCESS)
+        self.assertEqual([lock.exclusive for lock in m.locks], [False])
+        self.assertEqual(m.lock_file(b, LOCK_BYTE, 2, 0, True, False).status, nt.STATUS_SUCCESS)  # shared+shared
+        self.assertEqual(m.lock_file(b, LOCK_BYTE + 8, 1, 0, True, True).status, nt.STATUS_SUCCESS)  # disjoint
+        self.assertEqual(m.sticky, [])
+
+    def test_locks_are_per_object(self):
+        m, _, a, _ = self._two_db_opens()
+        shm = open_(m, DATA + "\\codegraph.db-shm", *DB_OPEN).handle
+        self.assertEqual(m.lock_file(a, 120, 1, 0, True, True).status, nt.STATUS_SUCCESS)
+        self.assertEqual(m.lock_file(shm, 120, 1, 0, True, True).status, nt.STATUS_SUCCESS)
+
+    def test_a_caller_key_is_never_honored(self):
+        m, _, a, b = self._two_db_opens()
+        self.assertEqual(m.lock_file(a, LOCK_BYTE, 1, 0, True, True).status, nt.STATUS_SUCCESS)
+        for key in (0x1234, m.served[a].lock_key):  # a wrong key, and the reused key of another open
+            with self.subTest(key=key):
+                before = len(m.sticky)
+                self.assertEqual(m.unlock_file(b, LOCK_BYTE, 1, key).status, nt.STATUS_ACCESS_DENIED)
+                self.assertEqual(m.lock_file(b, LOCK_BYTE + 4, 1, key, True, True).status, nt.STATUS_ACCESS_DENIED)
+                self.assertEqual(len(m.sticky), before + 2)
+        self.assertEqual(len(m.locks), 1)
+        self.assertEqual(m.locks[0].owner, m.served[a].lock_key)
+        self.assertFalse(m.shutdown_census()["readable"])
+
+    def test_unlock_without_a_lock(self):
+        m, _, a, _ = self._two_db_opens()
+        self.assertEqual(m.unlock_file(a, LOCK_BYTE, 1, 0).status, nt.STATUS_RANGE_NOT_LOCKED)
+        self.assertEqual(m.lock_file(a, LOCK_BYTE, 2, 0, True, True).status, nt.STATUS_SUCCESS)
+        self.assertEqual(m.unlock_file(a, LOCK_BYTE, 1, 0).status, nt.STATUS_RANGE_NOT_LOCKED)  # inexact range
+        self.assertEqual(m.unlock_file(a, LOCK_BYTE, 2, 0).status, nt.STATUS_SUCCESS)
+        self.assertEqual(m.unlock_file(a, LOCK_BYTE, 2, 0).status, nt.STATUS_RANGE_NOT_LOCKED)  # twice
+        self.assertEqual(m.sticky, [])
+
+    def test_foreign_handles(self):
+        m, ports, a, _ = self._two_db_opens()
+        ports.provider[0x9990] = ports.provider[a]  # P's own duplicate of a served handle (never served)
+        self.assertIsNotNone(m.lock_file(0x9990, LOCK_BYTE, 1, 0, True, True).sticky)
+        self.assertIsNotNone(m.unlock_file(0x9990, LOCK_BYTE, 1, 0).sticky)
+        self.assertEqual(m.locks, [])
+        ports.provider[0x9994] = ("v", "unrelated")  # not a namespace output: the kernel's own semantics
+        self.assertEqual(m.lock_file(0x9994, 0, 1, 0, True, True).action, "continue")
+        self.assertEqual(m.lock_file(0x9998, 0, 1, 0, True, True).action, "continue")  # unidentifiable
+        source = open_(m, PROJECT + "\\src\\a.ts", 0x120089, 7, nt.FILE_OPEN, 0x60).handle
+        self.assertEqual(m.lock_file(source, 0, 1, 0, True, True).action, "continue")
+        retired = open_(m, DATA + "\\codegraph.db-wal", *DB_OPEN).handle
+        m.delete_file(DATA + "\\codegraph.db-wal", 0)
+        ports.provider[0x999C] = ports.provider[retired]
+        self.assertIsNotNone(m.lock_file(0x999C, 0, 1, 0, True, True).sticky)  # a retired object too
+
+    def test_close_and_value_reuse_release_only_that_opens_locks(self):
+        m, ports, a, b = self._two_db_opens()
+        m.lock_file(a, LOCK_BYTE, 1, 0, True, True)
+        m.lock_file(b, LOCK_BYTE + 2, 1, 0, True, True)
+        m.close_handle(a)
+        ports.close_provider(a)
+        self.assertEqual([lock.owner for lock in m.locks], [m.served[b].lock_key])
+        old_key = m.served[b].lock_key
+        # b is closed by a direct syscall (no NtClose seen) and the kernel reissues its value for ANOTHER
+        # output, so no census of the db runs first: the reissue itself drops b's locks.
+        ports.close_provider(b)
+        ports.next_value = b - 4
+        reused = open_(m, DATA + "\\codegraph.db-shm", *DB_OPEN).handle
+        self.assertEqual(reused, b)
+        self.assertNotEqual(m.served[b].lock_key, old_key)
+        self.assertEqual(m.served[b].name, "codegraph.db-shm")
+        self.assertEqual(m.locks, [])
+        self.assertEqual(m.lock_file(b, LOCK_BYTE + 2, 1, 0, True, True).status, nt.STATUS_SUCCESS)
+        # A stale entry found at use also drops its locks before the call is judged.
+        ports.provider[b] = ("v", "unrelated")
+        self.assertEqual(m.unlock_file(b, LOCK_BYTE + 2, 1, 0).action, "continue")
+        self.assertEqual(m.locks, [])
+
+    def test_unreviewed_forms_and_denials(self):
+        m, _, a, b = self._two_db_opens()
+        deleting = open_(m, DATA + "\\codegraph.db", *DELETE_OPEN).handle
+        self.assertEqual(m.lock_file(deleting, 0, 1, 0, True, True).status, nt.STATUS_ACCESS_DENIED)
+        self.assertEqual(m.sticky, [])
+        self.assertEqual(m.lock_file(a, (1 << 64) - 1, 2, 0, True, True).status, nt.STATUS_INVALID_LOCK_RANGE)
+        m.lock_file(a, LOCK_BYTE, 1, 0, True, True)
+        for d in (m.lock_file(b, LOCK_BYTE, 1, 0, False, True),  # a conflict that would wait
+                  m.lock_file(b, 0, 0, 0, True, True),  # zero length
+                  m.lock_file(b, 0, 1, 0, True, True, event=0x44),
+                  m.lock_file(b, 0, 1, 0, True, True, apc_routine=0x7000)):
+            self.assertIsNotNone(d.sticky)
+        self.assertEqual(len(m.locks), 1)
+
+    def test_lock_stubs_are_mediated_and_decoded(self):
+        self.assertTrue({"NtLockFile", "NtUnlockFile"} <= set(nt.MEDIATED_STUBS))
+        stack = bytearray(0x60)
+        for index, value in ((4, 0x5000), (5, 0x5100), (6, 0x5200), (7, 0xABCD00000007), (8, 0x101), (9, 0x200)):
+            struct.pack_into("<Q", stack, 0x28 + 8 * (index - 4), value)
+        regs = {"rcx": 0x44, "rdx": 0, "r8": 0, "r9": 0x77}
+        self.assertEqual(nt.x64_arguments("NtLockFile", regs, bytes(stack)),
+                         {"handle": 0x44, "event": 0, "apc_routine": 0, "iosb": 0x5000, "byte_offset": 0x5100,
+                          "length": 0x5200, "key": 7, "fail_immediately": 1, "exclusive": 0})
+        regs = {"rcx": 0x44, "rdx": 0x5000, "r8": 0x5100, "r9": 0x5200}
+        self.assertEqual(nt.x64_arguments("NtUnlockFile", regs, bytes(stack)),
+                         {"handle": 0x44, "iosb": 0x5000, "byte_offset": 0x5100, "length": 0x5200, "key": 0x5000})
+
+
+class PerOpenLockKeyEndToEnd(unittest.TestCase):
+    """ONE in-process control of the whole change: two SQLite-style connections served through the armed debug
+    loop (open, lock, conflicting lock, foreign unlock, close, re-lock), never reaching the kernel for a lock."""
+
+    STUBS = ("NtCreateFile", "NtLockFile", "NtUnlockFile", "NtClose")
+
+    def _call(self, dbg, loop, name, regs, stack_args=()):
+        stack = bytearray(0x60)
+        struct.pack_into("<Q", stack, 0, 0xABCDEF)
+        for index, value in stack_args:
+            struct.pack_into("<Q", stack, 0x28 + 8 * (index - 4), value)
+        dbg.memory.put(0x6000, bytes(stack))
+        dbg.contexts[5] = dict(regs, rsp=0x6000, rip=0, rax=0x55, r10=0)
+        stub = dbg.stub_addresses[name]
+        loop.step(nt.DebugEvent(nt.EXCEPTION_DEBUG_EVENT, 1, 5, exception=nt.EXCEPTION_BREAKPOINT, address=stub))
+        return dbg.contexts[5], stub
+
+    def _open(self, dbg, loop):
+        name = (DATA + "\\codegraph.db").encode("utf-16-le")
+        dbg.memory.put(0x3000, name)
+        dbg.memory.put(0x2000, struct.pack("<HH4xQ", len(name), len(name) + 2, 0x3000))
+        dbg.memory.put(0x1000, struct.pack("<I4xQQI4xQQ", 48, 0, 0x2000, 0x40, 0, 0))
+        after, _ = self._call(dbg, loop, "NtCreateFile", {"rcx": 0x4000, "rdx": DB_OPEN[0], "r8": 0x1000,
+                                                          "r9": 0x5000},
+                              ((6, DB_OPEN[1]), (7, DB_OPEN[2]), (8, DB_OPEN[3])))
+        self.assertEqual(after["rax"], nt.STATUS_SUCCESS)
+        return struct.unpack("<Q", dbg.read(0x4000, 8))[0]
+
+    def _range(self, dbg, offset, length):
+        dbg.memory.put(0x7000, struct.pack("<Q", offset))
+        dbg.memory.put(0x7008, struct.pack("<Q", length))
+
+    def _lock(self, dbg, loop, handle, offset, length, exclusive=True):
+        self._range(dbg, offset, length)
+        after, _ = self._call(dbg, loop, "NtLockFile", {"rcx": handle, "rdx": 0, "r8": 0, "r9": 0x8000},
+                              ((4, 0x5000), (5, 0x7000), (6, 0x7008), (7, 0), (8, 1), (9, int(exclusive))))
+        self.assertEqual(after["rip"], 0xABCDEF)  # answered: the system call never ran
+        self.assertEqual(dbg.read(0x5000, 16), nt.io_status_block(after["rax"], 0))
+        return after["rax"]
+
+    def _unlock(self, dbg, loop, handle, offset, length):
+        self._range(dbg, offset, length)
+        after, _ = self._call(dbg, loop, "NtUnlockFile", {"rcx": handle, "rdx": 0x5000, "r8": 0x7000,
+                                                          "r9": 0x7008}, ((4, 0),))
+        self.assertEqual(after["rip"], 0xABCDEF)
+        return after["rax"]
+
+    def test_two_connections_through_the_armed_loop(self):
+        dbg = FakeDebug([])
+        m, ports = make_mediator()
+        loop = nt.MediatedDebugLoop(dbg, m, _deadline(), stubs=self.STUBS)
+        loop.step(nt.DebugEvent(nt.CREATE_PROCESS_DEBUG_EVENT, 1, 1))
+        self.assertEqual(set(loop.armed.values()), set(self.STUBS))
+        first, second = self._open(dbg, loop), self._open(dbg, loop)
+        self.assertNotEqual(m.served[first].lock_key, m.served[second].lock_key)
+        self.assertEqual(self._lock(dbg, loop, first, LOCK_BYTE, 2), nt.STATUS_SUCCESS)
+        self.assertEqual(self._lock(dbg, loop, second, LOCK_BYTE, 2), nt.STATUS_LOCK_NOT_GRANTED)
+        self.assertEqual(self._unlock(dbg, loop, second, LOCK_BYTE, 2), nt.STATUS_RANGE_NOT_LOCKED)
+        self.assertEqual(self._lock(dbg, loop, second, LOCK_BYTE, 2), nt.STATUS_LOCK_NOT_GRANTED)  # still held
+        # The first connection closes WITHOUT unlocking: its locks go with it (B's held handle keeps the object).
+        after, stub = self._call(dbg, loop, "NtClose", {"rcx": first, "rdx": 0, "r8": 0, "r9": 0})
+        self.assertEqual((after["rip"], after["r10"]), (stub + 3, first))  # the close itself continues
+        ports.close_provider(first)
+        self.assertEqual(self._lock(dbg, loop, second, LOCK_BYTE, 2), nt.STATUS_SUCCESS)
+        self.assertEqual(self._unlock(dbg, loop, second, LOCK_BYTE, 2), nt.STATUS_SUCCESS)
+        self.assertEqual(self._unlock(dbg, loop, second, LOCK_BYTE, 2), nt.STATUS_RANGE_NOT_LOCKED)
+        self.assertEqual(m.sticky, [])
+        self.assertTrue(m.shutdown_census()["readable"])
+        lock_log = [entry for entry in m.log if entry[0] in nt.LOCK_CALLS]
+        self.assertEqual(len(lock_log), 7)
+        self.assertTrue(all(entry[2] == "answer" for entry in lock_log))  # no lock reached the kernel
+
+
 class NotWired(unittest.TestCase):
     def test_production_still_refuses_and_nothing_imports_the_module(self):
         with self.assertRaises(ProjectSourceIntelligenceError) as caught:

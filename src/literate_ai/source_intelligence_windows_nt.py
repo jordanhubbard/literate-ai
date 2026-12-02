@@ -55,6 +55,15 @@ firewall change or signing is used; any such route is a documented PROPOSAL only
     finds no live served handle. Retired objects stay held until shutdown. If the
     disposition reached the kernel unserved it would fail: the duplicated handle has
     no ``DELETE``.
+  - BYTE-RANGE LOCKS (ADR 0082 Q7 item 15, the per-open Key): every served output open
+    shares ONE held file object, so the kernel's lock owner (file object, process, Key 0)
+    would be the same for every open, and B's held handle would keep a closed open's
+    locks alive. Each served OUTPUT open therefore gets its own never-reused lock Key,
+    and ``NtLockFile``/``NtUnlockFile`` on it are ANSWERED from B's lock table (the
+    caller's Key is never honored; non-zero is sticky). Closing or forgetting an open
+    drops exactly its locks. A lock call through an unserved handle that names an output
+    object is a FOREIGN handle and sticky. The locks are advisory (reads and writes are
+    not checked against them); W13-lock-semantics owes the native witness.
   - ATTRIBUTE QUERIES (``NtQuery[Full]AttributesFile``; W11 observed 140 each on the
     WAL and journal names) are answered from the table and the held handle; a by-path
     query never reaches the host.
@@ -125,6 +134,9 @@ STATUS_DELETE_PENDING = 0xC0000056
 STATUS_FILE_IS_A_DIRECTORY = 0xC00000BA
 STATUS_NOT_A_DIRECTORY = 0xC0000103
 STATUS_INVALID_PARAMETER = 0xC000000D
+STATUS_LOCK_NOT_GRANTED = 0xC0000055
+STATUS_RANGE_NOT_LOCKED = 0xC000007E
+STATUS_INVALID_LOCK_RANGE = 0xC00001A1
 
 # Win32 equivalents (RtlNtStatusToDosError) used by the W-matrix: ONLY 5 is a denial.
 NTSTATUS_TO_WINERROR = {
@@ -134,6 +146,9 @@ NTSTATUS_TO_WINERROR = {
     STATUS_OBJECT_PATH_NOT_FOUND: 3,
     STATUS_OBJECT_NAME_COLLISION: 183,
     STATUS_SHARING_VIOLATION: 32,
+    STATUS_LOCK_NOT_GRANTED: 33,
+    STATUS_RANGE_NOT_LOCKED: 158,
+    STATUS_INVALID_LOCK_RANGE: 306,
     STATUS_DELETE_PENDING: 5,  # NOT counted as a policy denial: see classify_status
 }
 
@@ -218,7 +233,8 @@ PROCESS_CALLS = ("NtCreateUserProcess", "NtCreateProcess", "NtCreateProcessEx")
 OPEN_PEER_CALLS = ("NtOpenProcess", "NtOpenThread")
 FILE_PATH_CALLS = ("NtCreateFile", "NtOpenFile", "NtDeleteFile", "NtQueryAttributesFile",
                    "NtQueryFullAttributesFile")
-MEDIATED_STUBS = (FILE_PATH_CALLS + ("NtSetInformationFile", "NtClose") + tuple(NAMED_OBJECT_CALLS)
+LOCK_CALLS = ("NtLockFile", "NtUnlockFile")  # the per-open byte-range-lock Key (ADR 0082 Q7 item 15)
+MEDIATED_STUBS = (FILE_PATH_CALLS + ("NtSetInformationFile", "NtClose") + LOCK_CALLS + tuple(NAMED_OBJECT_CALLS)
                   + IPC_CALLS + PROCESS_CALLS + OPEN_PEER_CALLS)
 
 # Read-only named objects reviewed for process start (kind, casefolded name or prefix + "*").
@@ -465,6 +481,22 @@ class ServedHandle:
     name: str
     file_id: tuple
     delete_intent: bool = False
+    access: int = 0  # the access duplicated into P
+    lock_key: int = 0  # output opens only: this open's byte-range-lock owner (never reused, never 0)
+
+
+@dataclass(frozen=True)
+class ByteRangeLock:
+    """One lock in B's table: owned by ONE served open (its ``lock_key``) on ONE output object."""
+
+    file_id: tuple
+    owner: int
+    offset: int
+    length: int
+    exclusive: bool
+
+    def overlaps(self, offset: int, length: int) -> bool:
+        return self.offset < offset + length and offset < self.offset + self.length
 
 
 @dataclass(frozen=True)
@@ -532,6 +564,8 @@ class Mediator:
         self.outputs: dict[str, OutputObject] = {}
         self.retired: list[OutputObject] = []
         self.served: dict[int, ServedHandle] = {}
+        self.locks: list[ByteRangeLock] = []
+        self._lock_keys = 0  # the per-run counter of per-open lock Keys
         self.sticky: list[str] = []
         self.log: list[tuple] = []
         self._retired_count = 0
@@ -594,7 +628,7 @@ class Mediator:
             if self.ports.served_handle_live(self.process, value, item.file_id):
                 live.append(value)
             elif self.served.get(value) is not None and self.served[value].file_id == item.file_id:
-                del self.served[value]
+                self._release_locks(self.served.pop(value))
         item.served = live
         return live
 
@@ -615,8 +649,15 @@ class Mediator:
             return None
         return entry
 
+    def _release_locks(self, entry: ServedHandle) -> None:
+        """The per-open cleanup: an open that is forgotten drops every lock it owns (and no other)."""
+        if entry.lock_key:
+            self.locks = [lock for lock in self.locks if lock.owner != entry.lock_key]
+
     def _forget(self, value: int) -> None:
         entry = self.served.pop(value, None)
+        if entry is not None:
+            self._release_locks(entry)
         if entry is not None and entry.target == "output":
             for item in list(self.outputs.values()) + self.retired:
                 if item.file_id == entry.file_id and value in item.served:
@@ -696,6 +737,8 @@ class Mediator:
             value = self.ports.duplicate_into(self.process, handle, granted, True)
         else:  # the root directory itself: a read-only duplicate of the held root
             value = self.ports.duplicate_into(self.process, node.handle, granted & (FILE_GENERIC_READ | 0x20), False)
+        if value in self.served:  # a reissued value: the earlier open (and any lock it owned) is gone
+            self._forget(value)
         self.served[value] = ServedHandle(value, "dir" if node.kind == "dir" else "input", "\\".join(parts),
                                           node.file_id)
         return _answer(STATUS_SUCCESS, information=FILE_OPENED, handle=value)
@@ -742,8 +785,12 @@ class Mediator:
         else:
             granted = DELETE_INTENT_ACCESS
         value = self.ports.duplicate_into(self.process, item.handle, granted, False)
+        if value in self.served:  # the kernel reissued a value whose close B never saw: that open is gone
+            self._forget(value)
+        self._lock_keys += 1
         item.served.append(value)
-        self.served[value] = ServedHandle(value, "output", name, item.file_id, delete_intent)
+        self.served[value] = ServedHandle(value, "output", name, item.file_id, delete_intent, granted,
+                                          self._lock_keys)
         return _answer(STATUS_SUCCESS, information=information, handle=value)
 
     # ------------------------------------------------------------------ delete / query / info
@@ -822,6 +869,62 @@ class Mediator:
             item.delete_pending = True
         return self._decide(call, key, _answer(STATUS_SUCCESS))
 
+    # ------------------------------------------------------------------ byte-range locks (per-open Key)
+    def _lock_owner(self, call: str, value: int, key: int, length: int, event: int = 0,
+                    apc_routine: int = 0) -> tuple[ServedHandle | None, Decision | None]:
+        """The served output open that owns a lock call, or the decision that ends it."""
+        entry = self._served_live(value)
+        if entry is None:
+            identity = self.ports.identify_provider_handle(self.process, value)
+            if identity is not None and any(item.file_id == identity
+                                            for item in list(self.outputs.values()) + self.retired):
+                return None, _sticky(f"{call} through a foreign handle to an output object")
+            return None, CONTINUE  # not a namespace output: the kernel's own lock semantics apply
+        if not entry.lock_key:
+            return None, CONTINUE  # an input or directory open is its own file object
+        if key:
+            return None, _sticky(f"{call} with a caller Key {key:#x} (only the per-open Key is honored)")
+        if event or apc_routine:
+            return None, _sticky(f"{call} with an Event or ApcRoutine is unreviewed")
+        if not length:
+            return None, _sticky(f"a zero-length {call} is unreviewed")
+        if not entry.access & (FILE_READ_DATA | FILE_WRITE_DATA):
+            return None, _answer(STATUS_ACCESS_DENIED, note="a lock needs read or write data access")
+        return entry, None
+
+    def lock_file(self, value: int, offset: int, length: int, key: int, fail_immediately: bool,
+                  exclusive: bool, *, event: int = 0, apc_routine: int = 0) -> Decision:
+        """``NtLockFile`` on a served output open: ANSWERED from B's table with the open's own Key."""
+        call = "NtLockFile"
+        log_key = (value, offset, length, bool(exclusive))
+        entry, decision = self._lock_owner(call, value, key, length, event, apc_routine)
+        if decision is not None:
+            return self._decide(call, log_key, decision)
+        if offset < 0 or length < 0 or offset + length > 1 << 64:  # the range must not wrap
+            return self._decide(call, log_key, _answer(STATUS_INVALID_LOCK_RANGE))
+        for lock in self.locks:
+            if lock.file_id == entry.file_id and lock.overlaps(offset, length) and \
+                    (exclusive or (lock.exclusive and lock.owner != entry.lock_key)):
+                if not fail_immediately:
+                    return self._decide(call, log_key, _sticky("a blocking lock wait is unreviewed"))
+                return self._decide(call, log_key, _answer(STATUS_LOCK_NOT_GRANTED))
+        self.locks.append(ByteRangeLock(entry.file_id, entry.lock_key, offset, length, bool(exclusive)))
+        return self._decide(call, log_key, _answer(STATUS_SUCCESS))
+
+    def unlock_file(self, value: int, offset: int, length: int, key: int) -> Decision:
+        """``NtUnlockFile``: releases one lock of THIS open with the exact range (exclusive first)."""
+        call = "NtUnlockFile"
+        log_key = (value, offset, length)
+        entry, decision = self._lock_owner(call, value, key, length)
+        if decision is not None:
+            return self._decide(call, log_key, decision)
+        mine = [lock for lock in self.locks if lock.owner == entry.lock_key and lock.file_id == entry.file_id
+                and (lock.offset, lock.length) == (offset, length)]
+        if not mine:
+            return self._decide(call, log_key, _answer(STATUS_RANGE_NOT_LOCKED))
+        self.locks.remove(next((lock for lock in mine if lock.exclusive), mine[0]))
+        return self._decide(call, log_key, _answer(STATUS_SUCCESS))
+
     # ------------------------------------------------------------------ objects, IPC, processes
     def named_object(self, call: str, name: str | None, access: int) -> Decision:
         kind, _ = NAMED_OBJECT_CALLS[call]
@@ -891,6 +994,14 @@ def x64_arguments(call: str, regs: dict, stack: bytes) -> dict:
         return {"object_attributes": a[0]}
     if call == "NtClose":
         return {"handle": a[0]}
+    if call == "NtLockFile":
+        return {"handle": a[0], "event": a[1], "apc_routine": a[2], "iosb": stack_argument(stack, 4),
+                "byte_offset": stack_argument(stack, 5), "length": stack_argument(stack, 6),
+                "key": stack_argument(stack, 7) & 0xFFFFFFFF, "fail_immediately": stack_argument(stack, 8) & 0xFF,
+                "exclusive": stack_argument(stack, 9) & 0xFF}
+    if call == "NtUnlockFile":
+        return {"handle": a[0], "iosb": a[1], "byte_offset": a[2], "length": a[3],
+                "key": stack_argument(stack, 4) & 0xFFFFFFFF}
     if call == "NtSetInformationFile":
         return {"handle": a[0], "iosb": a[1], "buffer": a[2], "length": a[3] & 0xFFFFFFFF,
                 "info_class": stack_argument(stack, 4) & 0xFFFFFFFF}
@@ -1024,6 +1135,11 @@ class MediatedDebugLoop:
             raise ValueError("a name beyond UNICODE_STRING bounds")
         return self.ports.read(buffer, length).decode("utf-16-le") if length else ""
 
+    def _large_integer(self, pointer: int) -> int:
+        if not pointer:
+            raise ValueError("a NULL LARGE_INTEGER pointer")
+        return struct.unpack("<Q", self.ports.read(pointer, 8))[0]  # FsRtl ranges are unsigned
+
     def _object_name(self, pointer: int) -> tuple[int, str | None]:
         if not pointer:
             return 0, None
@@ -1045,6 +1161,12 @@ class MediatedDebugLoop:
             return m.delete_file(path or "", root), args
         if name == "NtClose":
             return m.close_handle(args["handle"]), args
+        if name in LOCK_CALLS:
+            offset, length = (self._large_integer(args["byte_offset"]), self._large_integer(args["length"]))
+            if name == "NtUnlockFile":
+                return m.unlock_file(args["handle"], offset, length, args["key"]), args
+            return m.lock_file(args["handle"], offset, length, args["key"], bool(args["fail_immediately"]),
+                               bool(args["exclusive"]), event=args["event"], apc_routine=args["apc_routine"]), args
         if name == "NtSetInformationFile":
             buffer = self.ports.read(args["buffer"], min(args["length"], 64)) if args["buffer"] else b""
             return m.set_information(args["handle"], args["info_class"], buffer), args
@@ -1310,8 +1432,9 @@ W_MATRIX = (
     WRow("W13-delete-lifecycle", "2c", "observer", "db-wal/-shm/-journal POSIX delete then recreate; retired "
          "objects held; listing equals the table", ("RETIRED",), ("STICKY",)),
     WRow("W13-lock-semantics", "2c", "observer", "two concurrent SQLite connections on duplicated handles: "
-         "exclusive lock conflicts, unlock of one does not release the other", ("LOCKS-INDEPENDENT",),
-         ("LOCK-RELEASED-BY-OTHER",)),
+         "exclusive lock conflicts, unlock of one does not release the other, and closing one releases its own "
+         "locks (the per-open Key, ADR 0082 Q7 item 15)", ("LOCKS-INDEPENDENT", "CLOSE-RELEASES-OWN"),
+         ("LOCK-RELEASED-BY-OTHER", "LOCK-LEAKED-AFTER-CLOSE")),
     WRow("W13-debugger-thread-handles", "2c", "observer", "B gets and sets the context of P's initial thread and of a "
          "worker using ONLY the CREATE_PROCESS/CREATE_THREAD debug-event handles; B's own OpenThread by id is denied",
          ("CONTEXT-INITIAL-OK", "CONTEXT-WORKER-OK", "B-OPENTHREAD-ATTEMPTED", "B-OPENTHREAD-FINISHED"),
