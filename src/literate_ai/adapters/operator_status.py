@@ -374,6 +374,12 @@ def inspect_operator_status(
             "error": {"code": exc.code, "message": exc.message},
         }
 
+    stage = None if stage_value is None else str(stage_value["stage"])
+    native_bootstrap = (
+        project.definition.framework_directory == "litai"
+        and project.definition.lifecycle_driver is None
+        and stage == "original"
+    )
     try:
         lock_identities = current_project_component_lock_identities(project)
         locks: dict[str, object] = {
@@ -383,12 +389,19 @@ def inspect_operator_status(
         }
     except ProjectComponentLockSetError as exc:
         lock_identities = ()
-        locks = {
-            "state": "invalid",
-            "count": 0,
-            "identities": [],
-            "error": {"code": exc.code, "message": exc.message},
-        }
+        if (
+            native_bootstrap
+            and not project.definition.component_roots
+            and exc.code == "component_lock.component_missing"
+        ):
+            locks = {"state": "not-applicable", "count": 0, "identities": []}
+        else:
+            locks = {
+                "state": "invalid",
+                "count": 0,
+                "identities": [],
+                "error": {"code": exc.code, "message": exc.message},
+            }
 
     if authority_identity is None:
         receipt: dict[str, object] = {
@@ -423,14 +436,8 @@ def inspect_operator_status(
         flavor_selectors=project.definition.default_flavor_selectors,
         project=project,
     )
-    stage = None if stage_value is None else str(stage_value["stage"])
     standard_binding_distribution_mismatch = _standard_binding_distribution_mismatch(
         project.definition.lifecycle_driver
-    )
-    native_bootstrap = (
-        project.definition.framework_directory == "litai"
-        and project.definition.lifecycle_driver is None
-        and stage == "original"
     )
     value = {
         "schema": OPERATOR_STATUS_SCHEMA,

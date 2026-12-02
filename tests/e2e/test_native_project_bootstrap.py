@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -13,6 +14,32 @@ from tests.support.native_repository import NativeRepositoryFixture
 
 
 class NativeProjectBootstrapTests(NativeRepositoryFixture):
+    def test_declared_component_catalog_keeps_invalid_lock_status(self):
+        plan = self.cli("onboard", "adopt", self.root)["result"]
+        self.cli(
+            "onboard",
+            "adopt",
+            self.root,
+            "--apply",
+            "--acknowledge",
+            "--expect-plan",
+            plan["plan_identity"],
+        )
+        definition_path = self.root / "litai/literate.project.json"
+        definition = json.loads(definition_path.read_text(encoding="utf-8"))
+        definition["component_roots"] = ["components"]
+        (self.root / "components").mkdir()
+        definition_path.write_text(json.dumps(definition), encoding="utf-8")
+
+        status = self.cli("status", "--project", self.root)["result"]
+
+        self.assertEqual(status["project"]["locks"]["state"], "invalid")
+        self.assertEqual(
+            status["project"]["locks"]["error"]["code"],
+            "component_lock.component_missing",
+        )
+        self.assert_original()
+
     def test_source_cli_ignores_consumer_and_ambient_packages(self):
         consumer_package = self.root / "literate_ai"
         consumer_package.mkdir()
@@ -205,6 +232,10 @@ class NativeProjectBootstrapTests(NativeRepositoryFixture):
                 status["project"]["conversion_authority"]["stage"], "original"
             )
             self.assertEqual(status["native_delivery"]["state"], "bootstrap-only")
+            self.assertEqual(
+                status["project"]["locks"],
+                {"state": "not-applicable", "count": 0, "identities": []},
+            )
             handoff = status["native_delivery"]["handoff"]
             self.assertEqual(handoff["start"], "litai/SKILL.md")
             self.assertEqual(handoff["framework_publication"], "unselected")

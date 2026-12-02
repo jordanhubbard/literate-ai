@@ -1,0 +1,408 @@
+{
+  "schema": "literate-ai/scoped-source-verification@1",
+  "owner": "ADOPT-CLI-001",
+  "base_commit": "a4508cef8f43d98edc62fa630b8ef58f2954702d",
+  "classification": "Linux ARM64 public native-bootstrap and layout controls; not installed-wheel, cross-platform, historical migration or full release qualification",
+  "files": [
+    {
+      "path": "src/literate_ai/adapters/operator_status.py",
+      "sha256": "9aee0dff11afe75b170ca1691384f15b87a6d90a9bdff820eb23f6bdef4c275b"
+    },
+    {
+      "path": "src/literate_ai/adapters/project_layout_update.py",
+      "sha256": "e1b463997c2e79a8cc295a2bc1d59a055e06799ad92ac4b041cbf5e70b38eefe"
+    },
+    {
+      "path": "tests/e2e/test_native_project_bootstrap.py",
+      "sha256": "eb86ae381c55ced47a249c18b4a26a87a8638599079b1dfa79e630069254e8ec"
+    },
+    {
+      "path": "tests/critical/test_update_layout_cli.py",
+      "sha256": "f60db1e31a5f65fd75acfc3216dac485b97b351a3ef887ca3b97dc6e512a71f1"
+    }
+  ],
+  "checks": [
+    {
+      "command": [
+        "make",
+        "python-check",
+        "PYTHON_TEST_START_DIRECTORY=tests/e2e",
+        "PYTHON_TEST_PATTERN=test_native_project_bootstrap.py",
+        "PYTHON_TEST_WORKERS=1"
+      ],
+      "summary": {
+        "executed": 11,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 11,
+        "selected": 11,
+        "skipped": 0
+      },
+      "report_sha256": "9f123ff60921c76ecb3543db2fd9a4ef71f8ef3bdd6a0ce7edcf3949dbeeea34",
+      "outcomes": [
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_native_project_bootstrap.NativeProjectBootstrapTests.test_alternate_git_index_cannot_hide_dirty_native_state"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_native_project_bootstrap.NativeProjectBootstrapTests.test_branch_policy_never_infers_remote_default_from_feature_upstream"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_native_project_bootstrap.NativeProjectBootstrapTests.test_cursor_delegate_is_explicit_and_preserves_custom_instructions"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_native_project_bootstrap.NativeProjectBootstrapTests.test_declared_component_catalog_keeps_invalid_lock_status"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_native_project_bootstrap.NativeProjectBootstrapTests.test_optional_legacy_owners_refuse_the_minimal_profile_before_work"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_native_project_bootstrap.NativeProjectBootstrapTests.test_public_native_bootstrap_and_source_failure_recovery"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_native_project_bootstrap.NativeProjectBootstrapTests.test_redirected_root_refuses_plan_and_apply_without_publication"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_native_project_bootstrap.NativeProjectBootstrapTests.test_retained_placement_options_require_explicit_conversion"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_native_project_bootstrap.NativeProjectBootstrapTests.test_source_cli_ignores_consumer_and_ambient_packages"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_native_project_bootstrap.NativeProjectBootstrapTests.test_stale_source_plan_refuses_before_any_framework_publication"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.e2e.test_native_project_bootstrap.NativeProjectBootstrapTests.test_status_records_an_operator_evidence_reference_without_qualifying"
+        }
+      ]
+    },
+    {
+      "command": [
+        "make",
+        "python-check",
+        "PYTHON_TEST_START_DIRECTORY=tests/critical",
+        "PYTHON_TEST_PATTERN=test_update_layout_cli.py",
+        "PYTHON_TEST_WORKERS=1"
+      ],
+      "summary": {
+        "executed": 17,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 17,
+        "selected": 17,
+        "skipped": 0
+      },
+      "report_sha256": "b0ba9293973168bb0f049e61cdad9d18f53fbb69895780f8859f923a01d0e2d3",
+      "outcomes": [
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.LayoutApplyCommandTests.test_bound_work_item_choices_are_repeated"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.LayoutApplyCommandTests.test_explicit_fetch_deadlines_are_repeated"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.LayoutApplyCommandTests.test_no_deadline_flags_when_none_were_given"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.LayoutApplyCommandTests.test_one_explicit_deadline_keeps_the_others_default"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.LayoutApplyCommandTests.test_relative_resolutions_become_absolute_against_the_invocation"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.UpdateLayoutCliTests.test_apply_with_other_content_choices_is_stale"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.UpdateLayoutCliTests.test_combined_plan_binds_the_content_update_choices"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.UpdateLayoutCliTests.test_contained_keeps_the_read_only_content_choice_contract"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.UpdateLayoutCliTests.test_decision_on_a_non_blocker_is_refused"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.UpdateLayoutCliTests.test_legacy_apply_requires_acknowledged_identity"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.UpdateLayoutCliTests.test_legacy_update_returns_the_combined_plan_without_writes"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.UpdateLayoutCliTests.test_native_profile_is_audited_before_it_is_reported"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.UpdateLayoutCliTests.test_reparent_refuses_a_corrupt_envelope_without_mutation"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.UpdateLayoutCliTests.test_reparent_refuses_a_legacy_layout"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.UpdateLayoutCliTests.test_self_authoring_checkout_keeps_todays_update_and_writes_nothing"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.UpdateLayoutCliTests.test_unbound_content_flags_are_refused_never_ignored"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.critical.test_update_layout_cli.UpdateLayoutCliTests.test_undecided_root_outputs_block_until_declared_application"
+        }
+      ]
+    },
+    {
+      "command": [
+        "make",
+        "python-check",
+        "PYTHON_TEST_START_DIRECTORY=tests/smoke",
+        "PYTHON_TEST_PATTERN=test_*lock_health*.py",
+        "PYTHON_TEST_WORKERS=1"
+      ],
+      "summary": {
+        "executed": 7,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 7,
+        "selected": 7,
+        "skipped": 0
+      },
+      "report_sha256": "4fa168d9dc0d8ac528a790b08e08cbe9230dbdc252f7c33d7c3e59163c3476b3",
+      "outcomes": [
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.smoke.test_installed_lock_health_smoke.InstalledLockHealthSmokeTests.test_actual_states_retain_distinct_bound_html_and_restore_fixture"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.smoke.test_nonhost_lock_health.NonhostLockHealthTests.test_changed_authoring_contract_remains_error"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.smoke.test_nonhost_lock_health.NonhostLockHealthTests.test_changed_project_flavor_policy_remains_stale"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.smoke.test_nonhost_lock_health.NonhostLockHealthTests.test_changed_selected_flavor_remains_error"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.smoke.test_nonhost_lock_health.NonhostLockHealthTests.test_missing_target_audit_remains_error"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.smoke.test_nonhost_lock_health.NonhostLockHealthTests.test_nonhost_verification_preserves_current_target_and_files"
+        },
+        {
+          "annotation_identity": null,
+          "failure_identity": null,
+          "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+          "status": "passed",
+          "test_key": "tests.smoke.test_nonhost_lock_health.NonhostLockHealthTests.test_substituted_target_does_not_find_another_audit"
+        }
+      ]
+    }
+  ],
+  "initial_failure": {
+    "summary": {
+      "executed": 5,
+      "failed": 1,
+      "known_failed": 0,
+      "passed": 4,
+      "selected": 11,
+      "skipped": 0
+    },
+    "report_sha256": "0239301cb906dce5f348e317a8a99590d70d9b333bd468273c5f6e67734f4f2e",
+    "actual_error": "project.layout.update_required",
+    "expected_error": "repository_reparent.native_profile_unsupported",
+    "remaining_selected_cases": 6,
+    "disposition": "Preserved original fail-fast outcome; layout ownership repaired before a new run. Original expectations, deadlines and skips retained."
+  },
+  "public_cli_observations": {
+    "native_status_before": "invalid: component_lock.component_missing",
+    "native_status_after": {
+      "state": "not-applicable",
+      "count": 0,
+      "identities": []
+    },
+    "native_root_policy_update_before": {
+      "exit": 2,
+      "code": "project.layout.migration_profile"
+    },
+    "native_root_policy_update_after": {
+      "plan_exit": 0,
+      "apply_exit": 0,
+      "schema": "literate-ai/native-project-update@1"
+    },
+    "native_root_policy_reparent_after": {
+      "exit": 2,
+      "code": "repository_reparent.native_profile_unsupported"
+    },
+    "original_native_make_test_exit": 0,
+    "original_application_file_hashes_unchanged": true,
+    "application_root_release_policy_hash_unchanged": true,
+    "baseline_journey": "Doctor, acknowledged adoption, status, validate, update plan/apply and agent-entrypoint audit succeeded on a fresh Git repository. Adding an application-root release policy reproduced the ownership failure; repaired update and original native check then passed."
+  },
+  "scope_custody": {
+    "release_entries": 87,
+    "approved_deferrals": 28,
+    "release_manifest_sha256": "51174fdc9c3fd567b08222373b6929e5459a83e843eb74c6c6b492325be77d97",
+    "release_manifest_unchanged": true,
+    "protected_test_cache_prefix_sha256": "b655be24a2d8b23b321d90d7a02d9907913d0c6ca1a76a3b90e06d0b6a559d1e",
+    "test_custody": [
+      {
+        "path": "tests/e2e/test_native_project_bootstrap.py",
+        "original_methods": 10,
+        "current_methods": 11,
+        "original_assertions_retained": true
+      },
+      {
+        "path": "tests/critical/test_update_layout_cli.py",
+        "original_methods": 17,
+        "current_methods": 17,
+        "original_assertions_retained": true
+      }
+    ],
+    "lock_validation_owner_unchanged": true,
+    "recovery_discovery_order_unchanged": true,
+    "native_runtime_artifact_and_control_lock_counters": "Existing codegraph.db assertion retained; control-lock counter added. Generated contained root SKILL.md still reports partial."
+  },
+  "fast_checks": {
+    "ruff_check": "passed for four changed Python files",
+    "ruff_format_check": "passed for four changed Python files",
+    "host_path_policy": "passed in maintained python-check",
+    "public_export": "passed current-tree audit",
+    "diff_check": "passed"
+  },
+  "qualification_remaining": [
+    "Combined candidate owner records and formal authority validation",
+    "Installed changed-version adoption/upgrade and native platform qualification",
+    "Full candidate release gates and exact-head CI",
+    "Release preparation, publication and readback"
+  ]
+}

@@ -181,6 +181,7 @@ def audit_root(
     held: Sequence[str] = (),
     declared: Sequence[str] = (),
     root_literate_is_application: bool = False,
+    native_application: bool = False,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return (framework clutter, undecided members) at the application root.
 
@@ -194,6 +195,9 @@ def audit_root(
     already contained or native project: its root ``.literate/`` is
     application-owned (``ProjectConfigurationStore._observe_context``). The
     in-envelope audit, which starts from a legacy root, keeps counting it.
+    ``native_application`` also preserves application-root authored files:
+    native bootstrap owns no root skill, policy or bootstrap scripts. Control
+    locks and runtime/output coordinates still use their existing checks.
     """
     from literate_ai.adapters.project_layout_migration import ROOT_COORDINATION
 
@@ -205,6 +209,12 @@ def audit_root(
         *LEGACY_LOCK_ROOTS,
         ROOT_COORDINATION,
     ):
+        if (
+            native_application
+            and name in LEGACY_FRAMEWORK_FILES
+            and name != ".literate.project.json.write.lock"
+        ):
+            continue
         if name in held or not _exists(root / name):
             continue
         decision = (
@@ -1160,11 +1170,17 @@ def detect_layout_state(start: Path, *, declared: Sequence[str] = ()) -> LayoutS
 
         with protecting(load_retention(root, coordination)):
             findings, unknown = audit_root(
-                root, declared=declared, root_literate_is_application=True
+                root,
+                declared=declared,
+                root_literate_is_application=True,
+                native_application=baseline.get("profile") == "native",
             )
     else:
         findings, unknown = audit_root(
-            root, declared=declared, root_literate_is_application=True
+            root,
+            declared=declared,
+            root_literate_is_application=True,
+            native_application=baseline.get("profile") == "native",
         )
     if unknown:
         return LayoutState(

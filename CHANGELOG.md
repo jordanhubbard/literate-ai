@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Native adoption status reports Component locks as not applicable when the
+  minimal native profile declares no Component catalogs. Projects declaring
+  Component catalogs keep their existing lock validation and errors.
+  Native template updates also preserve application-root skill, release-policy
+  and bootstrap-script files instead of mistaking them for a pending migration.
+
 - Spec-driven samples assert the product feature each one covers. Feature samples
   no longer pass by replaying only the hello lifecycle, and the back-end, front-end,
   and WebMCP bases now have harnessed contracts. Samples stay feature proofs;

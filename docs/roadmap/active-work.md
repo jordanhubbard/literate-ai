@@ -11410,6 +11410,49 @@ slice here before implementation so this file always names the resumable frontie
 - **Owner:** CLI compatibility surface, ORIGINAL-ADOPT-001 and PROJECT-LAYOUT-001
 - **Direction:** Provide one obvious public entry point for adopting an existing repository.
 - **Conclusion:** The earlier proposal to make `litai adopt` a synonym for relocating `init --convert` is obsolete. Reuse `onboard adopt` and original-source admission for a contained, in-place native bootstrap. Preserve explicit conversion as an optional compatible operation; do not add a second converter or deprecate working tooling merely to change vocabulary.
+- **Native product repair batch (scoped checks passed):** A fresh public native adoption,
+  validation, update plan/apply and original native test all pass with original
+  application bytes unchanged, but `status` incorrectly labels component locks
+  invalid when this bootstrap intentionally declares no Component catalogs.
+  The framework operator-status adapter owns the correction; this agent owns
+  its source, public regression, changelog and this queue entry. Limit the
+  correction to reporting that locks are not applicable to an original-stage,
+  contained native bootstrap without Component roots. Keep the actual lock
+  validator and generation-project errors unchanged. Implementation-complete
+  exit is corrected public status plus the declared-catalog counterexample;
+  collect any additional failures before the coordinated repair wave.
+  - [x] Correct the component-free native status classification.
+  - [x] Verify the public native status and declared-catalog counterexample,
+    existing generation lock-health controls, and the fresh native journey.
+  - [x] Record source identities and scoped results; broader installed, platform
+    and release qualification remain with the owning release batch.
+  - **Consolidated finding:** The maintained native-bootstrap module also found
+    an existing ownership regression: a native application's root
+    `literate.release.json` causes `update` to fail with
+    `project.layout.migration_profile`, while `reparent` suggests the failing
+    update instead of its existing unsupported-profile refusal. The public CLI
+    reproduces both. Extend this repair batch to the layout audit's native
+    application-file classification, preserving generated-profile root audits,
+    active recovery discovery, framework control locks and output ownership
+    checks. This agent also owns that adapter and its existing CLI regression.
+    The first maintained run is retained: four passes, one failure, six cases
+    not run under the original fail-fast policy. All seven generation lock-health
+    controls pass. No assertion, deadline or skip changes are authorized.
+  - [x] Preserve native application-root authored files during layout auditing;
+    verify native update/reparent behavior and existing layout CLI controls.
+  - **Result:** All 11 native-bootstrap, 17 layout CLI and seven generation
+    lock-health cases pass without skips. Public update plan/apply now succeeds
+    with an application-root release policy, retains its bytes and every original
+    application file, and leaves the original native test passing. Root skills,
+    policies and bootstrap scripts remain application-owned only for the native
+    profile; generated contained root skills, native control locks and runtime
+    artifacts still trigger their existing audit findings. All original test
+    methods and assertion calls remain. The 87-entry release manifest, its 28
+    approved deferrals and protected test-cache source remain unchanged.
+    [Scoped source evidence](../../verification/native-bootstrap-status-layout-repair.json)
+    binds the source and retained failure. The next release action remains
+    combined-candidate qualification, including the changed-version installed
+    pilot below; these source checks do not close that acceptance.
 - **Depends on:** ORIGINAL-ADOPT-001; from PROJECT-LAYOUT-001 only its already implemented contained placement for the minimal native profile and for explicit conversion (scope below)
 - **Dependency scope (source development evidence, 2026-11-29; not installed, worker or CI evidence):**
   The two open boxes exercise native adoption, repeat, failure, upgrade,

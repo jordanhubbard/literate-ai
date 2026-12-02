@@ -172,6 +172,10 @@ class UpdateLayoutCliTests(unittest.TestCase):
         self.assertEqual(
             packet["error"]["code"], "repository_update.resolution_requires_apply"
         )
+        (root / "SKILL.md").write_text("# Unexpected root framework skill\n")
+        state = composer.detect_layout_state(root)
+        self.assertEqual(state.state, composer.PARTIAL)
+        self.assertEqual(state.findings, ("SKILL.md",))
 
     @unittest.skipUnless(os.name == "posix", "exclusive migration POSIX writers")
     def test_legacy_apply_requires_acknowledged_identity(self):
@@ -285,10 +289,33 @@ class UpdateLayoutCliTests(unittest.TestCase):
             plan["plan_identity"],
         )
         self.assertEqual(composer.detect_layout_state(root).state, composer.NATIVE)
+        application_files = {
+            "SKILL.md": b"# Application skill\n\nKeep the native commands.\n",
+            "literate.release.json": b'{"application_release": true}\n',
+            "scripts/bootstrap_litai.py": b"# Native application script.\n",
+        }
+        for name, content in application_files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        self.assertEqual(composer.detect_layout_state(root).state, composer.NATIVE)
+        self.assertEqual(
+            fixture.cli("update", root)["result"]["schema"],
+            "literate-ai/native-project-update@1",
+        )
+        fixture.cli("update", root, "--apply")
+        for name, content in application_files.items():
+            self.assertEqual((root / name).read_bytes(), content)
         (root / "codegraph.db").write_bytes(b"")
         state = composer.detect_layout_state(root)
         self.assertEqual(state.state, composer.PARTIAL)
         self.assertEqual(state.findings, ("codegraph.db",))
+        (root / ".literate.project.json.write.lock").write_bytes(b"")
+        state = composer.detect_layout_state(root)
+        self.assertEqual(state.state, composer.PARTIAL)
+        self.assertEqual(
+            state.findings, (".literate.project.json.write.lock", "codegraph.db")
+        )
 
     def test_reparent_refuses_a_corrupt_envelope_without_mutation(self):
         """Codex 5f41174fc finding 1: typed layout failures are preserved."""
