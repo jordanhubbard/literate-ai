@@ -1,4 +1,6 @@
-"""§7.3 historical compatibility: in-place residue drift refuses before any relocation move.
+"""§7.3 historical compatibility: in-place residue drift.
+
+It refuses before any relocation move.
 
 Split from ``test_layout_historical_recovery`` (which keeps the shared
 fixtures and the fast cases) so the module-level parallel runner schedules

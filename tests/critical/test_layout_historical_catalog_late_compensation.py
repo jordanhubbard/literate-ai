@@ -1,4 +1,6 @@
-"""§7.3 historical compatibility: catalog ladder V: failure after the renewal or finalization owner.
+"""§7.3 historical compatibility: catalog ladder V.
+
+Failure after the renewal or finalization owner.
 
 Split from ``test_layout_historical_recovery`` (which keeps the shared
 fixtures and the fast cases) so the module-level parallel runner schedules

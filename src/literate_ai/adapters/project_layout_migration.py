@@ -1031,13 +1031,12 @@ def _protected_apply(root: Path, plan: dict):
     inside the reservation's lock handoff (``_member_handoff``)."""
     if "historical_protects" not in plan:
         return None
+    from literate_ai.adapters.project_layout_historical_recovery import (
+        _fail as _historical_fail,
+    )
     from literate_ai.adapters.project_layout_historical_retention import (
         retention_for,
         revalidate,
-    )
-
-    from literate_ai.adapters.project_layout_historical_recovery import (
-        _fail as _historical_fail,
     )
 
     retention = retention_for(root)

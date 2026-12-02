@@ -1,4 +1,6 @@
-"""§7.3 historical compatibility: the full protected V through the modelled Windows custody and lock handoff.
+"""§7.3 historical compatibility: the full protected V on Windows.
+
+Through the modelled Windows custody and lock handoff.
 
 Split from ``test_layout_historical_recovery`` (which keeps the shared
 fixtures and the fast cases) so the module-level parallel runner schedules

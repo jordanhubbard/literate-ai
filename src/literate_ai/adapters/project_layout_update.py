@@ -387,11 +387,10 @@ def _envelope_bound_names(coordination, metadata_identity: str) -> set[tuple]:
 
 
 def _owner_journals(literate: Path, prefix: str, excluded: set) -> list[Path]:
-    from literate_ai.adapters.project_layout_rolled_back import is_chain_name
-
     from literate_ai.adapters.project_layout_historical_scope import (
         retained_excluded,
     )
+    from literate_ai.adapters.project_layout_rolled_back import is_chain_name
 
     return [
         literate / name

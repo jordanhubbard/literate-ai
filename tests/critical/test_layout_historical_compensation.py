@@ -1,4 +1,6 @@
-"""§7.3 historical compatibility: member-wise compensation of the protected V's successors.
+"""§7.3 historical compatibility: member-wise compensation.
+
+Compensation of the protected V's successors.
 
 Split from ``test_layout_historical_recovery`` (which keeps the shared
 fixtures and the fast cases) so the module-level parallel runner schedules

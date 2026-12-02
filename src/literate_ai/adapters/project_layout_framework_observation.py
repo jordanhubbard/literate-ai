@@ -697,6 +697,8 @@ def prospective_framework_source_scope(predecessor, snapshot, context, live):
     framework = context.framework_root.relative_to(snapshot.root).as_posix()
     from literate_ai.adapters.project_layout_predecessor import (
         planned_directory_token as _token,
+    )
+    from literate_ai.adapters.project_layout_predecessor import (
         predecessor_retained_shared as _retained_shared,
     )
 

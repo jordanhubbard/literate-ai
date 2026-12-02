@@ -1952,11 +1952,10 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
     admitted: set[str] = set()
     if not _exists(literate):
         return admitted
-    from literate_ai.adapters.project_layout_rolled_back import chain
-
     from literate_ai.adapters.project_layout_historical_scope import (
         retained_excluded,
     )
+    from literate_ai.adapters.project_layout_rolled_back import chain
 
     for journal in sorted(literate.iterdir()):
         canonical = journal.name.split(_CHAIN_INFIX, 1)[0]
