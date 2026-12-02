@@ -1078,17 +1078,9 @@ class GenuineLadderMixin(FrameworkLadderMixin):
     def assert_producer_pair_kept(self, action):
         """After a full continuation: the bound renewal row of the genuine
         Component has ``action``; BOTH records exist with exactly the row's
-        recorded ``after`` bytes (never retired by the content owner), and the
-        ORIGINAL native producer checker (``prepare_component_lock`` +
-        ``operate_component_lock(check=True)``, the producer API the CLI
-        ``lock --check`` runs) reports the pair current under the live
-        project's own flavor roots."""
+        recorded ``after`` bytes (never retired by the content owner); both
+        historical records are kept exactly. Returns the row."""
         import hashlib
-
-        from literate_ai.adapters import component_lock_operations as operations
-        from literate_ai.adapters.component_lock_planning import (
-            FilesystemComponentLockPlanner,
-        )
 
         (renewal,) = [
             row for row in self.update_plan["steps"] if row["owner"] == "renewal"
@@ -1114,6 +1106,19 @@ class GenuineLadderMixin(FrameworkLadderMixin):
         ]
         for effect in content["effects"]:
             self.assertNotIn(effect.get("path"), row["outputs"], effect)
+        return row
+
+    def original_check(self, row):
+        """(status, report, audit delta) of the ORIGINAL native producer
+        checker (``prepare_component_lock`` + ``operate_component_lock(
+        check=True)``, the producer API the CLI ``lock --check`` runs) under
+        the live project's own flavor roots; the delta (stored vs freshly
+        prepared catalog audit, field by field) only when not current."""
+        from literate_ai.adapters import component_lock_operations as operations
+        from literate_ai.adapters.component_lock_planning import (
+            FilesystemComponentLockPlanner,
+        )
+
         component = self.root / row["path"]
         definition = ProjectConfigurationStore(self.root).read().definition
         with self._modeled(), ProjectConfigurationStore.layout_lock(self.root):
@@ -1147,8 +1152,55 @@ class GenuineLadderMixin(FrameworkLadderMixin):
                 check=True,
                 difference=False,
             )
-        self.assertEqual(status, 0, report)
-        self.assertIs(report["current"], True, report)
+        delta = (
+            {}
+            if status == 0
+            else _audit_delta(
+                operations.ComponentResolutionAuditStore(
+                    prepared.component_root, row["target"]
+                )
+                .read()
+                .to_dict(),
+                prepared.result.catalog_audit.to_dict(),
+            )
+        )
+        return status, report, delta
+
+    def assert_pending_then_renewed(self, row):
+        """DESIGN §10 / ADR0071:93-96, :109: the pair moved as HISTORY; its
+        path-bound catalog audit is STALE once the update changed the
+        catalog inputs it binds, and renewal is the ordinary producer's
+        POST-MIGRATION step, never an automatic rewrite. Asserted exactly:
+        the historical lock is still CURRENT, the audit is stale ONLY in its
+        catalog inputs (its lock and resolver bindings unchanged); then the
+        public ``litai lock`` renewal re-issues it and the ORIGINAL checker
+        reports the pair current, the current lock bytes untouched."""
+        status, report, delta = self.original_check(row)
+        detail = {
+            "report": report,
+            "audit_delta": delta,
+            "catalog_effects": _catalog_effects(self.update_plan),
+        }
+        self.assertEqual(status, 1, detail)
+        self.assertIs(report["current"], False, detail)
+        self.assertEqual(report["lock"]["state"], "current", detail)
+        self.assertEqual(report["catalog_audit"]["state"], "stale", detail)
+        self.assertTrue(delta, detail)
+        self.assertLessEqual(set(delta), {"catalog_identity", "candidates"}, detail)
+        (lock,) = [
+            path for path in row["outputs"] if path.endswith("component.lock.json")
+        ]
+        held = (self.root / lock).read_bytes()
+        with self._modeled():
+            code, value = invoke(
+                "lock", str(self.root / row["path"]), "--target", row["target"]
+            )
+        self.assertEqual(code, 0, value)
+        status, report, delta = self.original_check(row)
+        self.assertEqual(
+            (status, report["current"]), (0, True), {"report": report, "delta": delta}
+        )
+        self.assertEqual((self.root / lock).read_bytes(), held)
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX ladder fixture")
@@ -1180,6 +1232,50 @@ class GenuineOwnerRecoveryTests(
         self.assertTrue(any(name.startswith("retired-source/") for name in records))
 
 
+def _audit_delta(stored: dict, expected: dict) -> dict:
+    """Diagnostic only (a failure message): the exact field-level delta
+    between the stored catalog audit and the one the original producer
+    prepares now; list fields report what each side has that the other
+    lacks."""
+    import json
+
+    delta = {}
+    for key in sorted(set(stored) | set(expected)):
+        old, new = stored.get(key), expected.get(key)
+        if old == new:
+            continue
+        if isinstance(old, list) and isinstance(new, list):
+            olds = {json.dumps(item, sort_keys=True) for item in old}
+            news = {json.dumps(item, sort_keys=True) for item in new}
+            delta[key] = {
+                "stored_only": sorted(olds - news),
+                "expected_only": sorted(news - olds),
+            }
+        else:
+            delta[key] = {"stored": old, "expected": new}
+    return delta
+
+
+def _catalog_effects(plan: dict) -> dict:
+    """Diagnostic only: each owner's effect paths below a Component or Flavor
+    catalog coordinate (the inputs a catalog audit binds)."""
+    marks = ("samples/", "components/", "flavors/")
+    return {
+        row["owner"]: sorted(
+            {
+                str(effect.get("path") or effect.get("destination"))
+                for effect in row["effects"]
+                if isinstance(effect, dict)
+                and any(
+                    mark in str(effect.get("path") or effect.get("destination"))
+                    for mark in marks
+                )
+            }
+        )[:200]
+        for row in plan["steps"]
+    }
+
+
 @unittest.skipUnless(os.name == "posix", "POSIX ladder fixture")
 class CurrentGenuinePairContinuationTests(
     OwnerRecoveryAssertions, GenuineLadderMixin, unittest.TestCase
@@ -1195,11 +1291,12 @@ class CurrentGenuinePairContinuationTests(
 
     def test_current_pair_full_continuation_keeps_both_records(self):
         self.fresh_update()
-        self.assert_producer_pair_kept("current")
+        row = self.assert_producer_pair_kept("current")
         (content,) = [
             row for row in self.update_plan["steps"] if row["owner"] == "content"
         ]
         self.assertTrue(content["applicable"], content)
+        self.assert_pending_then_renewed(row)
 
     def test_later_ordinary_update_keeps_the_current_pair(self):
         """Codex #12b-1: after the layout continuation, a later ORDINARY
@@ -1232,7 +1329,8 @@ class CurrentGenuinePairContinuationTests(
         self.assertEqual(set(pair.values()), {"preserved-dynamic"}, pair)
         with self._modeled():
             apply_project_update(plan, self.root)
-        self.assert_producer_pair_kept("current")
+        row = self.assert_producer_pair_kept("current")
+        self.assert_pending_then_renewed(row)
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX ladder fixture")
@@ -1301,8 +1399,8 @@ class StandaloneUnderBoundFrameworkTests(
         from literate_ai.adapters.project_layout_lease import current_layout_lease
 
         self.fresh_update()
-        # Both renewed records are kept and valid under the ORIGINAL checker.
-        self.assert_producer_pair_kept("renew")
+        # Both renewed records are kept exactly as the renewal issued them.
+        renewed_row = self.assert_producer_pair_kept("renew")
         # The bound renewal RENEWED the stale genuine pair; the content owner
         # of the same update keeps exactly those recorded after-images
         # (producer-owned, preserved-dynamic), never retires them.
@@ -1356,6 +1454,9 @@ class StandaloneUnderBoundFrameworkTests(
         )
         self.assertIn("composer-bound framework journal", str(raised.exception))
         self.assertEqual(secure_census(self.root), census)
+        # Post-migration: the audit's honest pending state, then the
+        # ordinary producer's renewal makes the pair current.
+        self.assert_pending_then_renewed(renewed_row)
 
 
 class CatalogLadderMixin(LadderMixin):
