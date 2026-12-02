@@ -432,6 +432,7 @@ def apply_project_update(
         contained_update_guard,
         contained_update_published,
         contained_update_rolled_back,
+        contained_update_withdrawn,
     )
 
     contained = contained_update_guard(
@@ -541,6 +542,12 @@ def apply_project_update(
                 "update did not complete; observed state retained; handoff unavailable"
             ) from error
         try:
+            # §7.3: a failure AFTER C's published record was created (its
+            # flush, or any later step) withdraws exactly this owner's own
+            # publication by a superseding rolled-back terminal FIRST, so no
+            # rolled-back name is ever admitted; an unwitnessed published
+            # record refuses here, before any file is restored.
+            withdrawn = contained_update_withdrawn(contained)
             rollback_checkpoint = not native or bases.checkpoint_needs_rollback()
             if native:
                 rollback_paths = (
@@ -576,7 +583,8 @@ def apply_project_update(
                 except OSError:
                     pass
             # §7.3: the exact rollback completed: C never admits a name.
-            contained_update_rolled_back(contained)
+            if not withdrawn:
+                contained_update_rolled_back(contained)
         except BaseException as rollback_error:
             raise ProjectUpdateError(
                 "project.update_rollback_failed",

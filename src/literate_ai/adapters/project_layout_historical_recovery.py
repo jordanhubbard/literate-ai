@@ -74,6 +74,7 @@ UNRESOLVED items (``UNRESOLVED``) are explicit typed refusals, never waived.
 
 from __future__ import annotations
 
+import contextvars
 import errno
 import hashlib
 import json
@@ -283,20 +284,32 @@ def _sync_directory(directory) -> None:
 
 
 def _create_at(directory, name: str, data: bytes, *, code: str,
-               private: bool = True) -> None:
+               private: bool = True, on_created=None) -> None:
     """Exclusive private leaf relative to the HELD parent holding EVERY byte
     of ``data`` (short writes continue, EINTR retries, a 0-byte write
     refuses), fsynced; ``FileExistsError`` propagates. Windows: an anchor
     record's (``private``) privacy is proven through the new leaf's own
     handle before any byte is written; a project-side control leaf (POSIX:
-    created 0600, never privacy-checked) is identity-anchored instead."""
+    created 0600, never privacy-checked) is identity-anchored instead.
+
+    ``on_created((dev, ino))``: called with the new leaf's node as soon as the
+    exclusive create succeeded (POSIX: before the first byte, from the new
+    descriptor itself), so a later failure in this call still leaves the
+    creator the proof of what it created."""
     leaf_name(name, code=code)
     if isinstance(directory, _native.Held):
         _native.create_file(directory, name, data, code=code, private=private)
+        if on_created is not None:
+            info = _entry(directory, name)
+            if info is not None:
+                on_created((info.st_dev, info.st_ino))
         return
     handle = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW
                      | _O_CLOEXEC, 0o600, dir_fd=directory)
     try:
+        if on_created is not None:
+            info = os.fstat(handle)
+            on_created((info.st_dev, info.st_ino))
         view, written = memoryview(data), 0
         while written < len(data):
             try:
@@ -697,6 +710,28 @@ def plan_digest(*parts) -> str:
 # ---------------------------------------------------------------------------
 
 
+_CREATED: contextvars.ContextVar = contextvars.ContextVar(
+    "historical_anchor_creations", default=None
+)
+
+
+@contextmanager
+def creation_witness():
+    """Collect THIS writer's own anchor creations inside the block: each
+    ``_write_exclusive`` that exclusively CREATED its leaf appends
+    ``{"directory", "name", "identity", "node"}`` (the new leaf's (dev, ino)
+    from its own new descriptor) right after the exclusive create, before
+    any byte, leaf fsync or directory flush, so a failure after creation
+    still leaves the writer the exact proof of what it created. A leaf the
+    writer did not create (``anchor_conflict``) is never collected."""
+    rows: list[dict] = []
+    token = _CREATED.set(rows)
+    try:
+        yield rows
+    finally:
+        _CREATED.reset(token)
+
+
 def _write_exclusive(directory, name: str, value: dict) -> dict:
     leaf_name(name, code="anchor_invalid")
     record = {**value}
@@ -705,9 +740,21 @@ def _write_exclusive(directory, name: str, value: dict) -> dict:
     data = canonical_json_bytes(record) + b"\n"
     if len(data) > MAX_ANCHOR_BYTES:
         _fail("anchor_invalid", "anchor record exceeds its bound")
+    collector = _CREATED.get()
+
+    def witness(node):
+        if collector is not None:
+            collector.append({
+                "directory": str(directory),
+                "name": name,
+                "identity": record["identity"],
+                "node": [node[0], node[1]],
+            })
+
     with held_directory(Path(directory), code="anchor_invalid") as directory_fd:
         try:
-            _create_at(directory_fd, name, data, code="anchor_invalid")
+            _create_at(directory_fd, name, data, code="anchor_invalid",
+                       on_created=witness)
         except FileExistsError:
             _fail("anchor_conflict", f"anchor already exists: {name}")
         _sync_directory(directory_fd)

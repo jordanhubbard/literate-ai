@@ -63,7 +63,7 @@ from __future__ import annotations
 
 import os
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 
@@ -512,6 +512,10 @@ class ContainedUpdate:
     identity: str
     directory: Path
     intent: dict
+    # THIS owner's own creation witness of C's published record
+    # (``hr.creation_witness``), filled the moment the exclusive create
+    # succeeded, even when its flush then failed.
+    created: list = field(default_factory=list, compare=False)
 
 
 def _names(mapping: Mapping) -> dict:
@@ -612,13 +616,60 @@ def _published_sequences(retention: Retention) -> list[int]:
     found = []
     for directory, protects in _v_directories(retention):
         if hr._exists_in(directory, CONTAINED_PUBLISHED):
-            found.append(_contained_published(directory, protects["V"], retention)
-                         ["sequence"])
+            record = _contained_published(directory, protects["V"], retention)
+            if record is not None:
+                found.append(record["sequence"])
+            else:
+                found.append(_withdrawal(directory, protects["V"])["sequence"])
     return found
 
 
-def _contained_published(directory: Path, identity: str, retention: Retention) -> dict:
+def _publication_record(identity: str, intent: dict, sequence: int) -> dict:
+    """The exact published record body C's owner writes (identity added by
+    ``hr._write_exclusive``)."""
+    return {
+        "schema": CONTAINED_PUBLISHED_SCHEMA, "C": identity, "sequence": sequence,
+        **{key: intent[key] for key in ("protects", "added", "removed", "retired")},
+    }
+
+
+def _withdrawal(directory: Path, identity: str) -> dict | None:
+    """C's ROLLED-BACK terminal when it SUPERSEDES C's own published record
+    (written by the original owner after its publication's create succeeded
+    and a later step of that publication failed): ``supersedes`` binds the
+    published record's exact identity, sequence and (dev, ino) node, and the
+    live published leaf must still BE that node. None when C has no
+    superseding terminal. Anything else refuses typed (never admitted, never
+    silently ignored)."""
+    if not hr._exists_in(directory, CONTAINED_ROLLED_BACK):
+        return None
+    record = hr.read_anchor(directory, CONTAINED_ROLLED_BACK)
+    if record.get("schema") != CONTAINED_ROLLED_BACK_SCHEMA or record.get("C") != identity:
+        hr._fail("anchor_invalid", "contained rolled-back record does not bind its C")
+    supersedes = record.get("supersedes")
+    if supersedes is None:
+        return None
+    if (type(supersedes) is not dict
+            or set(supersedes) != {"identity", "sequence", "node"}
+            or type(supersedes["identity"]) is not str
+            or type(supersedes["sequence"]) is not int or supersedes["sequence"] < 1
+            or type(supersedes["node"]) is not list or len(supersedes["node"]) != 2):
+        hr._fail("anchor_invalid", "contained withdrawal record is malformed")
+    live = hr._node_at(directory / CONTAINED_PUBLISHED)
+    if live is None or list(live) != supersedes["node"]:
+        hr._fail("anchor_invalid",
+                 "the withdrawn contained publication is not the owner's node")
+    return supersedes
+
+
+def _contained_published(directory: Path, identity: str,
+                         retention: Retention) -> dict | None:
+    """C's AUTHORITATIVE published record, or None when C's own rolled-back
+    terminal supersedes exactly that publication node (``_withdrawal``): a
+    withdrawn publication admits and revokes nothing."""
     intent = _contained_intent(directory, identity, retention.binding())
+    if _withdrawal(directory, identity) is not None:
+        return None
     record = hr.read_anchor(directory, CONTAINED_PUBLISHED)
     if (record.get("schema") != CONTAINED_PUBLISHED_SCHEMA
             or record.get("C") != identity
@@ -637,7 +688,17 @@ def contained_update_published(pending: ContainedUpdate | None) -> None:
     the validator): each added name is live, each retired coordinate is
     gone, then the exclusive published record (sequenced after every earlier
     publication of this protection) admits the added names and revokes the
-    retired ones. A no-op for None (every non-protecting root)."""
+    retired ones. A no-op for None (every non-protecting root).
+
+    A failure AFTER the create (the leaf or directory flush) is withdrawn by
+    the owner's rollback (``contained_update_withdrawn``). A process CRASH
+    between the owner's writes and this record is deliberately FAIL-CLOSED:
+    the contained (unjournaled) owner keeps no durable byte/node record of
+    its writes, only C's intent of NAMES, so no recovery can prove the live
+    names are its publication; completing the publication would admit by
+    intent or by bytes. The names stay unadmitted and the next revalidation
+    refuses typed (``retained_member_changed``) until the operator resolves
+    them."""
     if pending is None:
         return
     retention, directory = pending.retention, pending.directory
@@ -656,11 +717,62 @@ def contained_update_published(pending: ContainedUpdate | None) -> None:
             hr._fail("retained_target_conflict",
                      f"the published retirement is still present: {relative}")
     sequence = max(_published_sequences(retention), default=0) + 1
-    hr._write_exclusive(directory, CONTAINED_PUBLISHED, {
-        "schema": CONTAINED_PUBLISHED_SCHEMA, "C": pending.identity,
-        "sequence": sequence,
-        **{key: intent[key] for key in ("protects", "added", "removed", "retired")},
-    })
+    # The owner witnesses its OWN create (node + record identity) before any
+    # byte or flush: if the record's flush (or anything after the create)
+    # fails, its rollback can withdraw exactly this publication
+    # (``contained_update_withdrawn``) instead of leaving it authoritative.
+    with hr.creation_witness() as created:
+        try:
+            hr._write_exclusive(directory, CONTAINED_PUBLISHED,
+                                _publication_record(pending.identity, intent, sequence))
+        finally:
+            pending.created.extend(
+                {**row, "sequence": sequence} for row in created
+                if row["name"] == CONTAINED_PUBLISHED
+                and Path(row["directory"]) == Path(directory))
+
+
+def contained_update_withdrawn(pending: ContainedUpdate | None) -> bool:
+    """FIRST step of the original owner's rollback contract. When C's
+    published record exists after a failed apply (its create succeeded and a
+    later step, e.g. the directory flush, failed), the owner withdraws it
+    ONLY through its own creation witness: the live leaf must be the node it
+    created, holding exactly the record it wrote (or, if its own write never
+    completed, still that node); it then writes C's ROLLED-BACK terminal
+    with ``supersedes`` (identity, sequence, node), BEFORE restoring any
+    file, so the rolled-back names are never admitted. A published record
+    the owner did not witness creating refuses typed and the owner restores
+    nothing (the published state stays exactly consistent). Returns True
+    when it wrote the superseding terminal; False when there is no published
+    record (the ordinary terminal follows the file rollback). A no-op False
+    for None."""
+    if pending is None:
+        return False
+    directory = pending.directory
+    _contained_intent(directory, pending.identity, pending.retention.binding())
+    if not hr._exists_in(directory, CONTAINED_PUBLISHED):
+        return False
+    if hr._exists_in(directory, CONTAINED_ROLLED_BACK) or len(pending.created) != 1:
+        hr._fail("anchor_invalid", "a published contained update cannot roll back")
+    (own,) = pending.created
+    live = hr._node_at(directory / CONTAINED_PUBLISHED)
+    if live is None or list(live) != own["node"]:
+        hr._fail("anchor_invalid",
+                 "the contained published record is not this owner's creation")
+    try:
+        record = hr.read_anchor(directory, CONTAINED_PUBLISHED)
+    except hr.HistoricalRecoveryError:
+        record = None  # this owner's own incomplete create (witnessed node)
+    if record is not None and record.get("identity") != own["identity"]:
+        hr._fail("anchor_invalid",
+                 "the contained published record is not this owner's record")
+    hr._write_exclusive(directory, CONTAINED_ROLLED_BACK, {
+        "schema": CONTAINED_ROLLED_BACK_SCHEMA, "C": pending.identity,
+        "supersedes": {"identity": own["identity"], "sequence": own["sequence"],
+                       "node": list(own["node"])}})
+    if _withdrawal(directory, pending.identity) is None:
+        hr._fail("anchor_invalid", "the contained withdrawal did not bind")
+    return True
 
 
 def contained_update_rolled_back(pending: ContainedUpdate | None) -> None:
@@ -681,7 +793,8 @@ def contained_update_state(retention: Retention, identity: str) -> str:
     directory = v_directory(retention, identity)
     _contained_intent(directory, identity, retention.binding())
     if hr._exists_in(directory, CONTAINED_PUBLISHED):
-        _contained_published(directory, identity, retention)
+        if _contained_published(directory, identity, retention) is None:
+            return "rolled-back"  # withdrawn by the owner's own terminal
         return "published"
     if hr._exists_in(directory, CONTAINED_ROLLED_BACK):
         return "rolled-back"
@@ -1149,8 +1262,9 @@ def admitted_v_names(retention: Retention) -> dict:
             if hr._exists_in(directory, MEMBERS_NAME):
                 hr._fail("anchor_invalid", "a contained update holds a V members record")
             if hr._exists_in(directory, CONTAINED_PUBLISHED):
-                published.append(_contained_published(directory, protects["V"],
-                                                      retention))
+                record = _contained_published(directory, protects["V"], retention)
+                if record is not None:  # a withdrawn publication admits nothing
+                    published.append(record)
             continue
         if not hr._exists_in(directory, MEMBERS_NAME):
             continue

@@ -296,6 +296,89 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
         self.assertIsInstance(error, OSError)
         self.assertEqual(state, "rolled-back")
 
+    def _failed_after_publication_create(self, failing_call):
+        """The validator passed and C's published record was CREATED, then
+        ``failing_call`` (patched on ``hr``) fails inside that same record
+        write: the owner withdraws exactly its own publication by a
+        superseding rolled-back terminal, restores every file and the
+        checkpoint, and the planned name is never admitted."""
+        from unittest import mock
+
+        from literate_ai.adapters import project_layout_historical_retention as hp
+
+        armed, failed = [], []
+        target, real = failing_call
+        original = getattr(target, real)
+
+        def failing(*args, **kwargs):
+            if armed and not failed:
+                failed.append(real)
+                raise OSError(f"injected {real} failure after the create")
+            return original(*args, **kwargs)
+
+        def validator(root):
+            armed.append(True)
+
+        with mock.patch.object(target, real, failing):
+            state, error = self._failed_addition(validator=validator)
+        self.assertEqual(failed, [real])
+        self.assertIsInstance(error, OSError)
+        self.assertEqual(state, "rolled-back")
+        retention = hp.load_retention(self.root, self.coordination)
+        (directory,) = [
+            directory for directory, _protects in hp._v_directories(retention)
+            if hp.hr._exists_in(directory, hp.CONTAINED_INTENT)
+        ]
+        # The created record still exists; its owner's terminal supersedes it.
+        self.assertTrue(hp.hr._exists_in(directory, hp.CONTAINED_PUBLISHED))
+        terminal = hp.hr.read_anchor(directory, hp.CONTAINED_ROLLED_BACK)
+        node = os.lstat(directory / hp.CONTAINED_PUBLISHED)
+        self.assertEqual(terminal["supersedes"]["node"], [node.st_dev, node.st_ino])
+        return directory
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_failed_publication_flush_after_create_withdraws_it(self):
+        from literate_ai.adapters import project_layout_historical_recovery as hr
+
+        self._failed_after_publication_create((hr, "_sync_directory"))
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_failed_publication_leaf_flush_withdraws_it(self):
+        from literate_ai.adapters import project_layout_historical_recovery as hr
+
+        self._failed_after_publication_create((hr.os, "fsync"))
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_foreign_record_at_a_withdrawn_publication_refuses(self):
+        """After the withdrawal, a FOREIGN file at the published record's
+        name (here: the same bytes on a new node) is refused typed; it never
+        becomes an authoritative publication."""
+        from literate_ai.adapters import project_layout_historical_recovery as hr
+        from literate_ai.adapters import project_layout_historical_retention as hp
+
+        directory = self._failed_after_publication_create((hr, "_sync_directory"))
+        identity = retention_identity(directory)
+        published = directory / hp.CONTAINED_PUBLISHED
+        payload = published.read_bytes()
+        before = os.lstat(published)
+        published.unlink()
+        descriptor = os.open(published, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(descriptor, payload)
+        finally:
+            os.close(descriptor)
+        self.assertNotEqual(os.lstat(published).st_ino, before.st_ino)
+        def load():
+            return hp.load_retention(self.root, self.coordination)
+
+        for check in (
+            lambda: hp.admitted_v_names(load()),
+            lambda: hp.contained_update_state(load(), identity),
+        ):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                check()
+            self.assertEqual(raised.exception.code, "project.layout.anchor_invalid")
+
     # -- Finding 4: a supported catalog retirement below the retained Q ----
 
     @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
@@ -368,3 +451,10 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def retention_identity(directory):
+    """C's identity, from its own intent record (``C``)."""
+    from literate_ai.adapters import project_layout_historical_retention as hp
+
+    return hp.hr.read_anchor(directory, hp.CONTAINED_INTENT)["C"]
