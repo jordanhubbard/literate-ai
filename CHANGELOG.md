@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Native profile removal retires the POSIX lifecycle owner's empty lock file,
+  allowing re-adoption after an update while preserving unknown lock contents.
+
 - Native adoption status reports Component locks as not applicable when the
   minimal native profile declares no Component catalogs. Projects declaring
   Component catalogs keep their existing lock validation and errors.

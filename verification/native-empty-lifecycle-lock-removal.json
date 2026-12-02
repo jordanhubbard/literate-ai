@@ -1,0 +1,370 @@
+{
+  "schema": "literate-ai/scoped-source-verification@1",
+  "owner": "ADOPT-CLI-001",
+  "base_commit": "96b74738734216abe2fb3db77571763f5854ccdc",
+  "classification": "Linux ARM64 source-mode public recovery/re-adoption and focused native-removal controls; not installed, cross-platform or release qualification",
+  "files": [
+    {
+      "path": "src/literate_ai/adapters/native_project_removal.py",
+      "sha256": "2aa408f4c46d39bb0222a4b9567a6270872ba00bd5ca09a2bc8e3447f0fef292"
+    },
+    {
+      "path": "src/literate_ai/_cache_lock.py",
+      "sha256": "cd035a0eeac721a4bba376230da6e95e2da0a8d31ccbc245523d8a6362097d64"
+    },
+    {
+      "path": "tests/e2e/test_native_project_removal.py",
+      "sha256": "3f8371a4413f21cb62e867201f22c33116aa083ffa110292f30da1ac74a6d8ba"
+    }
+  ],
+  "defect": "The POSIX lifecycle owner creates/preserves empty files, while removal admitted only the one-byte format. Successful owned-file removal therefore retained its idle runtime directory and blocked re-adoption.",
+  "repair": "Admit the empty format only on POSIX, alongside the legacy one-byte format. Preserve all existing full-profile, exact node/content, exclusive custody, Git boundary, finite retirement and foreign-content checks. Windows retains the one-byte requirement.",
+  "check": {
+    "command": [
+      "make",
+      "python-check",
+      "PYTHON_TEST_START_DIRECTORY=tests/e2e",
+      "PYTHON_TEST_PATTERN=test_native_project_removal.py",
+      "PYTHON_TEST_WORKERS=1"
+    ],
+    "summary": {
+      "executed": 34,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 34,
+      "selected": 34,
+      "skipped": 0
+    },
+    "report_sha256": "0cd00f4f1f1531cfebf285a0850041b0b1ae0bd40c6d80c7ec9525eecf1e97d3",
+    "outcomes": [
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_changed_authority_metadata_requires_disposition_before_any_deletion"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_cold_and_warm_removal_allow_repeated_public_adoption"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_crlf_attribute_race_cannot_launch_a_content_filter"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_crlf_conversion_never_invokes_configured_content_filter"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_crlf_edit_to_unconverted_metadata_is_preserved"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_crlf_linked_worktree_preserves_native_checkout_and_nested_child"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_cross_device_refusal_is_a_retryable_retained_runtime"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_customized_cursor_delegate_is_preserved"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_exact_legacy_retry_preserves_foreign_slot_and_runtime_contents"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_explicit_text_attributes_admit_exact_crlf_checkout_bytes"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_git_boundary_added_while_constructing_patch_refuses_publication"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_git_diff_preferences_cannot_retarget_an_application_file"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_inconsistent_or_malformed_committed_ownership_is_preserved"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_interruption_after_move_reports_the_bounded_slot_for_disposition"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_legacy_one_byte_lifecycle_residue_still_retires"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_native_permission_failure_keeps_manifest_and_reports_recovery"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_nested_git_repository_blocks_existing_plan_and_recovery"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_nested_linked_worktree_blocks_missing_manifest_recovery"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_new_staging_during_missing_file_recovery_is_never_overwritten"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_open_legacy_waiter_cannot_enter_the_readopted_project"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_outer_linked_worktree_and_unrelated_nested_checkout_are_preserved"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_process_exit_after_manifest_deletion_recovers_without_discovery"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_process_exit_after_supporting_deletions_recovers_with_manifest_last"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_process_with_active_lifecycle_lock_preserves_worktree_and_index"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_profile_git_boundary_added_during_patch_keeps_manifest_lock"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_raw_newline_change_after_plan_refuses_even_when_git_normalizes_it"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_recovery_handles_partial_index_and_filesystem_states"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_removal_preserves_custom_content_and_unrelated_staging"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_replaced_directory_with_same_member_inodes_invalidates_the_plan"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_selected_staging_and_index_flags_are_never_silently_discarded"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_unchanged_cursor_delegate_is_staged_for_removal"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_unknown_git_lock_and_new_custom_recovery_content_are_preserved"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_unknown_lifecycle_lock_contents_are_preserved"
+      },
+      {
+        "annotation_identity": null,
+        "failure_identity": null,
+        "schema": "urn:literate-ai:schema:v2:known-test-failure-outcome",
+        "status": "passed",
+        "test_key": "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_unsafe_nested_git_markers_are_refused_without_following"
+      }
+    ]
+  },
+  "public_journey": {
+    "initial_apply_exit": 0,
+    "initial_runtime_result": {
+      "path": "litai",
+      "reason": "unproved-runtime-ownership",
+      "state": "retained"
+    },
+    "initial_staged_owned_deletions": 15,
+    "application_file_count": 6,
+    "initial_application_bytes_and_nodes_preserved": true,
+    "saved_exact_source_recovery_argv_used": true,
+    "original_empty_lock_never_rewritten_or_manually_deleted": true,
+    "recovery_runtime_result": {
+      "state": "retired"
+    },
+    "removal_committed_clean": true,
+    "readoption_apply_succeeded": true,
+    "readoption_application_files_preserved": true,
+    "original_native_make_test_exit": 0,
+    "raw_results_sha256": {
+      "release-product-removal-result.json": "0fe34d1c3cb7634b1555e9fbb6d54515ce1f48738db04a4f9268a08294c97956",
+      "release-product-removal-recovery-result.json": "6f067e23db0e4ad92ead1c48b48747b2f466a02cf8af28491848b928bd2d3d89",
+      "release-product-readoption-result.json": "15bfb47b6701da8fe1bae83cdc3ce9c601e31e6a7d1199b55f73cf9c4735a9e5"
+    }
+  },
+  "retained_failed_checks": [
+    {
+      "report_sha256": "c1f4bf48f7113e8b6784ad7a1dfb5efae9bbd815455e67cee4409fca30107b31",
+      "summary": {
+        "executed": 14,
+        "failed": 1,
+        "known_failed": 0,
+        "passed": 13,
+        "selected": 34,
+        "skipped": 0
+      },
+      "not_run": 20,
+      "failed_tests": [
+        "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_interruption_after_move_reports_the_bounded_slot_for_disposition"
+      ]
+    },
+    {
+      "report_sha256": "17569ebfbd59580ba369a4e8266cc842632d8f34abb9183e38b1288e9059c869",
+      "summary": {
+        "executed": 25,
+        "failed": 1,
+        "known_failed": 0,
+        "passed": 24,
+        "selected": 34,
+        "skipped": 0
+      },
+      "not_run": 9,
+      "failed_tests": [
+        "tests.e2e.test_native_project_removal.NativeProjectRemovalTests.test_profile_git_boundary_added_during_patch_keeps_manifest_lock"
+      ]
+    }
+  ],
+  "fixture_repairs": [
+    "Interruption fixture explicitly seeds the legacy one-byte format, retaining its original byte-preservation assertion. Cold/warm and public recovery exercise current empty locks.",
+    "Nested-Git locked-file fixture stages the actual platform lock format; original boundary, index and content assertions remain unchanged."
+  ],
+  "test_custody": {
+    "original_methods_retained": 32,
+    "current_methods": 34,
+    "original_assertion_calls_retained": 144,
+    "original_deadlines_and_skip_conditions_retained": true,
+    "new_controls": [
+      "legacy one-byte lock retirement",
+      "unknown lifecycle-lock contents preserved"
+    ]
+  },
+  "fast_checks": {
+    "ruff_check": "passed",
+    "ruff_format_check": "passed",
+    "host_path_policy": "passed in maintained check",
+    "current_tree_export": "passed",
+    "export_log_sha256": "f1c11b44eccf4622582636cd2b624a33a39ecaa5eaba12f04d4685bfde257a1a",
+    "diff_check": "passed"
+  },
+  "scope_custody": {
+    "release_entries": 87,
+    "release_manifest_unchanged": true,
+    "protected_test_cache_guard_unchanged": true
+  },
+  "qualification_remaining": [
+    "Combined candidate authority/driver owner records",
+    "Installed changed-version native adoption/upgrade pilot",
+    "Supported-platform and full release qualification",
+    "Landing, preparation, publication and readback"
+  ]
+}

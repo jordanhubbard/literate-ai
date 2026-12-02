@@ -153,6 +153,42 @@ class NativeProjectRemovalTests(unittest.TestCase):
         self.assertFalse((self.root / "litai").exists())
         self.readopt()
 
+    @unittest.skipUnless(os.name == "posix", "native directory retirement")
+    def test_legacy_one_byte_lifecycle_residue_still_retires(self):
+        from literate_ai.adapters.lifecycle_lock import (
+            project_lifecycle_lock,
+            project_lifecycle_lock_path,
+        )
+
+        with project_lifecycle_lock(self.root, operation="legacy-lock-fixture"):
+            pass
+        lock = project_lifecycle_lock_path(self.root)
+        lock.write_bytes(b"\0")
+        result = self.apply(self.plan())["result"]
+        self.assertEqual(result["runtime_cleanup"]["state"], "retired")
+        self.assertFalse((self.root / "litai").exists())
+
+    def test_unknown_lifecycle_lock_contents_are_preserved(self):
+        from literate_ai.adapters.lifecycle_lock import (
+            project_lifecycle_lock,
+            project_lifecycle_lock_path,
+        )
+
+        with project_lifecycle_lock(self.root, operation="foreign-lock-fixture"):
+            pass
+        lock = project_lifecycle_lock_path(self.root)
+        foreign = b"Application-owned lock data\n"
+        lock.write_bytes(foreign)
+        before = lock.stat()
+        result = self.apply(self.plan())["result"]
+        self.assertEqual(result["runtime_cleanup"]["state"], "retained")
+        self.assertEqual(
+            result["runtime_cleanup"]["reason"], "unproved-runtime-ownership"
+        )
+        self.assertEqual(lock.read_bytes(), foreign)
+        self.assertEqual(lock.stat().st_ino, before.st_ino)
+        self.assertEqual(lock.stat().st_mode, before.st_mode)
+
     def test_process_with_active_lifecycle_lock_preserves_worktree_and_index(self):
         from literate_ai.adapters.lifecycle_lock import project_lifecycle_lock
 
@@ -192,7 +228,16 @@ class NativeProjectRemovalTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "native directory retirement")
     def test_interruption_after_move_reports_the_bounded_slot_for_disposition(self):
         from literate_ai.adapters import native_project_removal as removal
+        from literate_ai.adapters.lifecycle_lock import (
+            project_lifecycle_lock,
+            project_lifecycle_lock_path,
+        )
 
+        # Retain the legacy-byte preservation assertion explicitly. The cold
+        # and warm public journeys exercise current empty POSIX lock files.
+        with project_lifecycle_lock(self.root, operation="legacy-interruption"):
+            pass
+        project_lifecycle_lock_path(self.root).write_bytes(b"\0")
         plan = self.plan()
         real = removal.publish_directory_between_owned_parents_exclusive
 
@@ -489,7 +534,8 @@ except locks.CacheLockError:
 
         plan = self.plan()
         lock = ProjectConfigurationStore.lock_path(self.root)
-        locked_files = {lock: b"\0"} if lock.is_relative_to(child) else {}
+        lock_content = b"\0" if os.name == "nt" else b""
+        locked_files = {lock: lock_content} if lock.is_relative_to(child) else {}
         index = self.git("ls-files", "--stage")
         original = removal._git
         injected = False

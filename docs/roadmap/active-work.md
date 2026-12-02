@@ -11427,6 +11427,52 @@ slice here before implementation so this file always names the resumable frontie
 
 ### [ ] ADOPT-CLI-001 — Make native adoption the primary existing-repository entry point
 
+- **Native removal repair batch (scoped checks passed):** A fresh public
+  adopt/update/committed-remove journey stages exactly the 15 owned deletions
+  and preserves all six application files, but retains the framework directory
+  as `unproved-runtime-ownership`. The real POSIX lifecycle owner produces an
+  empty lock; removal accepts only the one-byte representation. This blocks
+  re-adoption after an otherwise successful removal. Correct this owner-format
+  mismatch while retaining full-profile selection, exact node/content checks,
+  exclusive custody, Git boundaries, finite retirement and foreign-content
+  refusals. This agent owns the removal adapter, its existing public regression,
+  changelog and this record. Repair is necessary to continue the blocked public
+  removal/re-adoption pilot. Preserve the initial retained result and use its
+  exact recovery argv; do not rewrite or manually delete the lock to pass.
+  - [x] Accept the POSIX owner's empty lock and retain the legacy one-byte format.
+  - [x] Preserve unknown lock contents and active/foreign ownership controls.
+  - [x] Complete public recovery and re-adoption without changing application files.
+  - [x] Run the maintained removal module and bind scoped source results; the
+    existing installed/platform and changed-version acceptance remains open.
+  - **Consolidated check finding:** Public recovery through the saved exact-source
+    argv now retires the unchanged empty lock, and re-adoption plus the original
+    native test succeeds with all six application files intact. The first module
+    check records 13 passes and one failure, leaving 20 cases unrun under its
+    original fail-fast policy: the archived-lock interruption fixture still
+    assumes the legacy one-byte input. Seed that isolated fixture explicitly
+    with the legacy format and retain its original byte-preservation assertion.
+    The cold/warm regression and public recovery continue exercising actual empty
+    POSIX locks; never rewrite the original public reproducer to change its result.
+    The next run records 24 passes and one failure, leaving nine cases unrun:
+    the nested-Git fixture's staged blob also hard-codes the old one-byte format
+    for a newly acquired manifest lock. Supply the actual platform format to its
+    existing locked-file fixture helper, retaining every boundary, index and
+    content-preservation assertion. The complete module's byte-literal audit
+    identifies no other implicit lock-format assumptions.
+  - **Result:** All 34 maintained removal cases pass without skips. Every original
+    test method and all 144 original assertion calls remain, including active
+    ownership, interrupted retirement, nested Git, foreign-slot and waiter
+    controls. Recovery of the original empty-lock reproducer used its saved
+    source/path argv and a fresh reviewed plan, with no manual lock rewrite or
+    deletion. It retires the runtime directory; re-adoption and the original
+    application test then pass with all six application files unchanged.
+    [Scoped source evidence](../../verification/native-empty-lifecycle-lock-removal.json)
+    retains both intermediate fixture failures and binds the final source and
+    test identities. Lint, formatting, host-path and current-tree export checks
+    pass. The 87-entry manifest and protected test-cache source remain unchanged;
+    the installed, cross-platform and changed-version acceptance below remains
+    open for the combined candidate.
+
 - **Priority:** P0 (existing repository adoption)
 - **Release target:** 1.4.0
 - **Previous release target:** 1.1.0; superseded under the directing user's current-release implementation delegation, ADR 0074.

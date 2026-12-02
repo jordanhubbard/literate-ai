@@ -470,10 +470,16 @@ def _retire_idle_runtime(root, prepared, lock, expected):
         if os.path.lexists(destination):
             return {"state": "absent", "retirement_slot": str(destination)}
         return {"state": "absent"}
+    # Current POSIX flock owners preserve an empty file. Older POSIX owners
+    # and Windows byte-range owners use the one-byte form. Content format is
+    # only the first check: exact node/content custody is revalidated below.
+    lock_identities = {_digest(b"\0")}
+    if os.name == "posix":
+        lock_identities.add(_digest(b""))
     if (
         not prepared.document["runtime_cleanup"]["complete_profile_selected"]
         or expected is None
-        or expected["identity"] != _digest(b"\0")
+        or expected["identity"] not in lock_identities
     ):
         return {**result, "reason": "unproved-runtime-ownership"}
     relative = lock.relative_to(root).as_posix()
