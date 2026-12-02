@@ -1498,6 +1498,12 @@ class LocalEditCompositeJourneyTests(_LocalEdit):
                 {"owner": "content", "status": "refused_before_write"},
                 {"owner": "output/config", "status": "compensated"},
                 {"owner": "finalization", "status": "refused_before_write"},
+                # The renewal owner is REGISTERED in ``default_steps()``
+                # (``_RENEWAL_REGISTERED``), so ``_registered`` selects it
+                # between framework and finalization; this fixture binds no
+                # renewal journal, so its ``applied()`` is False and the
+                # reverse walk records it refused before any write.
+                {"owner": "renewal", "status": "refused_before_write"},
                 {
                     "owner": "framework",
                     "status": "recovery_required",
@@ -3360,19 +3366,49 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
     the default composition contains the project and merges framework AND
     catalog content in one envelope; a validation failure compensates exactly.
     Skipped ONLY while core's ``PENDING_OWNERS`` blocks every legacy plan
-    (static composer fact, see ``_public_pending``)."""
+    (static composer fact, see ``_public_pending``).
+
+    The REAL catalog owner moves an imported item only while its CURRENT
+    bytes are the recorded import (``catalog_item_blocked`` otherwise, as
+    ``CatalogPredecessorTests`` and the continuation's own guard tests pin),
+    so this journey keeps the imported catalog bytes current: the catalog
+    side of the merge is the modeled parent's upstream change. The local
+    edit sits beside it on a framework-owned file (``_Journey``'s
+    coordinate), which the framework owner places and content preserves.
+    The registered content step is bound to the fixture's initializing
+    origin exactly as ``_PublicParent`` and ``LegacyRootUpdateJourneyTests``
+    bind it (its default provider reads the installed origin, which this
+    fixture does not model)."""
+
+    EDITED = _Journey.EDITED
+
+    def setUp(self):
+        super().setUp()
+        target = self.root / _PARENT_FLAVOR
+        target.write_bytes((self.template / _PARENT_FLAVOR).read_bytes())
+        edited = self.root / self.EDITED
+        edited.write_bytes(edited.read_bytes() + _NOTE)
 
     def invoke(self, *arguments, validator=None):
         from unittest.mock import patch
 
+        from literate_ai.adapters import project_layout_content_step as module
         from tests.critical.test_update_layout_cli import invoke
 
+        registered = module.content_step
         with ExitStack() as stack:
             stack.enter_context(modeled_origin())
             stack.enter_context(
                 patch(
                     "literate_ai.cli.project._repository_fetch_provider",
                     return_value=self.provider,
+                )
+            )
+            stack.enter_context(
+                patch.object(
+                    module,
+                    "content_step",
+                    lambda: registered(origin_provider=lambda: self.origin),
                 )
             )
             if validator is not None:
@@ -3442,7 +3478,10 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
         self.assertEqual(value["result"]["status"], "applied", value)
         merged = (self.root / "litai" / _PARENT_FLAVOR).read_bytes()
         self.assertIn(b"# Parent", merged)
-        self.assertTrue(merged.endswith(b"Local policy\n"))
+        self.assertFalse(os.path.lexists(self.root / _PARENT_FLAVOR))
+        local = (self.root / "litai" / self.EDITED).read_bytes()
+        self.assertTrue(local.endswith(_NOTE))
+        self.assertFalse(os.path.lexists(self.root / self.EDITED))
 
 
 if __name__ == "__main__":
