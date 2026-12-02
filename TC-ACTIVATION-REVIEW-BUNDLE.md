@@ -112,12 +112,17 @@ from this batch on; baseline cold run + warm all-reuse in every test):
 - change in a directory outside every closure => all reuse, nothing published;
 - new project-root entry => `P_D` and `P_C` never reuse (conservative held
   root listing for the skill's link);
-- **served-stdlib flip** (a runtime-anchored `.py` stamp observed changed;
-  injected at the `lstat` observation boundary, the host runtime is never
-  written) => `P_D` EXECUTES. `P_C` then reuses (observed in run6): the
-  flip changes only metadata, so the re-executed `P_D` binds the same pin
-  and the composition over unchanged participant pins is current. A real
-  served-byte change changes `P_D`'s pin and reruns `P_C`;
+- **served-stdlib METADATA touch** (every runtime-anchored `.py` stamp
+  observed changed; injected at the `lstat` observation boundary, the host
+  runtime is never written) => `P_D` EXECUTES, its recorded pin EQUALS the
+  warm pin, and `P_C` REUSES. This is the contract: `C_C`'s inputs are the
+  participant pin identities and shared digests, not whether a participant
+  executed (run6 observed exactly this);
+- **served-stdlib BYTE change** (one served module, `html/__init__.py`,
+  changed in a PRIVATE OWNED copy read by the ORIGINAL read owner
+  `_serve_stdlib` -> `PinnedInputClosure.pin`, plus that coordinate's stamp
+  flip a real write would cause) => `P_D` executes with a DIFFERENT pin and
+  `P_C` reruns and publishes;
 - **runtime-target flip** (`documentation_target_identity` yields another
   runtime's `T`) => `P_D` and `P_C` never reuse;
 - **`C_D` contract byte change** (the consumer contract document gains a
@@ -131,9 +136,10 @@ from this batch on; baseline cold run + warm all-reuse in every test):
   refuse (`development_evidence.composition_profile_invalid`) in both the
   hint reader and the full loader; the hint maps a refusal to canonical.
 
-Limits of these counters (stated, not hidden): the stdlib flip is an
-observation-boundary injection (a real stdlib write would mutate the shared
-reviewed runtime); the target and contract flips are identity substitutions
+Limits of these counters (stated, not hidden): the stdlib stamp flips are
+observation-boundary injections and the byte change is served from a private
+copy of one module (a real stdlib write would mutate the shared reviewed
+runtime); the target and contract flips are identity substitutions
 in the TEST process (a real new runtime or contract edit is a different
 binary or source byte, which these model by its identity only); the
 key-purpose gate and the `C_C` residual gate are TEST gates; all of it is
@@ -185,4 +191,4 @@ the consolidated TC batch after review of the drift since the last re-pin on thi
 (gate_attempts, installed_e2e_gate, project_validation, cli/project,
 cli/dispatch, development_evidence_configuration, documentation_authority_run,
 contracts/documentation_composition), together with any R2-line drift.
-- Proposed ADR 0081 amendment for the optional field: `ADR-0081-AMENDMENT-COMPOSITION-PROFILE.md` (for review; ADR text unchanged).
+- ADR 0081 amendment for the optional field: accepted by review and folded in as item 30 of `docs/decisions/0081-covered-semantic-composition.md` (historical item 13 kept); review record `ADR-0081-AMENDMENT-COMPOSITION-PROFILE.md`. This changes a documentation-authority input, so the documentation re-pin above now also covers ADR 0081. Not A1/A2 approval.

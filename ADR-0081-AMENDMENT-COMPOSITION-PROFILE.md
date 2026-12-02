@@ -1,9 +1,11 @@
 # Proposed amendment to ADR 0081: the optional `composition_profile` field
 
-- Status: PROPOSED, for review. Not yet folded into
-  `docs/decisions/0081-covered-semantic-composition.md`; this file is kept
-  outside the documentation roots so the reviewed ADR, its tables and the
-  documentation authority marker are unchanged until review accepts it.
+- Status: ACCEPTED as a source amendment by review (Codex, after
+  3159966a2) and FOLDED into `docs/decisions/0081-covered-semantic-composition.md`
+  as item 30 (historical item 13 text kept). This file remains the review
+  record. The documentation authority re-pin is owed and is NOT recorded
+  here (only after a full recorded drift review). Acceptance of this
+  amendment is NOT A1/A2 activation approval.
 - Branch: `work/test-cache-r136` (tc-r136-wt); source commits 86da54ef2 and
   a6bc695f2; counters in `tests/critical/test_tc_activation_counters.py`.
 - Grants nothing. Activates nothing. No active table (registered shapes,
@@ -32,8 +34,10 @@ rewritten; this amendment adds a later item.
    ADR's "any schema change is explicit and fails closed".
    - The schema URI is unchanged because the field is optional and absent
      means the previous behaviour; every existing configuration parses to the
-     same held value plus `composition_profile = None`. Review question: is
-     an optional field acceptable at `@1`, or must this be `@2`?
+     same held value plus `composition_profile = None`. Review accepted
+     `@1` (it matches the `mediated_profile` extension). No forward
+     compatibility is claimed: an older strict reader may reject a
+     configuration that names the new field.
 2. **Defined is not reviewed.** `DEFINED_COMPOSITION_PROFILES` lists names a
    configuration may NAME. Routing additionally requires the name in
    `REVIEWED_COMPOSITION_PROFILES`, which stays EMPTY. Naming a defined

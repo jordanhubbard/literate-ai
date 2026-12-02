@@ -209,10 +209,57 @@ class CompositionInvalidationCounterTests(ComposedTestCase):
         cold = self.run_once()
         self.assertTrue(cold.accepted, cold.reason)
         self.assertEqual(cold.verdict, "pass")
-        warm = self.run_once()
+        warm, self.warm_pins = self.run_recording_pins()
         self.assertTrue(warm.accepted, warm.reason)
         self.assertEqual(set(warm.sources.values()), {"reuse"}, warm.sources)
         self.assertEqual(warm.published, ())
+        self.assertIn(D, self.warm_pins)
+
+    def run_recording_pins(self):
+        """One run, recording each participant's issued pin (observation only:
+        the owner's ``issue`` runs unchanged)."""
+        pins: dict[str, str] = {}
+        original = composition.OperationResourceScope.issue
+
+        def issue(scope, **kwargs):
+            pins[kwargs["participant"]] = kwargs["pin"]
+            return original(scope, **kwargs)
+
+        with mock.patch.object(composition.OperationResourceScope, "issue", issue):
+            result = self.run_once()
+        return result, pins
+
+    def stdlib_module(self, name: str) -> tuple[Path, str]:
+        """(stdlib_dir, relative path) of one served stdlib module."""
+        from literate_ai.contracts.roadmap_unit import SUPPORTED_RUNTIMES
+
+        stdlib_dir = Path(SUPPORTED_RUNTIMES[0].stdlib_dir)
+        base = "/".join(name.split("."))
+        for relative in (f"{base}/__init__.py", f"{base}.py"):
+            if (stdlib_dir / relative).is_file():
+                return stdlib_dir, relative
+        self.fail(f"stdlib module {name} not found")
+
+    def stamp_flip(self, coordinate: str | None):
+        """Bump the observed mtime of runtime-anchored ``.py`` stamps (one
+        coordinate, or every one when None); the host is never written."""
+        from literate_ai.adapters import documentation_stamps as stamps
+
+        original = stamps._observe
+        flipped: list[str] = []
+
+        def observe(anchor, relative):
+            value = original(anchor, relative)
+            if (
+                os.fspath(anchor) == "/"
+                and relative.endswith(".py")
+                and (coordinate is None or relative == coordinate)
+            ):
+                flipped.append(relative)
+                return (*value[:5], value[5] + 1, value[6])
+            return value
+
+        return mock.patch.object(stamps, "_observe", observe), flipped
 
     def assert_sources(self, result, expected) -> None:
         self.assertTrue(result.accepted, result.reason)
@@ -251,35 +298,64 @@ class CompositionInvalidationCounterTests(ComposedTestCase):
         self.assertNotEqual(result.sources[D], "reuse")
         self.assertNotEqual(result.sources[COMPOSITION], "reuse")
 
-    def test_served_stdlib_flip_forces_documentation_execution(self):
-        """A served stdlib module observed changed (its ``lstat`` stamp under
-        the runtime anchor) is RUN. The host runtime itself is never written:
-        the flip is injected at the observation boundary only, and only for
-        runtime-anchored ``.py`` coordinates (the served stdlib)."""
-        from literate_ai.adapters import documentation_stamps as stamps
-
-        original = stamps._observe
-        flipped = []
-
-        def observe(anchor, relative):
-            value = original(anchor, relative)
-            if os.fspath(anchor) == "/" and relative.endswith(".py"):
-                flipped.append(relative)
-                return (*value[:5], value[5] + 1, value[6])
-            return value
-
-        with mock.patch.object(stamps, "_observe", observe):
-            result = self.run_once()
+    def test_served_stdlib_metadata_touch_reruns_documentation_with_the_same_pin(
+        self,
+    ):
+        """METADATA-ONLY touch of the served stdlib stamps (injected at the
+        ``lstat`` observation boundary; the host runtime is never written).
+        ``P_D`` must re-execute; the fresh unit reads UNCHANGED bytes, so its
+        pin is unchanged, and ``C_C`` (whose inputs are participant pins and
+        shared digests, not whether a participant executed) may reuse."""
+        patch, flipped = self.stamp_flip(None)
+        with patch:
+            result, pins = self.run_recording_pins()
         self.assertTrue(flipped, "no served stdlib coordinate was stamped")
         self.assertTrue(result.accepted, result.reason)
         self.assertEqual(result.verdict, "pass")
-        # The stamp miss forces P_D to EXECUTE. The injected flip changes only
-        # metadata, not the served bytes, so the re-executed P_D binds the
-        # SAME pin, and the composition over unchanged participant pins is
-        # legitimately current (run6 observed C reuse here). A real byte
-        # change of a served module changes P_D's pin and reruns C (covered
-        # by every byte-changing control above).
         self.assertEqual(result.sources[D], "run", result.sources)
+        self.assertEqual(pins[D], self.warm_pins[D])
+        self.assertEqual(result.sources[COMPOSITION], "reuse", result.sources)
+
+    def test_served_stdlib_byte_change_changes_the_pin_and_reruns_composition(
+        self,
+    ):
+        """A served stdlib module's BYTES change. The change is made in a
+        PRIVATE OWNED copy of that one module, read by the ORIGINAL read owner
+        (``_serve_stdlib`` -> ``PinnedInputClosure.pin``) with the copy's
+        directory as its boundary; a real write would also change the module's
+        stamp, so that coordinate's stamp is flipped too. ``P_D`` must
+        execute, bind a DIFFERENT pin, and ``C_C`` must not reuse."""
+        from literate_ai.adapters import documentation_mediated_unit as unit
+
+        name = "html"
+        stdlib_dir, relative = self.stdlib_module(name)
+        private = self.tmp / "private-stdlib"
+        target = private / relative
+        target.parent.mkdir(mode=0o700, parents=True)
+        target.write_bytes(
+            (stdlib_dir / relative).read_bytes() + b"\n# fixture byte change\n"
+        )
+        original = unit._serve_stdlib
+        served: list[str] = []
+
+        def serve(state, directory, module):
+            if module == name:
+                served.append(module)
+                return original(state, private, module)
+            return original(state, directory, module)
+
+        coordinate = (stdlib_dir / relative).as_posix().lstrip("/")
+        patch, flipped = self.stamp_flip(coordinate)
+        with patch, mock.patch.object(unit, "_serve_stdlib", serve):
+            result, pins = self.run_recording_pins()
+        self.assertTrue(flipped, f"{coordinate} was not a catalogued stamp")
+        self.assertTrue(served, f"{name} was never served")
+        self.assertTrue(result.accepted, result.reason)
+        self.assertEqual(result.verdict, "pass")
+        self.assertEqual(result.sources[D], "run", result.sources)
+        self.assertNotEqual(pins[D], self.warm_pins[D])
+        self.assertEqual(result.sources[COMPOSITION], "run", result.sources)
+        self.assertIn(COMPOSITION, result.published)
 
     def test_runtime_target_flip_never_reuses(self):
         from literate_ai.contracts.identity import canonical_identity
