@@ -2046,10 +2046,18 @@ def _transfer(attempt: _Attempt, index: int, source: Path, target: Path,
             os.fsync(fd)
         with held_directory(source.parent, code="anchor_invalid") as fd:
             os.fsync(fd)
+    # ``state == "done"``: a crash after the DURABLE done record and before
+    # the facts record. ``resume_move`` has validated the EXISTING prepare and
+    # done (binding, node exactly at the target and not at the source); the
+    # live member must still equal the fresh facts under the declared-rename
+    # rule (every fact but ctime, security and sha256 included). The done
+    # record is never re-written or re-signed; only the missing facts record
+    # is published, exclusively.
     if transfer_state(source, target, facts, None) != "record-done":
         _fail("source_changed", f"transfer row is not complete: {target}")
     post = file_facts(target)
-    complete_move(attempt.directory, kind, index, observed_node=fresh["node"])
+    if state != "done":
+        complete_move(attempt.directory, kind, index, observed_node=fresh["node"])
     _write_exclusive(attempt.directory, facts_name, {
         "schema": FACTS_SCHEMA, **attempt.binding, "index": index, "from": str(source),
         "to": str(target), "node": fresh["node"], "post": post,

@@ -798,6 +798,89 @@ class TransferEffectTests(DriverFixture):
         hr._transfer(attempt, 0, source, target, fresh, lambda: None)
         self.assertTrue(target.is_file())
 
+    def crash_after_done(self):
+        """A crash after the DURABLE done record, before the facts record."""
+        attempt, source, target, fresh = self.opened_with_copy()
+        original = hr._write_exclusive
+
+        def crash(directory, name, value):
+            if name == "transfer-0.facts.json":
+                raise OSError("crash after done, before facts")
+            return original(directory, name, value)
+
+        hr._write_exclusive = crash
+        try:
+            with self.assertRaises(OSError):
+                hr._transfer(attempt, 0, source, target, fresh, lambda: None)
+        finally:
+            hr._write_exclusive = original
+        _prepare, done = hr._move_names("transfer", 0)
+        self.assertTrue((attempt.directory / done).exists())
+        self.assertFalse((attempt.directory / "transfer-0.facts.json").exists())
+        return attempt, source, target, fresh
+
+    def test_crash_between_done_and_facts_resumes_to_completion(self):
+        attempt, source, target, fresh = self.crash_after_done()
+        _prepare, done = hr._move_names("transfer", 0)
+        done_bytes = (attempt.directory / done).read_bytes()
+        post = hr._transfer(attempt, 0, source, target, fresh, lambda: None)
+        self.assertEqual((attempt.directory / done).read_bytes(), done_bytes)  # never re-signed
+        self.assertEqual(hr.read_anchor(attempt.directory, "transfer-0.facts.json")["post"],
+                         post)
+        self.assertEqual(hr._transfer(attempt, 0, source, target, fresh, lambda: None), post)
+
+    def test_crash_between_done_and_facts_tamper_negatives(self):
+        _prepare, done = hr._move_names("transfer", 0)
+        facts = "transfer-0.facts.json"
+        # (1) the done record tampered
+        attempt, source, target, fresh = self.crash_after_done()
+        path = attempt.directory / done
+        os.chmod(path, 0o600)
+        path.write_bytes(b"{}\n")  # recomputed/forged: no longer binds its prepare
+        with self.assertRaises(hr.HistoricalRecoveryError):
+            hr._transfer(attempt, 0, source, target, fresh, lambda: None)
+        self.assertFalse((attempt.directory / facts).exists())
+
+    def test_foreign_node_at_target_after_done_refuses(self):
+        attempt, source, target, fresh = self.crash_after_done()
+        self.replace_same_bytes(target)
+        before = _census(self.base)
+        self.assertEqual(self.code(lambda: hr._transfer(attempt, 0, source, target,
+                                                        fresh, lambda: None)),
+                         "project.layout.anchor_coordinate_lost")
+        self.assertEqual(_census(self.base), before)
+        self.assertFalse((attempt.directory / "transfer-0.facts.json").exists())
+
+    def test_target_missing_after_done_refuses(self):
+        attempt, source, target, fresh = self.crash_after_done()
+        target.unlink()
+        before = _census(self.base)
+        self.assertEqual(self.code(lambda: hr._transfer(attempt, 0, source, target,
+                                                        fresh, lambda: None)),
+                         "project.layout.anchor_coordinate_lost")
+        self.assertEqual(_census(self.base), before)
+
+    def test_changed_member_after_done_refuses_and_mismatched_facts_refuse(self):
+        attempt, source, target, fresh = self.crash_after_done()
+        os.chmod(target, 0o600)  # beyond ctime: refused, facts never published
+        self.assertEqual(self.code(lambda: hr._transfer(attempt, 0, source, target,
+                                                        fresh, lambda: None)),
+                         "project.layout.source_changed")
+        self.assertFalse((attempt.directory / "transfer-0.facts.json").exists())
+        os.chmod(target, 0o644)
+        hr._transfer(attempt, 0, source, target, fresh, lambda: None)
+        os.utime(target, ns=(5, 5))  # facts present, live member mismatched
+        self.assertEqual(self.code(lambda: hr._transfer(attempt, 0, source, target,
+                                                        fresh, lambda: None)),
+                         "project.layout.source_changed")
+
+    @staticmethod
+    def replace_same_bytes(path):
+        sibling = path.with_name(path.name + ".new")
+        sibling.write_bytes(path.read_bytes())
+        os.chmod(sibling, stat.S_IMODE(os.lstat(path).st_mode))
+        os.replace(sibling, path)
+
     def test_source_change_before_transfer_refuses_without_write(self):
         attempt, source, target, fresh = self.opened_with_copy()
         os.utime(source, ns=(5, 5))
@@ -1303,13 +1386,24 @@ class ComposerProtectionTests(_Scoped, ProtectingFixture):
             code = self.refused(lambda: migration._protected_retention_selection(self.root))
             self.assertEqual(code, "project.layout.retained_member_changed")
 
-    def test_metadata_apply_refuses_before_any_write(self):
+    def test_metadata_apply_binds_the_protection_before_any_write(self):
         from literate_ai.adapters import project_layout_migration as migration
 
-        self.assertIsNone(migration._require_unprotected_apply({"plan_identity": "x"}))
-        code = self.refused(lambda: migration._require_unprotected_apply(
-            {"historical_protects": self.retention().binding()}))
-        self.assertEqual(code, "project.layout.historical_retained_update_owners")
+        binding = self.retention().binding()
+        with self.scoped():
+            self.assertIsNone(migration._protected_apply(self.root, {"plan_identity": "x"}))
+            before = _census(self.base)
+            retention = migration._protected_apply(
+                self.root, {"historical_protects": binding})
+            self.assertEqual(_census(self.base), before)  # read-only
+            self.assertEqual(retention.binding(), binding)
+            code = self.refused(lambda: migration._protected_apply(
+                self.root, {"historical_protects": []}))
+            self.assertEqual(code, "project.layout.anchor_invalid")
+            os.chmod(self.journal / "intent.json", 0o600)
+            code = self.refused(lambda: migration._protected_apply(
+                self.root, {"historical_protects": binding}))
+            self.assertEqual(code, "project.layout.retained_member_changed")
 
     def test_archival_wrapper_is_clean_only_with_the_git_admin_proof(self):
         from unittest import mock
@@ -1668,6 +1762,150 @@ class AuthenticAcceptanceTests(unittest.TestCase):
                     )
                     self.assertEqual(code, 0, packet)
                     self.assertNotIn("unresolved", packet)
+
+
+class EndToEndProtectedUpdateTests(Base):
+    """MODELLED end to end on a SYNTHETIC Git root (not an authentic
+    producer run): a completed historical recovery U is modelled on a real
+    legacy root (its retained metadata journal in ``.git``, the produced
+    manifest copy transferred into H, U's host anchors complete), then the
+    fresh update V runs through the composer's own APIs: detect, plan,
+    apply (A3 journal coordinate, A5 member-wise placement), the committed
+    archival (V history, owner journals, H), and a LATER update."""
+
+    def setUp(self):
+        super().setUp()
+        from literate_ai.adapters import project_layout_migration as migration
+        from literate_ai.adapters.project_scaffold_placement import ScaffoldLayout
+        from literate_ai.contracts import canonical_identity
+        from tests.e2e import test_retained_harness_receipts as original
+        from tests.support.fixtures_test_repository_initialization_e2e import (
+            initialize_root,
+        )
+
+        self.root = self.base / "project"
+        initialize_root(self.root, _layout=ScaffoldLayout.LEGACY_ROOT_FIXTURE)
+        self.git = lambda *arguments: original._fixture_git(self.root, *arguments)
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=layout@example.invalid",
+                 "commit", "-qm", "Original")
+        self.state = self.base / "state"
+        self.state.mkdir(mode=0o700)
+        os.chmod(self.state, 0o700)
+        from unittest import mock
+
+        # The PROCESS environment's state root, as the composer resolves it.
+        patcher = mock.patch.dict(os.environ, {"LITAI_STATE_DIR": str(self.state)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        coordination = migration.layout_coordination(self.root)
+        self.coordination = coordination
+        self.journal = coordination.journal
+        # The historical producer's state: original/ slot, produced copy in
+        # litai/, an unproven historical control member (Q) in litai/.literate.
+        (self.journal / "original").mkdir(parents=True)
+        (self.journal / "intent.json").write_text("{}\n")
+        placement = self.root / "litai/.literate/framework-placement-x"
+        placement.mkdir(parents=True)
+        (placement / "intent.json").write_text("{}\n")
+        path = "literate.project.json"
+        os.rename(self.root / path, self.journal / "original" / path)
+        copy = self.root / "litai" / path
+        copy.write_bytes(b"copy")
+        os.chmod(copy, stat.S_IMODE(os.lstat(self.journal / "original" / path).st_mode))
+        o, c = os.lstat(self.journal / "original" / path), os.lstat(copy)
+        rows = {path: {
+            "from": hr.content_identity((self.journal / "original" / path).read_bytes()),
+            "to": hr.content_identity(b"copy"),
+            "mode": stat.S_IMODE(o.st_mode),
+            "node": [o.st_dev, o.st_ino, o.st_mode],
+            "placed_node": [c.st_dev, c.st_ino, c.st_mode],
+        }}
+        projection = hr.historical_projection(self.root, self.journal,
+                                              {"files": rows, "edits": {}}, "L5b")
+        os.rename(self.journal / "original" / path, self.root / path)  # M4
+        body = {"schema": "x", "reason": "historical", "chain": [["metadata", "m"]],
+                "recoveries": [{"owner": "metadata"}],
+                "compatibility": projection["binding"]}
+        self.U = canonical_identity(body).uri
+        orphan = {**body, "update_plan_identity": self.U}
+        anchor_root, git, key = hr._key_directory(self.root, coordination)
+        udir = key / hr.plan_digest(self.U)
+        hr.create_anchor_suffix(anchor_root.parent, udir)
+        hr._write_planned(udir, {"schema": hr.PLANNED_SCHEMA, "orphan": orphan,
+                                 "projection": projection})
+        binding = {"project_key": key.name, "U": self.U,
+                   "root_node": list(hr._node_at(self.root)),
+                   "git_admin_node": list(hr._node_at(git))}
+        attempt, _ = hr._attempt_for(
+            udir, binding,
+            lambda n: hr.Coordinates(self.root, git, hr.attempt_digest(self.U, n)))
+        hr._open_attempt(attempt, ["metadata"])
+        for index, (selected, row) in enumerate(
+                sorted(projection["binding"]["selection"].items())):
+            target = attempt.coordinates.held / "copies" / Path(selected).relative_to("litai")
+            hr._transfer(attempt, index, self.root / selected, target, row, lambda: None)
+        hr._write_exclusive(udir, hr.COMPLETE_NAME, {
+            "schema": hr.COMPLETE_SCHEMA, **binding, "n": attempt.number})
+        self.retained = _census(self.journal)
+        self.placement = _census(placement)
+
+    def update(self):
+        from literate_ai.adapters import project_layout_update as composer
+
+        steps = (composer.MetadataStep(),)
+        decisions = {"rewrite_reference": ("docs/user/project-layout.md",)}
+        state = composer.detect_layout_state(self.root)
+        plan = composer.plan_update_layout(self.root, decisions, steps=steps)
+        if not plan.get("applicable"):
+            return state, plan, None
+        result = composer.apply_update_layout(
+            self.root, plan["update_plan_identity"], decisions, steps=steps)
+        return state, plan, result
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_protected_v_is_clean(self):
+        self.first_v()
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_a_later_v_stays_clean(self):
+        self.first_v()
+        # A LATER V: never a pending migration, never a foreign child.
+        state, _plan, result = self.update()
+        self.assertNotEqual(state.state, "blocked", state)
+        if result is not None:
+            self.assertEqual(result["exit_status"], 0, result)
+            self.assertNotIn("unresolved", result)
+        self.assertEqual(_census(self.journal), self.retained)
+
+    def first_v(self):
+        from literate_ai.adapters import project_layout_historical_retention as hp
+        from literate_ai.adapters import project_layout_migration as migration
+
+        state, plan, result = self.update()
+        self.assertIn("historical retention protected", state.reasons)
+        self.assertIn("historical_protects", plan)
+        self.assertIsNotNone(result, plan)
+        self.assertEqual((result["status"], result["exit_status"]), ("applied", 0), result)
+        self.assertNotIn("unresolved", result)
+        # A5: V's own NEW manifest node in the shared litai/; Q untouched.
+        manifest = self.root / "litai/literate.project.json"
+        self.assertTrue(manifest.is_file())
+        self.assertEqual(_census(self.journal), self.retained)
+        self.assertEqual(_census(self.root / "litai/.literate/framework-placement-x"),
+                         self.placement)
+        # A3: V's metadata journal never used the singleton; archived (§7).
+        metadata = next(row for row in plan["steps"] if row["owner"] == "metadata")
+        archived = migration.history_path(self.root, metadata["plan_identity"])
+        self.assertTrue((archived / migration.MEMBER_PLACEMENT).is_file())
+        leftovers = [name for name in os.listdir(self.root / ".git")
+                     if name.startswith("literate-layout-migration")]
+        self.assertEqual(leftovers, ["literate-layout-migration"])
+        retention = hp.load_retention(self.root, self.coordination)
+        hp.revalidate(retention)  # V's names only through its members record
+        self.assertIn("literate.project.json",
+                      hp.admitted_v_names(retention).get("litai", []))
 
 
 if __name__ == "__main__":

@@ -1150,9 +1150,23 @@ def detect_layout_state(start: Path, *, declared: Sequence[str] = ()) -> LayoutS
             LEGACY, root, (HISTORICAL_RETENTION_PROTECTED,) if protected else ()
         )
     baseline = json.loads((context.framework_root / _INITIALIZATION[1]).read_bytes())
-    findings, unknown = audit_root(
-        root, declared=declared, root_literate_is_application=True
-    )
+    if protected:
+        # A later update on a protecting root (§7.3, DESIGN-AMENDMENT-7.5
+        # §3.4): U's exact Q (A4) is retained, never an unknown member;
+        # every Q row was re-validated above.
+        from literate_ai.adapters.project_layout_historical_retention import (
+            load_retention,
+        )
+        from literate_ai.adapters.project_layout_historical_scope import protecting
+
+        with protecting(load_retention(root, coordination)):
+            findings, unknown = audit_root(
+                root, declared=declared, root_literate_is_application=True
+            )
+    else:
+        findings, unknown = audit_root(
+            root, declared=declared, root_literate_is_application=True
+        )
     if unknown:
         return LayoutState(
             BLOCKED, root, ("project.layout.unknown_member",), findings, unknown
@@ -1496,9 +1510,15 @@ class MetadataStep(OwnerStep):
         from literate_ai.adapters.project_layout_migration import (
             _load_journal,
             layout_coordination,
+            protected_coordination,
         )
 
         coordination = layout_coordination(root)
+        # A3 (§7.3): on a protecting root THIS plan's journal is at its own
+        # coordinate beside the retained singleton (unchanged elsewhere).
+        coordination, _retention = protected_coordination(
+            Path(root), coordination, plan_identity
+        )
         if not _exists(coordination.journal):
             return False
         _load_journal(coordination, plan_identity)
@@ -3162,10 +3182,22 @@ def _complete_archival(
             record_v_members,
         )
 
+        members = {"litai/.literate": {"history"}}
+        if "metadata" in identities:
+            # A5: the metadata owner's placed units, decoded from ITS OWN
+            # member placement record (live or archived journal).
+            from literate_ai.adapters.project_layout_migration import (
+                protected_member_names,
+            )
+
+            for directory, names in protected_member_names(
+                root, coordination, identities["metadata"]
+            ).items():
+                members.setdefault(directory, set()).update(names)
         record_v_members(
             _historical_protection_rows(root, protects),
             plan["update_plan_identity"],
-            {"litai/.literate": ["history"]},
+            {directory: sorted(names) for directory, names in members.items()},
         )
         if after_step is not None:
             after_step("historical-history")

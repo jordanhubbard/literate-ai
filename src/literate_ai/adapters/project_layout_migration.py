@@ -1022,23 +1022,374 @@ def _protected_retention_selection(root: Path):
     return retention
 
 
-def _require_unprotected_apply(plan: dict) -> None:
+def _protected_apply(root: Path, plan: dict):
     """The metadata owner's APPLY on a protecting root (a plan binding
-    ``historical_protects``) needs A3's disjoint journal coordinate
-    (``<git-admin>/literate-layout-migration-<d(V)>`` through every journal
-    consumer) and A5's member-wise placement into the retained ``litai/``
-    (no whole-directory rename onto a Q-ancestor) with its member-wise
-    rollback. Neither is implemented: refuse typed BEFORE any write."""
-    if "historical_protects" in plan:
+    ``historical_protects``): the live host anchors must bind exactly what
+    the plan bound, and Q is re-validated (rev3 I3, rev4 §4) BEFORE any
+    write. Returns the verified ``Retention``; None on every other root (no
+    read beyond the plan key). The Windows lock handoff around a member-wise
+    placement is not designed: refused typed before any write."""
+    if "historical_protects" not in plan:
+        return None
+    from literate_ai.adapters.project_layout_historical_retention import (
+        retention_for,
+        revalidate,
+    )
+
+    from literate_ai.adapters.project_layout_historical_recovery import (
+        _fail as _historical_fail,
+    )
+
+    retention = retention_for(root)
+    if retention.binding() != plan["historical_protects"]:
+        _historical_fail("anchor_invalid", "the protecting anchors are not the plan's")
+    if _windows_lock_handoff():
         from literate_ai.adapters.project_layout_historical_recovery import (
             refuse_unresolved,
         )
 
         refuse_unresolved(
             "historical_retained_update_owners",
-            "metadata apply: A3 journal coordinate and A5 member-wise placement "
-            "into the retained litai/ are not implemented",
+            "member-wise placement with the Windows lock handoff is not designed",
         )
+    revalidate(retention)
+    return retention
+
+
+def protected_coordination(
+    root: Path, coordination: LayoutCoordination, expected: str
+) -> tuple[LayoutCoordination, object]:
+    """A3 (rev3; DESIGN-AMENDMENT-7.5 §3.2): THIS plan's metadata journal
+    coordinate. On a root a completed historical recovery U protects (the
+    singleton is U's retained Q and the host anchors say so), the journal is
+    ``<git-admin>/literate-layout-migration-<d(V)>``, derived from the plan
+    identity ``expected`` and disjoint from the singleton and every candidate
+    coordinate of U; the returned retention is the verified protection. On
+    every other root the coordination is returned unchanged (no read of the
+    host state when the singleton is absent) with ``None``."""
+    if not os.path.lexists(coordination.journal):
+        return coordination, None
+    from literate_ai.adapters.project_layout_historical_retention import (
+        load_retention,
+        v_journal_coordinate,
+    )
+
+    retention = load_retention(Path(root), coordination)
+    if retention is None:
+        return coordination, None
+    return (
+        replace(coordination, journal=v_journal_coordinate(retention, expected)),
+        retention,
+    )
+
+
+def protected_journals(root: Path, coordination: LayoutCoordination) -> list:
+    """The LIVE metadata journals of fresh plans on a protecting root (A3),
+    each found by its decoded plan identity and admitted ONLY when its name
+    is exactly the coordinate derived from that identity
+    (``v_journal_coordinate``). U's exact Q and anchored candidates (A4) and
+    this owner's rolled-back archives are not plans. Anything else carrying
+    the prefix refuses typed (never ignored, never adopted). Returns
+    ``[(LayoutCoordination, identity)]``; None when the root is not
+    protecting."""
+    if not os.path.lexists(coordination.journal):
+        return None
+    from literate_ai.adapters.project_layout_historical_retention import (
+        V_JOURNAL_PREFIX,
+        excluded,
+        load_retention,
+        v_journal_coordinate,
+    )
+
+    retention = load_retention(Path(root), coordination)
+    if retention is None:
+        return None
+    rolled = coordination.rolled_back(0).name.removesuffix("0")
+    found = []
+    for name in sorted(os.listdir(coordination.container)):
+        if not name.startswith(V_JOURNAL_PREFIX) or name.startswith(rolled):
+            continue
+        if excluded(retention, "git-admin", name):
+            continue
+        path = coordination.container / name
+        try:
+            identity = json.loads(_file(path / "intent.json")[1])["plan"][
+                "plan_identity"
+            ]
+            if type(identity) is not str:
+                raise ValueError("journal identity is not a string")
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise ProjectLayoutPlanError(
+                "recovery_conflict", f"foreign metadata journal coordinate: {name}"
+            ) from exc
+        if v_journal_coordinate(retention, identity) != path:
+            _fail("recovery_conflict", f"metadata journal is not at its plan: {name}")
+        found.append((replace(coordination, journal=path), identity))
+    return found
+
+
+MEMBER_PLACEMENT = "member-placement.json"
+MEMBER_PLACEMENT_SCHEMA = "literate-ai/layout-member-placement@1"
+
+
+def _shared_targets(root: Path, plan: dict, retention) -> dict:
+    """A5: the created-directory targets that are LIVE retained Q-ancestors
+    (shared, never created; each bound to its anchored Q row by
+    ``shared_row``). Every other target (created directory or placed file)
+    must be absent and disjoint from Q; refused typed otherwise."""
+    from literate_ai.adapters.project_layout_historical_retention import (
+        effect_problems,
+        shared_row,
+    )
+
+    shared = {}
+    for target in sorted(created_directory_sources(plan)):
+        if os.path.lexists(root / target):
+            shared[target] = shared_row(retention, target)
+    for target in [
+        *created_directory_sources(plan),
+        *("litai/" + path for path in plan["move"]),
+    ]:
+        if target in shared:
+            continue
+        found = effect_problems(retention, target)
+        if found or os.path.lexists(root / target):
+            _fail(
+                "retained_target_conflict",
+                "; ".join(found[:20]) or f"a planned target exists: {target}",
+            )
+    return shared
+
+
+def _member_units(future: Path, shared: dict, locks=()) -> list[dict]:
+    """The exclusive placement units of the staged ``future`` under the shared
+    Q-ancestors: every child of a shared directory that is not itself shared
+    moves as ONE unit (a single-link file, or a whole V-created subtree).
+    Units holding this owner's lock coordinates (``locks``, future-relative)
+    are placed LAST, so an interrupted placement leaves the lock set whole at
+    one coordinate whenever no lock unit has moved."""
+    units = []
+
+    def walk(relative: str) -> None:
+        base = future / relative if relative else future
+        for name in sorted(os.listdir(base)):
+            sub = f"{relative}/{name}" if relative else name
+            target = "litai/" + sub
+            info = os.lstat(future / sub)
+            if target in shared:
+                if not stat.S_ISDIR(info.st_mode):
+                    _fail("retained_target_conflict", f"shared target is a file: {sub}")
+                walk(sub)
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                kind = "directory"
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                kind = "file"
+            else:
+                _fail("recovery_conflict", f"unplaceable staged member: {sub}")
+            units.append(
+                {
+                    "path": target,
+                    "kind": kind,
+                    "node": [info.st_dev, info.st_ino, info.st_mode],
+                }
+            )
+
+    walk("")
+
+    def holds_lock(row) -> bool:
+        relative = row["path"].removeprefix("litai/")
+        return any(
+            lock == relative or lock.startswith(relative + "/") for lock in locks
+        )
+
+    return sorted(units, key=holds_lock)  # stable: lock units last
+
+
+def _read_member_placement(journal: Path, root: Path, intent: dict) -> dict | None:
+    """This journal's own member placement record (decoded, bound to the
+    project and the intent identity); None when no unit was ever placed."""
+    path = journal / MEMBER_PLACEMENT
+    if not os.path.lexists(path):
+        return None
+    try:
+        value = json.loads(_file(path)[1])
+        units = value["units"]
+        if (
+            value["schema"] != MEMBER_PLACEMENT_SCHEMA
+            or value["project"] != str(root)
+            or value["journal_identity"] != canonical_identity(intent).uri
+            or type(units) is not list
+            or any(
+                type(row) is not dict
+                or set(row) != {"path", "kind", "node"}
+                or row["kind"] not in {"file", "directory"}
+                or not str(row["path"]).startswith("litai/")
+                or row["path"] in intent["retained_shared"]
+                or type(row["node"]) is not list
+                or len(row["node"]) != 3
+                or not all(type(item) is int for item in row["node"])
+                for row in units
+            )
+        ):
+            raise ValueError("member placement does not bind this journal")
+        for row in units:
+            canonical_relative_posix_path(row["path"], label="placement unit")
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
+        raise ProjectLayoutPlanError(
+            "recovery_conflict", "the member placement record is invalid"
+        ) from exc
+    return value
+
+
+def _unit_node(path: Path) -> list | None:
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return [info.st_dev, info.st_ino, info.st_mode]
+
+
+def _move_unit(source: Path, target: Path, row: dict, *, namespace=None) -> None:
+    mover = (
+        publish_directory_between_owned_parents_exclusive
+        if row["kind"] == "directory"
+        else move_file_between_owned_parents_exclusive
+    )
+    with _scope(namespace, source, target):
+        mover(
+            source,
+            target,
+            expected_source=tuple(row["node"]),
+            expected_source_parent=directory_node(source.parent),
+            expected_destination_parent=directory_node(target.parent),
+        )
+    if _unit_node(target) != list(row["node"]) or os.path.lexists(source):
+        _fail("recovery_conflict", f"placement unit changed in flight: {row['path']}")
+    _flush(source.parent)
+    _flush(target.parent)
+
+
+def placed_member_names(units, upto: int | None = None) -> dict:
+    """V's names admitted to the child-set rule: the placement units (from
+    this journal's own record), by parent directory."""
+    names: dict = {}
+    for row in units[: len(units) if upto is None else upto]:
+        parent, _, name = row["path"].rpartition("/")
+        names.setdefault(parent, []).append(name)
+    return {parent: sorted(found) for parent, found in names.items()}
+
+
+def protected_member_names(root: Path, coordination, expected: str) -> dict:
+    """V's names in protected directories, decoded from V's metadata
+    journal's OWN member placement record (live or archived): the witnessed
+    source a LATER V admits through (never an observation)."""
+    live, _retention = protected_coordination(root, coordination, expected)
+    journal = live.journal
+    if not os.path.lexists(journal):
+        journal = history_path(root, expected)
+    journal, intent = _load_journal(live, expected, journal)
+    if "retained_shared" not in intent:
+        return {}
+    record = _read_member_placement(journal, root, intent)
+    if record is None:
+        _fail("recovery_conflict", "the protected placement has no member record")
+    return placed_member_names(record["units"])
+
+
+def _place_members(
+    root: Path, journal: Path, intent: dict, retention, reservation, namespace=None
+) -> None:
+    """A5 member-wise placement into the retained ``litai/`` (replaces the
+    whole ``future`` rename on a protecting root). The units are recorded in
+    the journal (exclusive, fsynced) BEFORE the first effect; before EACH unit
+    the A5 disjointness proof and the child-set rule run (``require_effect``)
+    with V's already-placed units admitted from that record; each unit moves
+    by an exclusive no-replace rename with its expected node and parents.
+    Held lock descriptors follow their unit (POSIX)."""
+    from literate_ai.adapters.project_layout_historical_retention import (
+        require_effect,
+    )
+
+    future = journal / "future"
+    if list(directory_node(future)) != intent["future_node"]:
+        _fail("recovery_conflict", "the staged future changed")
+    units = _member_units(
+        future,
+        intent["retained_shared"],
+        [lock.relative_to(future).as_posix() for lock in _known_locks(root, future)],
+    )
+    record = {
+        "schema": MEMBER_PLACEMENT_SCHEMA,
+        "project": str(root),
+        "journal_identity": canonical_identity(intent).uri,
+        "units": units,
+    }
+    # Complete-or-absent: a staged record is fsynced, then linked to its
+    # final name with no replacement (``os.link`` refuses an existing name),
+    # so a crash never leaves a partial record (absent: no unit moved).
+    staged = journal / (MEMBER_PLACEMENT + ".stage")
+    descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(descriptor, canonical_json_bytes(record) + b"\n")
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    os.link(staged, journal / MEMBER_PLACEMENT)
+    os.unlink(staged)
+    _flush(journal)
+    for index, row in enumerate(units):
+        require_effect(
+            retention, row["path"], v_created=placed_member_names(units, index)
+        )
+        source = future / Path(row["path"]).relative_to("litai")
+        target = root / row["path"]
+        _move_unit(source, target, row, namespace=namespace)
+        reservation._rebase(source, target)
+    _require_shared_unchanged(root, intent)
+
+
+def _require_shared_unchanged(root: Path, intent: dict) -> None:
+    for path, shared in intent["retained_shared"].items():
+        node = _unit_node(root / path)
+        if node is None or node[:2] != list(shared["node"])[:2]:
+            _fail("retained_member_changed", f"shared directory replaced: {path}")
+
+
+def _unplace_members(
+    root: Path, journal: Path, intent: dict, retention, reservation, namespace=None
+) -> None:
+    """Member-wise rollback (A5): every recorded unit, in reverse order, is
+    either still in ``future`` (never placed: nothing to do) or at its
+    ``litai/`` target with its RECORDED node (moved back by the exclusive
+    mover); both, neither or another node refuses typed. Shared directories
+    are never moved or removed. Resumable: each unit is decided from live
+    native state against the journal's own record."""
+    record = _read_member_placement(journal, root, intent)
+    if record is None:
+        return
+    from literate_ai.adapters.project_layout_historical_retention import (
+        require_effect,
+    )
+
+    future = journal / "future"
+    units = record["units"]
+    for index in range(len(units) - 1, -1, -1):
+        row = units[index]
+        source = future / Path(row["path"]).relative_to("litai")
+        target = root / row["path"]
+        at_future, at_target = _unit_node(source), _unit_node(target)
+        if at_target is None and at_future == row["node"]:
+            continue
+        if at_future is not None or at_target != row["node"]:
+            _fail("recovery_conflict", f"placement unit has foreign custody: {row['path']}")
+        require_effect(
+            retention, row["path"], v_created=placed_member_names(units, index + 1)
+        )
+        _move_unit(target, source, row, namespace=namespace)
+        if reservation is not None:
+            reservation._rebase(target, source)
+    _require_shared_unchanged(root, intent)
 
 
 def _read_selection(
@@ -1769,6 +2120,15 @@ def _inspect(
     # this owner's after-images.
     for name in admitted:
         observed.pop(name, None)
+    from literate_ai.adapters.project_layout_historical_scope import (
+        retained_excluded,
+    )
+
+    # A4 (§7.3, protecting scope ONLY): a member that is EXACTLY a protecting
+    # U's Q row (or anchored candidate) in the shared ``litai/`` is never
+    # this owner's after-image; without the scope this removes nothing.
+    for name in [name for name in observed if retained_excluded(path / name)]:
+        observed.pop(name)
     if successors:
         # The composer's successor steps (owner, bound identity): their own
         # canonical decoders admit exactly their recorded residue.
@@ -2023,7 +2383,11 @@ def _journal(
     plan: dict,
     content: dict,
     namespace=None,
+    retention=None,
 ) -> tuple[Path, dict]:
+    # A5 (protecting root ONLY): the shared Q-ancestor targets, each bound to
+    # its anchored Q row, proved BEFORE the journal is staged.
+    shared = None if retention is None else _shared_targets(root, plan, retention)
     with tempfile.TemporaryDirectory(
         prefix="litai-layout-stage-", dir=coordination.container
     ) as stage:
@@ -2056,6 +2420,15 @@ def _journal(
             _write(edited, content["edits"][path], mode)
             edits[path] = {**item, "node": node, "edited_node": _file(edited)[0]}
         future_nodes = _plan_created_directories(root, future, plan)
+        if shared is not None:
+            # A shared Q-ancestor is NOT created by this owner: its staged
+            # counterpart stays in the journal's ``future`` and is never
+            # placed; only the members below it move (A5).
+            future_nodes = {
+                target: node
+                for target, node in future_nodes.items()
+                if target not in shared
+            }
         intent = {
             "schema": JOURNAL_SCHEMA,
             "edits": edits,
@@ -2073,6 +2446,11 @@ def _journal(
             # successor admits this journal only as its owner issued it.
             "journal_node": list(directory_node(incoming)),
         }
+        if shared is not None:
+            # Bound ONLY on a protecting root (every other intent keeps its
+            # exact bytes): the A5 member-wise placement and its shared rows.
+            intent["placement"] = "member-wise"
+            intent["retained_shared"] = shared
         intent["identity"] = canonical_identity(intent).uri
         _write(incoming / "intent.json", canonical_json_bytes(intent) + b"\n")
         for directory, _, _ in os.walk(incoming, topdown=False):
@@ -2472,6 +2850,9 @@ def _load_journal(
 def _rollback(
     root: Path, directory: Path, intent: dict, namespace=None, journals: tuple = ()
 ) -> None:
+    if "retained_shared" in intent:
+        # A5 (protecting root): the member-wise inverse.
+        return _rollback_protected(root, directory, intent, namespace, journals)
     plan, files = intent["plan"], intent["files"]
     edits = intent.get("edits", {})
     _guard_git(root, plan)
@@ -2577,6 +2958,129 @@ def _rollback(
         _flush(directory)
 
 
+def _restore_originals(root: Path, directory: Path, files: dict, edits: dict,
+                       namespace=None) -> None:
+    """The recorded originals' checks and inverse moves (``_rollback``'s own
+    order: edits back, then every moved original back)."""
+    for path, item in files.items():
+        old, backup = root / path, directory / "original" / path
+        old_present, backup_present = os.path.lexists(old), os.path.lexists(backup)
+        if old_present == backup_present:
+            _fail("recovery_conflict", f"cannot select one original at {path}")
+        node, data, mode = _file(old if old_present else backup)
+        if (node, _identity(data), mode) != (item["node"], item["from"], item["mode"]):
+            _fail("recovery_conflict", f"original producer record changed: {path}")
+    for path, item in edits.items():
+        live, backup, edited = (
+            root / path,
+            directory / "original" / path,
+            directory / "edited" / path,
+        )
+        backup_present = os.path.lexists(backup)
+        live_present, staged_present = os.path.lexists(live), os.path.lexists(edited)
+        if not backup_present and (not live_present or not staged_present):
+            _fail("recovery_conflict", f"reference recovery cannot identify {path}")
+        if backup_present and live_present == staged_present:
+            _fail("recovery_conflict", f"reference recovery found a collision at {path}")
+        node, data, mode = _file(backup if backup_present else live)
+        if (node, _identity(data), mode) != (item["node"], item["from"], item["mode"]):
+            _fail("recovery_conflict", f"original reference changed: {path}")
+        node, data, mode = _file(edited if staged_present else live)
+        if (node, _identity(data), mode) != (
+            item["edited_node"],
+            item["to"],
+            item["mode"],
+        ):
+            _fail("recovery_conflict", f"edited reference changed: {path}")
+    for path, item in edits.items():
+        live, backup, edited = (
+            root / path,
+            directory / "original" / path,
+            directory / "edited" / path,
+        )
+        if os.path.lexists(backup):
+            if os.path.lexists(live):
+                _move_file(live, edited, item, edited=True, namespace=namespace)
+            _move_file(backup, live, item, namespace=namespace)
+    for path in _ordered_sources(files):
+        backup = directory / "original" / path
+        if os.path.lexists(backup):
+            _move_file(backup, root / path, files[path], namespace=namespace)
+
+
+def _rollback_protected(
+    root: Path, directory: Path, intent: dict, namespace=None, journals: tuple = ()
+) -> None:
+    """A5 member-wise rollback on a protecting root. Every recorded unit
+    returns to the journal's ``future`` by its recorded node (``_unplace_
+    members``), the shared Q-ancestors stay (never moved or removed), the
+    owner's exact staged set is re-inspected in ``future``, then the
+    recorded originals return exactly as ``_rollback`` returns them.
+    Successor residue a compensated successor left inside a SHARED retained
+    directory has no member-wise relocation designed: refused typed before
+    any write (the envelope stays for ``--recover``)."""
+    from literate_ai.adapters.project_layout_historical_retention import (
+        retention_for,
+        revalidate,
+    )
+    from literate_ai.adapters.project_layout_historical_scope import protecting
+
+    plan, files = intent["plan"], intent["files"]
+    edits = intent.get("edits", {})
+    retention = retention_for(root)
+    if retention.binding() != plan.get("historical_protects"):
+        _fail("anchor_invalid", "the protecting anchors are not the journal's")
+    if journals:
+        from literate_ai.adapters.project_layout_historical_recovery import (
+            refuse_unresolved,
+        )
+
+        refuse_unresolved(
+            "historical_retained_update_owners",
+            "metadata compensation after successors: their residue in a shared "
+            "retained directory has no member-wise relocation",
+        )
+    _guard_git(root, plan)
+    _require_worktree_members(root, (*files, *edits))
+    marker = directory / "rolled-back"
+    if os.path.lexists(marker) and _file(marker)[1] != b"rolled back\n":
+        _fail("recovery_conflict", "rollback completion marker changed")
+    future = directory / "future"
+    if list(directory_node(future)) != intent["future_node"]:
+        _fail("recovery_conflict", "contained directory has foreign custody")
+    record = _read_member_placement(directory, root, intent)
+    placed = placed_member_names(record["units"]) if record is not None else {}
+    revalidate(retention, placed)
+    # The lock coordinates are whole at ONE place (lock units are placed
+    # last): litai when every lock unit moved, else the staged future.
+    lock_units = {
+        lock.relative_to(future).as_posix() for lock in _known_locks(root, future)
+    }
+    states = set()
+    for row in (record or {"units": []})["units"]:
+        relative = row["path"].removeprefix("litai/")
+        if any(lock == relative or lock.startswith(relative + "/") for lock in lock_units):
+            states.add(_unit_node(root / row["path"]) is not None)
+    if len(states) > 1:
+        _fail(
+            "recovery_conflict",
+            "an interrupted member-wise placement split the lock coordinates",
+        )
+    framework = root / "litai" if states == {True} else future
+    _require_preexisting_root_locks(root, directory, plan)
+    with protecting(retention), _reserve(root, framework) as reservation:
+        _unplace_members(root, directory, intent, retention, reservation, namespace)
+        _inspect(root, future, files)
+        _restore_originals(root, directory, files, edits, namespace)
+        _guard_git(root, plan)
+        if not os.path.lexists(marker):
+            _write(marker, b"rolled back\n")
+        elif _file(marker)[1] != b"rolled back\n":
+            _fail("recovery_conflict", "rollback completion marker changed")
+        _flush(directory)
+    revalidate(retention)
+
+
 def apply_legacy_layout_migration(
     selected: Path,
     expected: str,
@@ -2629,7 +3133,7 @@ def _apply_legacy_layout_migration(
         )
         if plan["plan_identity"] != expected:
             _fail("plan_stale", "migration inputs changed after review")
-        _require_unprotected_apply(plan)
+        retention = _protected_apply(root, plan)
         if not plan["applicable"]:
             _fail(
                 "reference_authority", "review and authorize the listed reference edits"
@@ -2640,11 +3144,30 @@ def _apply_legacy_layout_migration(
             )
 
             return apply_catalog_continuation(content["catalog_continuation"], expected)
+        guard = ExitStack()
+        if retention is not None:
+            # A3: THIS plan's own journal coordinate beside the retained
+            # singleton; A4: the owner's scans exclude U's exact Q.
+            from literate_ai.adapters.project_layout_historical_retention import (
+                v_journal_coordinate,
+            )
+            from literate_ai.adapters.project_layout_historical_scope import (
+                protecting,
+            )
+
+            coordination = replace(
+                coordination, journal=v_journal_coordinate(retention, expected)
+            )
         _claim_container(coordination, expected)
-        journal, intent = _journal(root, coordination, plan, content, namespace)
+        journal, intent = _journal(
+            root, coordination, plan, content, namespace, retention=retention
+        )
+        if retention is not None:
+            # Entered here and closed by the ``with guard`` below.
+            guard.enter_context(protecting(retention))
         future = journal / "future"
         try:
-            with _reserve(root, future) as reservation:
+            with guard, _reserve(root, future) as reservation:
                 # While HELD and before any move: the creating witness of the
                 # ROOT lock coordinates this reservation created (int7), so a
                 # crash before completion is compensated to the exact census.
@@ -2674,13 +3197,19 @@ def _apply_legacy_layout_migration(
                 _guard_git(root, plan)
                 _inspect(root, future, intent["files"])
                 _require_framework_git_boundary(root, root / "litai")
-                with reservation.moving(future, root / "litai"):
-                    _move_directory(
-                        future,
-                        root / "litai",
-                        intent["future_node"],
-                        namespace=namespace,
+                if retention is not None:
+                    # A5: member-wise into the retained, shared ``litai/``.
+                    _place_members(
+                        root, journal, intent, retention, reservation, namespace
                     )
+                else:
+                    with reservation.moving(future, root / "litai"):
+                        _move_directory(
+                            future,
+                            root / "litai",
+                            intent["future_node"],
+                            namespace=namespace,
+                        )
                 for path, item in intent["edits"].items():
                     _move_file(
                         root / path,
@@ -2791,6 +3320,11 @@ def _recover_legacy_layout_migration(
                 "framework_scope_conflict",
                 "successor identity requires a catalog journal",
             )
+        # A3: on a protecting root THIS plan's journal is at its own
+        # coordinate beside the retained singleton (unchanged elsewhere).
+        coordination, _retention = protected_coordination(
+            root, coordination, expected
+        )
         journal, intent = _load_journal(coordination, expected)
         if intent["plan"]["project"] != str(root):
             _fail("recovery_conflict", "journal belongs to another worktree")
@@ -2880,6 +3414,8 @@ def archive_completed_migration(root: Path, expected: str) -> dict:
     root = Path(root).absolute()
     coordination = layout_coordination(root)
     _require_archival_context(root, coordination, expected)
+    # A3: THIS plan's journal coordinate (unchanged on every other root).
+    coordination, _retention = protected_coordination(root, coordination, expected)
     target = history_path(root, expected)
     live, archived = os.path.lexists(coordination.journal), os.path.lexists(target)
     if live == archived:
@@ -3004,6 +3540,22 @@ def completed_metadata_placement(root: Path) -> dict | None:
     coordination = layout_coordination(root)
     if not os.path.lexists(coordination.journal):
         return None
+    # A3 (protecting root): the singleton is U's retained Q, never a
+    # placement; THIS owner's live journal is the one at the coordinate its
+    # own decoded plan identity derives (none live: no placement custody).
+    protected = protected_journals(root, coordination)
+    retention = None
+    if protected is not None:
+        if not protected:
+            return None
+        if len(protected) != 1:
+            _fail("recovery_conflict", "more than one live metadata journal")
+        coordination = protected[0][0]
+        from literate_ai.adapters.project_layout_historical_retention import (
+            retention_for,
+        )
+
+        retention = retention_for(root)
     journal = coordination.journal
     if (
         not os.path.lexists(journal / "completed")
@@ -3030,11 +3582,29 @@ def completed_metadata_placement(root: Path) -> dict | None:
         + b"\n"
     ):
         _fail("recovery_conflict", "completed metadata intent bytes changed")
-    if (
-        list(directory_node(journal)) != intent["journal_node"]
-        or list(directory_node(root / "litai")) != intent["future_node"]
+    shared = intent.get("retained_shared")
+    if (shared is None) != (retention is None) or (
+        retention is not None
+        and retention.binding() != intent["plan"].get("historical_protects")
+    ):
+        _fail("recovery_conflict", "the placement does not bind this protection")
+    if list(directory_node(journal)) != intent["journal_node"] or (
+        list(
+            directory_node(root / "litai" if shared is None else journal / "future")
+        )
+        != intent["future_node"]
     ):
         _fail("recovery_conflict", "completed placement directory node changed")
+    if shared is not None:
+        # A5: the shared Q-ancestors are the anchored ones (never replaced),
+        # and every recorded unit is at its target by its recorded node.
+        _require_shared_unchanged(root, intent)
+        record = _read_member_placement(journal, root, intent)
+        if record is None:
+            _fail("recovery_conflict", "the protected placement has no member record")
+        for row in record["units"]:
+            if _unit_node(root / row["path"]) != list(row["node"]):
+                _fail("recovery_conflict", f"placed unit changed: {row['path']}")
     for target, node in intent["future_nodes"].items():
         if list(directory_node(root / target)) != node:
             _fail("recovery_conflict", f"created directory changed: {target}")
@@ -3091,17 +3661,20 @@ def completed_metadata_placement(root: Path) -> dict | None:
         if ancestor != Path(".")
         and f"litai/{ancestor.as_posix()}" in intent["future_nodes"]
     )
-    _inspect(
-        root,
-        root / "litai",
-        intent["files"],
-        successors=bool(journals),
-        journals=journals,
-        overlay=overlay,
-        admitted=frozenset(admitted),
-        retired=retired,
-        parents=parents,
-    )
+    from literate_ai.adapters.project_layout_historical_scope import protecting
+
+    with protecting(retention) if retention is not None else nullcontext():
+        _inspect(
+            root,
+            root / "litai",
+            intent["files"],
+            successors=bool(journals),
+            journals=journals,
+            overlay=overlay,
+            admitted=frozenset(admitted),
+            retired=retired,
+            parents=parents,
+        )
     # The retired originals ARE the rollback authority: every recorded
     # original (moved files and reviewed reference backups), every placed
     # after-image and every edited live document must be its RECORDED native
