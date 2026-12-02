@@ -1220,8 +1220,13 @@ def _seal_startup(runtime):
     return closure, archive
 
 
-def _bind_projection(runtime, deadline, parent: Path):
-    """A fresh owned directory, archive and namespace, and P; no process."""
+def _bind_projection(runtime, deadline, parent: Path, *, launch_inputs=None):
+    """A fresh owned directory, archive and namespace, and P; no process.
+
+    ``launch_inputs`` is the unit's ONE launch construction (default: the
+    roadmap bound unit's, unchanged); the documentation unit (ADR 0081)
+    passes its own so its P names exactly its children's launch.
+    """
 
     from literate_ai.adapters.roadmap_runtime import (
         RuntimeInputsUnknown,
@@ -1267,7 +1272,7 @@ def _bind_projection(runtime, deadline, parent: Path):
         )
         namespace = held["namespace"]
         require_runtime_namespace(runtime, namespace)
-        arguments, environment = roadmap_mediated_launch_inputs()
+        arguments, environment = (launch_inputs or roadmap_mediated_launch_inputs)()
         projection = mediation.mediated_input_projection(
             namespace,
             executable=runtime.runtime_executable,
@@ -1310,10 +1315,17 @@ class MediatedInputObserver:
         self.package_root = package_root
         self.last_key: ContentIdentity | None = None
 
-    def __call__(self, deadline, handoff) -> MediatedInputSelection:
-        return self.observe(deadline, handoff)
+    def __call__(
+        self, deadline, handoff, *, release_isolation=None
+    ) -> MediatedInputSelection:
+        return self.observe(deadline, handoff, release_isolation=release_isolation)
 
-    def observe(self, deadline, handoff) -> MediatedInputSelection:
+    def observe(
+        self, deadline, handoff, *, release_isolation=None
+    ) -> MediatedInputSelection:
+        """``release_isolation`` (ADR 0081, composed operation only) is the
+        operation's ONE delegated release-signer isolation; the configuration
+        load admits it instead of capturing again. None: unchanged."""
         from literate_ai.adapters.roadmap_unit import _outer_pass_reason
 
         if type(deadline) is not DevelopmentEvidenceDeadline:
@@ -1331,7 +1343,7 @@ class MediatedInputObserver:
         }
         kept = False
         try:
-            selection = _select(self, deadline, held)
+            selection = _select(self, deadline, held, release_isolation)
             handoff._on_retire(selection.close)
             kept = True
             return selection
@@ -1353,7 +1365,9 @@ class MediatedInputObserver:
                     pass
 
 
-def _select(observer: MediatedInputObserver, deadline, held) -> MediatedInputSelection:
+def _select(
+    observer: MediatedInputObserver, deadline, held, release_isolation=None
+) -> MediatedInputSelection:
     import platform
     import sys
 
@@ -1509,6 +1523,7 @@ def _select(observer: MediatedInputObserver, deadline, held) -> MediatedInputSel
         workflow=consumer,
         target=target,
         path=observer.configuration_path,
+        release_isolation=release_isolation,
     )
     if configuration is None:
         raise _unknown("configuration_unavailable")

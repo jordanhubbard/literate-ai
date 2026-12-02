@@ -181,7 +181,24 @@ class InactiveProductionTests(DevelopmentEvidenceTestCase):
             "BridgedBoundUnitObservation",
             "fresh_roadmap_unit_fallback",
             "_run_bound_in_outer_pass",
+            "decide_in_operation",
+            "produce_in_operation",
+            "composed_operation",
+            "_decide_once",
+            "_produce_in_operation",
         }
+        # ADR 0081 (inactive): the composed documentation operation is the one
+        # reviewed caller of the gate-free composed entries. It passes NO gate
+        # (the owner uses its production gates) and only registered pin shapes
+        # are accepted, so C_D and C_C stay RUN with nothing published.
+        composed_path = _SOURCE / "adapters" / "documentation_authority_run.py"
+        composed_names = {
+            "decide_in_operation",
+            "produce_in_operation",
+            "composed_operation",
+            "BoundUnitBridge",
+        }
+        composed_seen = set()
         offenders = []
         # Row 9 front door (P3): exactly ONE reviewed opt-in call site outside
         # src, inside ``_qualified`` of the roadmap subgate script, reached only
@@ -215,6 +232,10 @@ class InactiveProductionTests(DevelopmentEvidenceTestCase):
                 ]
                 self.assertEqual(len(calls), 1, "one opt-in route to the owner")
             for node in ast.walk(tree):
+                if path == composed_path and isinstance(node, ast.Attribute):
+                    if node.attr in composed_names:
+                        composed_seen.add(node.attr)
+                        continue
                 if id(node) in allowed_nodes:
                     name = getattr(node, "id", None) or getattr(node, "attr", None)
                     name = name or getattr(node, "name", None)
@@ -234,6 +255,7 @@ class InactiveProductionTests(DevelopmentEvidenceTestCase):
                     offenders.append((path, node.name))
         self.assertEqual(offenders, [])
         self.assertEqual(allowed_seen, allowed_names, "the allowlist is not stale")
+        self.assertEqual(composed_seen, composed_names, "composed allowlist stale")
 
     def unvalidated(self, **kwargs):
         """The real reader's result with an unvalidated key-purpose record."""

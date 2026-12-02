@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -112,7 +113,51 @@ def _error(error: BaseException, fallback_code: str, fallback_message: str) -> N
     ) from error
 
 
+# ADR 0081 (inactive): the explicit route of ``documentation_review`` ONLY.
+# Every other ``validate_project`` caller leaves it unset and keeps the
+# canonical in-process step. It is a typed caller context, never inferred
+# from the environment.
+_COMPOSED_DOCUMENTATION: ContextVar[Any] = ContextVar(
+    "literate_ai_composed_documentation", default=None
+)
+
+
+def _composed_semantic_checks(project: Any, composed: Any) -> dict[str, object] | None:
+    """The two semantic checks through the composed operation (ADR 0081).
+
+    An accepted participant FAIL is the verdict, with that participant's own
+    code and message (exactly the canonical mapping). An accepted PASS returns
+    the documentation unit's original validated graph. Anything else is a
+    distinct Unknown: canonical fallback only at a genuinely unsupported
+    boundary BEFORE any execution, inside the original remaining budget.
+    """
+
+    result = composed(project)
+    if result.accepted and result.verdict == "fail":
+        source = (
+            result.documentation
+            if result.verdict_from == "documentation-graph"
+            else result.roadmap
+        )
+        raise ProjectValidationError(str(source.code), str(source.message))
+    if result.accepted and result.verdict == "pass":
+        graph = getattr(result.documentation, "graph", None)
+        if isinstance(graph, dict):
+            return graph
+        raise ProjectValidationError(
+            "project.documentation_composition_unknown",
+            "composed documentation authority returned no graph",
+        )
+    if result.unsupported_before_execution and composed.fallback_permitted():
+        return None
+    raise ProjectValidationError(
+        "project.documentation_composition_unknown",
+        f"composed documentation authority is Unknown: {result.reason}",
+    )
+
+
 def _documentation_catalog(project: Any) -> dict[str, object]:
+    composed = _COMPOSED_DOCUMENTATION.get()
     try:
         paths = documentation_files(project)
         closure = PinnedInputClosure(
@@ -153,19 +198,23 @@ def _documentation_catalog(project: Any) -> dict[str, object]:
 
         from .roadmap_dependencies import require_project_roadmap_acyclic
 
-        require_project_roadmap_acyclic(
-            project.root,
-            captured,
-            framework_directory=project.definition.framework_directory,
-        )
-        graph = validate_documentation_graph(
-            project_root=project.root,
-            agent_skill=project.agent_skill,
-            agent_skill_content=skill_content,
-            documents=documents,
-            assets=assets,
-            framework_directory=project.definition.framework_directory,
-        )
+        graph = None
+        if composed is not None:
+            graph = _composed_semantic_checks(project, composed)
+        if graph is None:
+            require_project_roadmap_acyclic(
+                project.root,
+                captured,
+                framework_directory=project.definition.framework_directory,
+            )
+            graph = validate_documentation_graph(
+                project_root=project.root,
+                agent_skill=project.agent_skill,
+                agent_skill_content=skill_content,
+                documents=documents,
+                assets=assets,
+                framework_directory=project.definition.framework_directory,
+            )
         closure.require_unchanged()
     except (DocumentationError, PinnedInputClosureError, RoadmapDependencyError) as exc:
         _error(exc, "project.documentation_invalid", "project documentation is invalid")
@@ -1172,7 +1221,16 @@ class FilesystemProjectValidationAdapter:
         return captured[0], identity
 
     def documentation_review(
-        self, selected: Path, *, include_inputs: bool = False
+        self, selected: Path, *, include_inputs: bool = False, composed: Any = None
+    ) -> dict[str, object]:
+        token = _COMPOSED_DOCUMENTATION.set(composed)
+        try:
+            return self._documentation_review(selected, include_inputs=include_inputs)
+        finally:
+            _COMPOSED_DOCUMENTATION.reset(token)
+
+    def _documentation_review(
+        self, selected: Path, *, include_inputs: bool
     ) -> dict[str, object]:
         result = self.validate(
             selected,

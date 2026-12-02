@@ -240,6 +240,19 @@ class BridgedBoundUnitObservation:
             raise _unknown("working_directory_written")
         self._remaining()
 
+    def require_inputs_current(self) -> None:
+        """The held inputs' owned local checks only (ADR 0081): for an
+        observation that issued no documents (a FAIL verdict), whose original
+        capability is still its held bound state. Never a pin or a PASS."""
+        self._require_live()
+        _require_native_policy()
+        try:
+            _bound_final_checks(self._state, outer=self._handoff)
+        except _BoundUnknown as exc:
+            raise _unknown(exc.reason) from exc
+        except BuildError as exc:
+            raise _unknown(f"held:{exc.code}") from exc
+
     def require_current(self) -> None:
         """Owned local checks only: no process, resolver, provider or callback."""
         self._require_live()

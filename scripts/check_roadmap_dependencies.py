@@ -1,10 +1,14 @@
 """Read-only roadmap graph gate, including the policy-selected release ledger.
 
-Row 9 front door (opt-in): only when the operator-private development-evidence
-configuration names a reviewed mediated profile (``routing_hint``), the gate is
-served by the consumer's run-or-reuse operation and reports only a verdict
-(``literate_ai.row9_roadmap_subgate``); the owner's full loader stays the only
-authority. Otherwise it runs exactly as before.
+Row 9 front door (opt-in): only when the operation purpose is explicitly
+``development`` (``LITAI_OPERATION_PURPOSE``; ADR 0081) AND the operator-private
+development-evidence configuration names a reviewed mediated profile
+(``routing_hint``), the gate is served by the consumer's run-or-reuse operation
+and reports only a verdict (``literate_ai.row9_roadmap_subgate``); the owner's
+full loader stays the only authority. ``release-fresh`` from any source (the
+environment ``release-check`` exports, or a CI environment) dominates the
+development hint, and the check runs exactly as before. An invalid purpose
+refuses with the Unknown status before any check.
 """
 
 from __future__ import annotations
@@ -68,10 +72,25 @@ def _qualified(root: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
-    from literate_ai.row9_roadmap_subgate import routing_hint
+    from literate_ai.operation_purpose import (
+        OperationPurposeError,
+        propagate_operation_purpose,
+        resolve_operation_purpose,
+        reuse_route_permitted,
+    )
+    from literate_ai.row9_roadmap_subgate import EXIT_UNKNOWN, routing_hint
 
     root = Path(argv[1] if len(argv) > 1 else ".")
-    if not routing_hint().engaged:
+    try:
+        purpose = resolve_operation_purpose()
+        # Act on the RECONCILED purpose actually in force for nested calls.
+        purpose = propagate_operation_purpose(purpose)
+    except OperationPurposeError as exc:
+        print(f"roadmap subgate: unknown ({exc.code}: {exc})", file=sys.stderr)
+        return EXIT_UNKNOWN
+    # The purpose is decided first: a release-fresh operation never reads the
+    # development hint at all.
+    if not reuse_route_permitted(purpose) or not routing_hint().engaged:
         return _canonical(root)
     return _qualified(root)
 

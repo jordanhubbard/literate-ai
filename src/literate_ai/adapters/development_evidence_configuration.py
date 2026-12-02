@@ -48,7 +48,10 @@ from .development_evidence_key import (
     parse_development_evidence_key,
 )
 from .private_inputs import PrivateInputUnsafeError, private_input_guard
-from .release_evidence import capture_release_signer_isolation
+from .release_evidence import (
+    DelegatedReleaseSignerIsolation,
+    capture_release_signer_isolation,
+)
 from .user_paths import _project_directory, resolve_user_paths
 
 DEVELOPMENT_EVIDENCE_CONFIGURATION_SCHEMA = (
@@ -146,8 +149,21 @@ class HeldDevelopmentEvidenceConfiguration:
     # named, or None. Selecting it grants nothing; the consumer still checks
     # the reviewed profile table and every owner.
     mediated_profile: str | None = None
+    # ADR 0081: the release-signer isolation was captured ONCE by the composed
+    # operation, in the phase of the participant that owns those inputs, and
+    # is held and re-observed by that operation (never by this value). None for
+    # every standalone load, which captures and holds its own isolation.
+    delegated_release_isolation: object = field(default=None, repr=False)
 
     def require_unchanged(self) -> None:
+        if self.delegated_release_isolation is not None:
+            # Every trust use re-admits the operation's delegated isolation
+            # (in memory; no file). The operation itself re-observes its
+            # bytes before every publication and at its final linearization.
+            try:
+                self.delegated_release_isolation.readmit()
+            except ValueError:
+                _refuse("release_isolation_invalid")
         try:
             for path, private, expected in self._guards:
                 if private_input_guard(path, private=private) != expected:
@@ -262,12 +278,21 @@ def load_development_evidence_configuration(
     workflow: ContentIdentity,
     target: ContentIdentity,
     path: Path | None = None,
+    release_isolation: DelegatedReleaseSignerIsolation | None = None,
 ) -> HeldDevelopmentEvidenceConfiguration | None:
     """Read the explicit operator configuration, or return ``None`` for fresh.
 
     ``workflow`` is the consumer contract identity and ``target`` the supported
     runtime entry; the trust policy must be scoped to exactly them. Nothing is
     created, and no default applies to a missing field.
+
+    ``release_isolation`` (ADR 0081, composed operation only) is the ONE
+    release-signer isolation the operation captured for exactly this project
+    root, in the phase of the participant that owns the release inputs. The
+    key is compared with it exactly as with a fresh capture, but this load
+    neither re-captures nor holds it: the operation holds that capability and
+    re-observes it before every publication and at its final linearization.
+    Absent, the load captures and holds its own isolation (unchanged).
     """
     if role not in DEVELOPMENT_EVIDENCE_ROLES:
         _refuse()
@@ -399,12 +424,26 @@ def load_development_evidence_configuration(
             isolated.add(bytes.fromhex(scope.controller_public_key))
         if rule.public_key in isolated:
             _refuse("telemetry_key_reused")
-        release = capture_release_signer_isolation(Path(project_root))
-        if rule.public_key in release.public_keys:
+        if release_isolation is None:
+            release = capture_release_signer_isolation(Path(project_root))
+            release_keys = release.public_keys
+        else:
+            # Original-owner admission of the operation's delegated capture:
+            # the exact issued object, its snapshotted facts, this process and
+            # thread, and its live operation. Never a caller-built isolation.
+            if type(release_isolation) is not DelegatedReleaseSignerIsolation:
+                _refuse("release_isolation_invalid")
+            try:
+                release_keys = release_isolation.admit(Path(project_root))
+            except ValueError:
+                _refuse("release_isolation_invalid")
+        if rule.public_key in release_keys:
             _refuse("release_key_reused")
-        # Held with every other input: the final guard re-observes the captured
-        # release placement, policy and trust bytes, never a live policy read.
-        inputs.include(release.closure)
+        if release_isolation is None:
+            # Held with every other input: the final guard re-observes the
+            # captured release placement, policy and trust bytes, never a live
+            # policy read.
+            inputs.include(release.closure)
         # Both roles validate and hold the complete purpose document; only the
         # producer keeps a signer. A raw seed file is refused.
         key = parse_development_evidence_key(
@@ -445,6 +484,7 @@ def load_development_evidence_configuration(
             inputs,
             tuple(guards),
             mediated_profile,
+            release_isolation,
         )
         held.require_unchanged()
         return held

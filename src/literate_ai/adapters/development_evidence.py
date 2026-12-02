@@ -131,6 +131,34 @@ from .roadmap_unit import (
 
 UNIT_COORDINATE = "roadmap-dependencies"
 UNIT_PIPELINE = (UNIT_COORDINATE,)
+
+
+@dataclass(frozen=True, slots=True)
+class ConsumerPinShape:
+    """The per-contract pin shape the owner accepts for one consumer (ADR 0081).
+
+    ``C_R`` is the only REGISTERED shape, with exactly its previous values, so
+    the roadmap consumer's behaviour and identities are unchanged. The
+    documentation (``C_D``) and composition (``C_C``) shapes are defined but
+    not registered: the owner refuses their documents until their exact
+    contracts, signer instances and counters are reviewed.
+    """
+
+    coordinate: str
+    pipeline: tuple[str, ...]
+    kind: PinKind
+
+
+ROADMAP_PIN_SHAPE = ConsumerPinShape(
+    UNIT_COORDINATE, UNIT_PIPELINE, PinKind.DOCUMENTATION_AUTHORITY
+)
+DOCUMENTATION_PIN_SHAPE = ConsumerPinShape(
+    "documentation-graph", ("documentation-graph",), PinKind.DOCUMENTATION_AUTHORITY
+)
+COMPOSITION_PIN_SHAPE = ConsumerPinShape(
+    "documentation-authority", ("documentation-authority",), PinKind.COMPOSITION
+)
+REGISTERED_PIN_SHAPES = (ROADMAP_PIN_SHAPE,)
 # Open until a reviewed native-input argument or same-execution mediation closes
 # them (S4d). While this set is nonempty the production gate is never empty.
 NATIVE_RESIDUALS_PENDING_REVIEW = frozenset(
@@ -302,11 +330,79 @@ def _closure_reason(
     section = subject["mediation"]
     if section["policy"] != mediation_policy_identity():
         return "policy", None
-    if consumer_contract != roadmap_bound_unit_consumer_identity(mediation=section):
+    if consumer_contract != roadmap_bound_unit_consumer_identity(
+        mediation=section
+    ) and not _documentation_mediated(subject, consumer_contract):
         return "consumer", None
     if set(subject["residuals"]) & _reviewed_mediated_closures():
         return "residuals", None
     return None, subject
+
+
+def _documentation_mediated(subject: dict, consumer_contract) -> bool:
+    """A natively mediated documentation-graph subject under ``C_D`` (ADR 0081).
+
+    ``C_D`` folds the mediated unit contract and the documentation consumer
+    policy, so it is checked as the exact current identity; the S schema must
+    be the mediated documentation subject's.
+    """
+
+    from .documentation_authority_run import documentation_consumer_identity
+    from .documentation_mediated_unit import MEDIATED_SUBJECT_SCHEMA
+
+    return (
+        subject.get("schema") == MEDIATED_SUBJECT_SCHEMA
+        and consumer_contract == documentation_consumer_identity()
+    )
+
+
+def _documentation_consumer_input_closure(documents: BoundUnitDocuments):
+    """The reviewed DOCUMENTATION consumer-input closure that applies, or None.
+
+    Only for ``C_D`` documents whose per-subject native closure re-derives
+    (D61), whose open residuals name neither ``kernel-provided-inputs`` nor a
+    documentation residual, and whose runtime target is the listed profile
+    runtime's (``documentation_profile_target_identity``).
+    """
+
+    from literate_ai.contracts.documentation_unit import (
+        DOCUMENTATION_LINK_TARGET_RESIDUAL,
+        DOCUMENTATION_RUNTIME_RESIDUAL,
+    )
+    from literate_ai.contracts.mediated_consumer_closure import (
+        DOCUMENTATION_CONSUMER_INPUT_CLOSURES,
+    )
+    from literate_ai.contracts.native_mediation import KERNEL_INPUTS_RESIDUAL
+    from literate_ai.contracts.roadmap_unit import (
+        SUPPORTED_RUNTIMES,
+        mediated_consumer_profile,
+    )
+
+    from .documentation_authority_run import (
+        documentation_consumer_identity,
+        documentation_profile_target_identity,
+    )
+
+    if documents.consumer_contract != documentation_consumer_identity():
+        return None
+    if _closure_valid(documents) is not True:
+        return None
+    if documents.open_residuals & {
+        KERNEL_INPUTS_RESIDUAL,
+        DOCUMENTATION_LINK_TARGET_RESIDUAL,
+        DOCUMENTATION_RUNTIME_RESIDUAL,
+    }:
+        return None
+    for closure in DOCUMENTATION_CONSUMER_INPUT_CLOSURES:
+        profile = mediated_consumer_profile(closure.profile)
+        if profile is None:
+            continue
+        runtimes = [item for item in SUPPORTED_RUNTIMES if item.name == profile.runtime]
+        if len(runtimes) == 1 and documents.target == (
+            documentation_profile_target_identity(runtimes[0])
+        ):
+            return closure
+    return None
 
 
 def _issue_closure(
@@ -485,6 +581,9 @@ def _consumer_input_closure(documents: BoundUnitDocuments):
 
     from .roadmap_unit import roadmap_mediated_profile_target_identity
 
+    documentation = _documentation_consumer_input_closure(documents)
+    if documentation is not None:
+        return documentation
     if _closure_valid(documents) is not True:
         return None
     if KERNEL_INPUTS_RESIDUAL in documents.open_residuals:
@@ -641,7 +740,11 @@ def _now(clock: Callable[[], float]) -> int:
     return int(clock())
 
 
-def _require_documents(documents: BoundUnitDocuments | None) -> BoundUnitDocuments:
+def _require_documents(
+    documents: BoundUnitDocuments | None, shape: ConsumerPinShape = ROADMAP_PIN_SHAPE
+) -> BoundUnitDocuments:
+    if shape not in REGISTERED_PIN_SHAPES:
+        raise DevelopmentEvidenceUnknown("consumer_shape_unregistered")
     if documents is None:
         raise DevelopmentEvidenceUnknown("unit_not_passed")
     if type(documents) is not BoundUnitDocuments:
@@ -652,10 +755,10 @@ def _require_documents(documents: BoundUnitDocuments | None) -> BoundUnitDocumen
         type(pin) is not Pin
         or type(contract) is not ContentIdentity
         or type(documents.target) is not ContentIdentity
-        or pin.kind is not PinKind.DOCUMENTATION_AUTHORITY
-        or pin.coordinate != UNIT_COORDINATE
-        or pin.pipeline != UNIT_PIPELINE
-        or pin.declared_inputs != UNIT_PIPELINE
+        or pin.kind is not shape.kind
+        or pin.coordinate != shape.coordinate
+        or pin.pipeline != shape.pipeline
+        or pin.declared_inputs != shape.pipeline
         or pin.own_identity != contract
         or type(documents.receipt) is not ProjectTestReceipt
         or type(documents.binding) is not TestedPinBinding
@@ -1055,6 +1158,7 @@ def _final_currentness(observation, documents, deadline) -> str | None:
 def _selection_hint(
     documents: BoundUnitDocuments,
     configuration: HeldDevelopmentEvidenceConfiguration,
+    shape: ConsumerPinShape | None = None,
 ) -> tuple[ContentIdentity, bytes] | None:
     """The production selection-hint writer's key and canonical bytes (S4d item 5).
 
@@ -1064,6 +1168,15 @@ def _selection_hint(
     routing hint: it grants nothing, and the consumer still authenticates the
     complete signed graph and every residual before any SKIP.
     """
+    if shape is DOCUMENTATION_PIN_SHAPE:
+        # ADR 0081: the owned stamp-catalog pointer for (repository, C_D,
+        # runtime target, project root). Untrusted routing only: the selection
+        # still verifies the complete signed graph that holds the catalog.
+        from .documentation_authority_run import documentation_selection_hint
+
+        return documentation_selection_hint(documents, configuration)
+    if shape is not None and shape is not ROADMAP_PIN_SHAPE:
+        return None
     if configuration.mediated_profile is None:
         return None
     from .mediated_input_selection import (
@@ -1098,65 +1211,150 @@ def produce_development_evidence(
             False, "development_evidence.reentrant", None, None
         )
     with _exclusive():
-        operation = ExitStack()
-        stack = ExitStack()
-        observation = None
-        documents = None
-        try:
-            deadline = _operation_deadline(deadline, monotonic)
-            # An expired operation starts no unit, probe or signing.
-            deadline.remaining()
-            _require_quiescent()
-            handoff = stack.enter_context(outer_observation_pass())
-            operation.callback(handoff.retire)
-            started_at = _now(clock)
-            deadline.remaining()
-            observation = run_unit(deadline, handoff)
-            documents = _require_documents(observation.documents)
-            if _residuals(residual_gate, documents):
-                raise DevelopmentEvidenceUnknown("residual_open")
-            selected_revision = revision(Path(project_root), deadline)
-            configuration = load_configuration(
-                role="producer",
-                project_id=project_id,
-                project_root=Path(project_root),
-                workflow=documents.consumer_contract,
-                target=documents.target,
-                path=configuration_path,
+        return _produce_in_operation(
+            shape=ROADMAP_PIN_SHAPE,
+            operation=None,
+            project_id=project_id,
+            project_root=project_root,
+            run_unit=run_unit,
+            configuration_path=configuration_path,
+            clock=clock,
+            monotonic=monotonic,
+            revision=revision,
+            load_configuration=load_configuration,
+            residual_gate=residual_gate,
+            deadline=deadline,
+            key_purpose_gate=key_purpose_gate,
+        )
+
+
+def _produce_in_operation(
+    *,
+    shape: ConsumerPinShape,
+    operation: ExitStack | None,
+    project_id: str,
+    project_root: Path,
+    run_unit: BoundUnitObserver,
+    configuration_path: Path | None,
+    clock: Callable[[], float],
+    monotonic: Callable[[], float],
+    revision: Callable[[Path, DevelopmentEvidenceDeadline], str],
+    load_configuration: Callable[..., HeldDevelopmentEvidenceConfiguration | None],
+    residual_gate: ResidualGate,
+    deadline: DevelopmentEvidenceDeadline | None,
+    key_purpose_gate: KeyPurposeGate,
+) -> DevelopmentEvidenceProduction:
+    """The producer body, inside an ``_exclusive`` scope the caller holds.
+
+    ``operation`` is None for the standalone producer, which owns and releases
+    the observation's held state. A composed operation (ADR 0081) passes its
+    own stack instead: the observation's held state then stays open, as that
+    participant's ORIGINAL capability, until the operation's resource scope
+    releases it after the final linearization. Only the registered consumer
+    ``shape`` is accepted (``_require_documents``).
+    """
+    if _ACTIVE.get() is not True:
+        raise DevelopmentEvidenceUnknown("context_not_quiescent")
+    owned = operation is None
+    operation = ExitStack() if owned else operation
+    stack = ExitStack()
+    held = (stack, operation) if owned else (stack,)
+    observation = None
+    documents = None
+    try:
+        deadline = _operation_deadline(deadline, monotonic)
+        # An expired operation starts no unit, probe or signing.
+        deadline.remaining()
+        _require_quiescent()
+        handoff = stack.enter_context(outer_observation_pass())
+        operation.callback(handoff.retire)
+        started_at = _now(clock)
+        deadline.remaining()
+        observation = run_unit(deadline, handoff)
+        documents = _require_documents(observation.documents, shape)
+        if _residuals(residual_gate, documents):
+            raise DevelopmentEvidenceUnknown("residual_open")
+        selected_revision = revision(Path(project_root), deadline)
+        configuration = load_configuration(
+            role="producer",
+            project_id=project_id,
+            project_root=Path(project_root),
+            workflow=documents.consumer_contract,
+            target=documents.target,
+            path=configuration_path,
+        )
+        if configuration is None:
+            raise DevelopmentEvidenceUnknown("unconfigured")
+        _key_purpose(key_purpose_gate, configuration)
+        # Derived before any signature: a hint no consumer could use is
+        # Unknown, never a publication without its hint.
+        hint = _selection_hint(documents, configuration, shape)
+        policy = configuration.policy
+        deadline.tighten(policy.maximum_run_duration_seconds)
+        deadline.remaining()
+        finished_at = _now(clock)
+        prepared = _prepare(
+            documents,
+            configuration,
+            revision=selected_revision,
+            started_at=started_at,
+            finished_at=finished_at,
+            deadline=deadline,
+        )
+        deadline.remaining()
+        checked = verify_retained_evidence_graph(
+            prepared.root,
+            requirements=prepared.requirements,
+            resolver=ConfiguredEvidenceResolver(
+                {configuration.store_id: _StagingStore(prepared.objects)}
+            ),
+            retention=prepared.claims,
+            policy=policy,
+            current_state=lambda: _state(clock, configuration),
+        )
+        observation.require_current()
+        deadline.remaining()
+        stack.close()
+        # Final local checks A, before any write.
+        _owned_local_checks(
+            observation,
+            configuration,
+            documents,
+            residual_gate,
+            key_purpose_gate,
+        )
+        for reference, content in prepared.objects:
+            verify_evidence_bytes(reference, content)
+        checked = recheck_retained_evidence_graph(
+            checked,
+            requirements=prepared.requirements,
+            policy=policy,
+            state=_state(clock, configuration),
+        )
+        deadline.remaining()
+        store = commit_evidence_objects(configuration.store_root, prepared.objects)
+        plan = pin_plan_identity(documents.pin)
+        with ExitStack() as staging:
+            staged = staging.enter_context(
+                StagedIndexEntry(
+                    configuration.index_root,
+                    documents.pin.identity,
+                    plan,
+                    prepared.entry.to_bytes(),
+                )
             )
-            if configuration is None:
-                raise DevelopmentEvidenceUnknown("unconfigured")
-            _key_purpose(key_purpose_gate, configuration)
-            # Derived before any signature: a hint no consumer could use is
-            # Unknown, never a publication without its hint.
-            hint = _selection_hint(documents, configuration)
-            policy = configuration.policy
-            deadline.tighten(policy.maximum_run_duration_seconds)
-            deadline.remaining()
-            finished_at = _now(clock)
-            prepared = _prepare(
-                documents,
-                configuration,
-                revision=selected_revision,
-                started_at=started_at,
-                finished_at=finished_at,
-                deadline=deadline,
-            )
-            deadline.remaining()
-            checked = verify_retained_evidence_graph(
-                prepared.root,
-                requirements=prepared.requirements,
-                resolver=ConfiguredEvidenceResolver(
-                    {configuration.store_id: _StagingStore(prepared.objects)}
-                ),
-                retention=prepared.claims,
-                policy=policy,
-                current_state=lambda: _state(clock, configuration),
-            )
-            observation.require_current()
-            deadline.remaining()
-            stack.close()
-            # Final local checks A, before any write.
+            selection = None
+            if hint is not None:
+                selection = staging.enter_context(
+                    StagedIndexEntry.selection_hint(
+                        configuration.index_root, hint[0], hint[1]
+                    )
+                )
+            # Every disk read, hash and closure check precedes the decision.
+            read_back_evidence_objects(store, prepared.objects)
+            staged.read_back()
+            if selection is not None:
+                selection.read_back()
             _owned_local_checks(
                 observation,
                 configuration,
@@ -1164,121 +1362,90 @@ def produce_development_evidence(
                 residual_gate,
                 key_purpose_gate,
             )
-            for reference, content in prepared.objects:
-                verify_evidence_bytes(reference, content)
-            checked = recheck_retained_evidence_graph(
+            # After every callback and hash: the held entry directories must
+            # still be the ones readers resolve through the same ancestors.
+            staged.require_discoverable()
+            if selection is not None:
+                selection.require_discoverable()
+            # Final decision: one clock sample, pure held trust and retention,
+            # the deadline, then the owned renames and nothing else. The
+            # hint (an untrusted pointer) is renamed first, so the index
+            # entry stays the last effect; a hint without its entry is a
+            # consumer miss (RUN), never a SKIP.
+            recheck_retained_evidence_graph(
                 checked,
                 requirements=prepared.requirements,
                 policy=policy,
                 state=_state(clock, configuration),
             )
+            # ADR 0081: an observation that names a publication guard (only
+            # the composed operation's P_C) has it run HERE, after every
+            # mutable callback, gate and trust recheck and immediately before
+            # the original final deadline and the single rename, so an
+            # already-mixed composition is never published. None for C_R.
+            guard = getattr(observation, "publication_guard", None)
+            if guard is not None:
+                guard()
             deadline.remaining()
-            store = commit_evidence_objects(configuration.store_root, prepared.objects)
-            plan = pin_plan_identity(documents.pin)
-            with ExitStack() as staging:
-                staged = staging.enter_context(
-                    StagedIndexEntry(
-                        configuration.index_root,
-                        documents.pin.identity,
-                        plan,
-                        prepared.entry.to_bytes(),
-                    )
-                )
-                selection = None
-                if hint is not None:
-                    selection = staging.enter_context(
-                        StagedIndexEntry.selection_hint(
-                            configuration.index_root, hint[0], hint[1]
-                        )
-                    )
-                # Every disk read, hash and closure check precedes the decision.
-                read_back_evidence_objects(store, prepared.objects)
-                staged.read_back()
-                if selection is not None:
-                    selection.read_back()
-                _owned_local_checks(
-                    observation,
-                    configuration,
-                    documents,
-                    residual_gate,
-                    key_purpose_gate,
-                )
-                # After every callback and hash: the held entry directories must
-                # still be the ones readers resolve through the same ancestors.
-                staged.require_discoverable()
-                if selection is not None:
-                    selection.require_discoverable()
-                # Final decision: one clock sample, pure held trust and retention,
-                # the deadline, then the owned renames and nothing else. The
-                # hint (an untrusted pointer) is renamed first, so the index
-                # entry stays the last effect; a hint without its entry is a
-                # consumer miss (RUN), never a SKIP.
-                recheck_retained_evidence_graph(
-                    checked,
-                    requirements=prepared.requirements,
-                    policy=policy,
-                    state=_state(clock, configuration),
-                )
-                deadline.remaining()
-                if selection is not None:
-                    selection.publish()
-                staged.publish()
-            production = DevelopmentEvidenceProduction(
-                True,
-                None,
-                observation.result,
+            if selection is not None:
+                selection.publish()
+            staged.publish()
+        production = DevelopmentEvidenceProduction(
+            True,
+            None,
+            observation.result,
+            documents,
+            prepared.entry,
+            selection=None if hint is None else hint[0],
+            currentness="current",
+        )
+    except BaseException as exc:
+        if not isinstance(exc, Exception) or not _expected(exc):
+            # The primary error propagates; cleanup failures are notes.
+            _release_under(exc, *held)
+            raise
+        production = DevelopmentEvidenceProduction(
+            False,
+            _code(exc),
+            None if observation is None else observation.result,
+            documents,
+        )
+        try:
+            currentness = _final_currentness(
+                observation,
                 documents,
-                prepared.entry,
-                selection=None if hint is None else hint[0],
-                currentness="current",
+                deadline if type(deadline) is DevelopmentEvidenceDeadline else None,
             )
-        except BaseException as exc:
-            if not isinstance(exc, Exception) or not _expected(exc):
-                # The primary error propagates; cleanup failures are notes.
-                _release_under(exc, stack, operation)
-                raise
-            production = DevelopmentEvidenceProduction(
-                False,
-                _code(exc),
-                None if observation is None else observation.result,
-                documents,
-            )
-            try:
-                currentness = _final_currentness(
-                    observation,
-                    documents,
-                    deadline if type(deadline) is DevelopmentEvidenceDeadline else None,
-                )
-            except BaseException as check:
-                # F1: an interrupt or exit in the owned check still releases
-                # the pass and the observation's held state, then propagates.
-                # F2: an unexpected error is never swallowed; the outcome
-                # decided before it is kept as a note.
-                _release_under(check, stack, operation)
-                _keep_outcome(
-                    check,
-                    production,
-                    f"published=False reason={production.reason} "
-                    f"result={production.result!r} currentness=unchecked",
-                )
-                raise
-            production = replace(production, currentness=currentness)
-        # The pass (if still open) closes first, then the bound observation's
-        # held state is released. Every step runs; the outcome stays truthful.
-        failure = _release(stack, operation)
-        if failure is None:
-            return production
-        if not isinstance(failure, Exception) or (
-            not production.published and not _expected(failure)
-        ):
+        except BaseException as check:
+            # F1: an interrupt or exit in the owned check still releases
+            # the pass and the observation's held state, then propagates.
+            # F2: an unexpected error is never swallowed; the outcome
+            # decided before it is kept as a note.
+            _release_under(check, *held)
             _keep_outcome(
-                failure,
+                check,
                 production,
-                f"published={production.published} reason={production.reason} "
-                f"result={production.result!r}",
+                f"published=False reason={production.reason} "
+                f"result={production.result!r} currentness=unchecked",
             )
-            raise failure
-        return replace(production, cleanup=_code(failure))
+            raise
+        production = replace(production, currentness=currentness)
+    # The pass (if still open) closes first, then the bound observation's
+    # held state is released. Every step runs; the outcome stays truthful.
+    failure = _release(*held)
+    if failure is None:
+        return production
+    if not isinstance(failure, Exception) or (
+        not production.published and not _expected(failure)
+    ):
+        _keep_outcome(
+            failure,
+            production,
+            f"published={production.published} reason={production.reason} "
+            f"result={production.result!r}",
+        )
+        raise failure
+    return replace(production, cleanup=_code(failure))
 
 
 def _locator_hint(envelope: bytes) -> EvidenceLocator:
@@ -1307,7 +1474,9 @@ class _ConsumptionSession:
         load_configuration: Callable[..., HeldDevelopmentEvidenceConfiguration | None],
         residual_gate: ResidualGate,
         key_purpose_gate: KeyPurposeGate,
+        shape: ConsumerPinShape = ROADMAP_PIN_SHAPE,
     ):
+        self._shape = shape
         self._key_purpose_gate = key_purpose_gate
         self._stack = stack
         self._operation = stack if operation is None else operation
@@ -1333,7 +1502,7 @@ class _ConsumptionSession:
         handoff = self._stack.enter_context(outer_observation_pass())
         self._operation.callback(handoff.retire)
         self.observation = self._observe(self._deadline, handoff)
-        self.documents = _require_documents(self.observation.documents)
+        self.documents = _require_documents(self.observation.documents, self._shape)
         self._deadline.remaining()
         return self.documents.pin
 
@@ -1570,6 +1739,7 @@ def _decide_once(
     residual_gate,
     deadline,
     key_purpose_gate,
+    shape: ConsumerPinShape = ROADMAP_PIN_SHAPE,
 ) -> DevelopmentEvidenceDecision:
     markers = _fresh_marker_store()
     deadline = _operation_deadline(deadline, monotonic)
@@ -1586,6 +1756,7 @@ def _decide_once(
         load_configuration=load_configuration,
         residual_gate=residual_gate,
         key_purpose_gate=key_purpose_gate,
+        shape=shape,
     )
     try:
         pin = session.open()
@@ -1618,6 +1789,82 @@ def _decide_once(
             "development_evidence.resume_refused",
         )
     return DevelopmentEvidenceDecision(DispatchAction.RUN, scheduled, None)
+
+
+def decide_in_operation(
+    *,
+    shape: ConsumerPinShape,
+    stack: ExitStack,
+    operation: ExitStack,
+    observe: BoundUnitObserver,
+    project_id: str,
+    project_root: Path,
+    configuration_path: Path | None,
+    clock: Callable[[], float],
+    monotonic: Callable[[], float],
+    load_configuration: Callable[..., HeldDevelopmentEvidenceConfiguration | None],
+    deadline: DevelopmentEvidenceDeadline,
+) -> DevelopmentEvidenceDecision:
+    """ONE participant decision of a composed operation (ADR 0081, inactive).
+
+    Only inside the ``_exclusive`` scope the composed operation holds, through
+    the same ``_ConsumptionSession``. The gates are ALWAYS this owner's
+    production gates, looked up at call time: no caller can pass one. The
+    caller owns ``stack`` (the session pass) and ``operation`` (the held
+    observation state) and releases them.
+    """
+    if _ACTIVE.get() is not True:
+        raise DevelopmentEvidenceUnknown("context_not_quiescent")
+    return _decide_once(
+        stack=stack,
+        operation=operation,
+        project_id=project_id,
+        project_root=project_root,
+        observe=observe,
+        configuration_path=configuration_path,
+        clock=clock,
+        monotonic=monotonic,
+        load_configuration=load_configuration,
+        residual_gate=production_residual_gate,
+        deadline=deadline,
+        key_purpose_gate=production_key_purpose_gate,
+        shape=shape,
+    )
+
+
+def produce_in_operation(
+    *,
+    shape: ConsumerPinShape,
+    operation: ExitStack | None,
+    run_unit: BoundUnitObserver,
+    project_id: str,
+    project_root: Path,
+    configuration_path: Path | None,
+    clock: Callable[[], float],
+    monotonic: Callable[[], float],
+    revision: Callable[[Path, DevelopmentEvidenceDeadline], str],
+    load_configuration: Callable[..., HeldDevelopmentEvidenceConfiguration | None],
+    deadline: DevelopmentEvidenceDeadline,
+) -> DevelopmentEvidenceProduction:
+    """ONE participant run of a composed operation, with the production gates."""
+    return _produce_in_operation(
+        shape=shape,
+        operation=operation,
+        project_id=project_id,
+        project_root=project_root,
+        run_unit=run_unit,
+        configuration_path=configuration_path,
+        clock=clock,
+        monotonic=monotonic,
+        revision=revision,
+        load_configuration=load_configuration,
+        residual_gate=production_residual_gate,
+        deadline=deadline,
+        key_purpose_gate=production_key_purpose_gate,
+    )
+
+
+composed_operation = _exclusive
 
 
 @dataclass(frozen=True, slots=True)
@@ -1689,6 +1936,11 @@ __all__ = [
     "NATIVE_POLICY_MISMATCH_RESIDUAL",
     "NATIVE_RESIDUALS_PENDING_REVIEW",
     "REUSE_RESIDUALS_PENDING_REVIEW",
+    "COMPOSITION_PIN_SHAPE",
+    "DOCUMENTATION_PIN_SHAPE",
+    "REGISTERED_PIN_SHAPES",
+    "ROADMAP_PIN_SHAPE",
+    "ConsumerPinShape",
     "UNIT_COORDINATE",
     "UNIT_PIPELINE",
     "BoundUnitDocuments",

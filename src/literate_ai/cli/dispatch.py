@@ -2447,6 +2447,13 @@ def _parser() -> JsonArgumentParser:
         action="store_true",
         help="atomically record the exact validated authority-review marker",
     )
+    project_documentation_review.add_argument(
+        "--purpose",
+        default=None,
+        metavar="PURPOSE",
+        help="operation purpose: release-fresh or development; release-fresh "
+        "from the argument, LITAI_OPERATION_PURPOSE or CI always dominates",
+    )
     project_peer_work = project_commands.add_parser(
         "peer-work",
         help="survey, mark, or safely collect peer branches and worktrees",

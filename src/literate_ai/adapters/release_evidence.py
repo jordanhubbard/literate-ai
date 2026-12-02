@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -452,6 +453,148 @@ class ReleaseSignerIsolation:
 
     def require_unchanged(self) -> None:
         self._closure.require_unchanged()
+
+
+_DELEGATION_KEY = object()
+# id -> (the ORIGINAL issued delegation, its facts snapshotted at capture). An
+# entry is removed when the issuing operation closes the delegation.
+_DELEGATIONS: dict[int, tuple[object, tuple]] = {}
+
+
+def _delegation_facts(delegation) -> tuple:
+    """EVERY admission fact, snapshotted at issue and compared at each use."""
+
+    isolation = delegation._isolation
+    return (
+        type(isolation) is ReleaseSignerIsolation,
+        frozenset(isolation.public_keys),
+        id(isolation),
+        id(isolation._closure),
+        str(delegation._root),
+        id(delegation._scope),
+        delegation._pid,
+        delegation._thread,
+    )
+
+
+def _operation_scope_type():
+    from .documentation_composition import OperationResourceScope
+
+    return OperationResourceScope
+
+
+def _require_genuine_live_scope(scope) -> None:
+    """The scope must be a genuine composed-operation scope and the LIVE one
+    of this execution context, checked through its class's own method (never
+    a stored or caller-supplied callable)."""
+
+    from .documentation_composition import _ACTIVE_SCOPE
+
+    kind = _operation_scope_type()
+    if type(scope) is not kind or _ACTIVE_SCOPE.get() is not scope:
+        raise ValueError("release isolation delegation outside its operation")
+    kind._require_live(scope)
+
+
+class DelegatedReleaseSignerIsolation:
+    """ONE operation's release-signer isolation, delegated to its other loads.
+
+    ADR 0081 (composed operation only). Issued ONLY by
+    :func:`delegate_release_signer_isolation`, which captures a fresh
+    :class:`ReleaseSignerIsolation` for exactly one project root. Admission
+    follows the original-owner pattern: the EXACT issued object, its key, root
+    and closure facts snapshotted at capture, the process and thread that
+    captured it, and the issuing operation's GENUINE live scope (checked
+    through the scope class's own method, never a stored callable). Copies,
+    serialization, attribute changes, caller-constructed or closed delegations
+    are refused. Standalone
+    configuration loads never use this; they capture their own isolation.
+    """
+
+    __slots__ = ("_isolation", "_root", "_scope", "_pid", "_thread")
+
+    def __init__(self, key, isolation, root: Path, scope) -> None:
+        if key is not _DELEGATION_KEY:
+            raise TypeError("a delegated release isolation is issued by its owner")
+        if type(isolation) is not ReleaseSignerIsolation:
+            raise TypeError("a delegated release isolation needs its capture")
+        object.__setattr__(self, "_isolation", isolation)
+        object.__setattr__(self, "_root", Path(os.path.abspath(root)))
+        object.__setattr__(self, "_scope", scope)
+        object.__setattr__(self, "_pid", os.getpid())
+        object.__setattr__(self, "_thread", threading.get_ident())
+        _DELEGATIONS[id(self)] = (self, _delegation_facts(self))
+
+    def __setattr__(self, _name, _value):
+        raise TypeError("a delegated release isolation is immutable")
+
+    def __delattr__(self, _name):
+        raise TypeError("a delegated release isolation is immutable")
+
+    def __copy__(self):
+        raise TypeError("a delegated release isolation cannot be copied")
+
+    def __deepcopy__(self, memo):
+        raise TypeError("a delegated release isolation cannot be copied")
+
+    def __reduce__(self):
+        raise TypeError("a delegated release isolation cannot be serialized")
+
+    def admit(self, root: Path) -> frozenset[bytes]:
+        """The SNAPSHOTTED release signer keys, only for the live original.
+
+        Pure in-memory checks: no file is opened. Raises ``ValueError``.
+        """
+
+        entry = _DELEGATIONS.get(id(self))
+        if entry is None or entry[0] is not self:
+            raise ValueError("release isolation delegation not issued or closed")
+        if _delegation_facts(self) != entry[1]:
+            raise ValueError("release isolation delegation altered")
+        if entry[1][6] != os.getpid() or entry[1][7] != threading.get_ident():
+            raise ValueError("release isolation delegation used elsewhere")
+        try:
+            _require_genuine_live_scope(self._scope)
+        except Exception as exc:  # noqa: BLE001 - any refusal is not live
+            raise ValueError("release isolation delegation not live") from exc
+        if self._root != Path(os.path.abspath(root)):
+            raise ValueError("release isolation delegation for another project")
+        return entry[1][1]
+
+    def readmit(self) -> frozenset[bytes]:
+        """Re-admit for the root it was issued for (in memory; no file)."""
+
+        return self.admit(self._root)
+
+    def require_unchanged(self) -> None:
+        """Admit, re-observe the captured release inputs, admit again."""
+
+        self.admit(self._root)
+        self._isolation.require_unchanged()
+        self.admit(self._root)
+
+    def close(self) -> None:
+        """Retire the delegation; every later admission refuses."""
+
+        entry = _DELEGATIONS.get(id(self))
+        if entry is not None and entry[0] is self:
+            del _DELEGATIONS[id(self)]
+
+
+def delegate_release_signer_isolation(
+    root: Path, *, scope
+) -> DelegatedReleaseSignerIsolation:
+    """Capture the isolation ONCE and issue it to the LIVE composed operation
+    whose genuine ``OperationResourceScope`` is ``scope``."""
+
+    try:
+        _require_genuine_live_scope(scope)
+    except Exception as exc:  # noqa: BLE001 - only a live genuine scope
+        raise ValueError("release isolation delegation outside its operation") from exc
+    root = Path(os.path.abspath(root))
+    return DelegatedReleaseSignerIsolation(
+        _DELEGATION_KEY, capture_release_signer_isolation(root), root, scope
+    )
 
 
 def capture_release_signer_isolation(root: Path) -> ReleaseSignerIsolation:

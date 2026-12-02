@@ -171,8 +171,11 @@ its bounded-retry runner are withdrawn. All nine rows stay open.
       (row 6).
     - No release acceptance owner yet checks that a passing `installed/e2e`
       subject equals the release candidate commit; that remains required.
-    - Windows has no installed-e2e run: neither `scripts/windows_release_gate.py`
-      nor the Windows CI job invokes it (row 8).
+    - Windows wiring (row 8, source only): `installed-e2e` is now the last
+      reviewed E4 gate (`WINDOWS_RELEASE_GATES`) and step of
+      `scripts/windows_release_gate.py`, and the `windows-gates` CI job runs it
+      after the wheel check, each with `--require-clean-source`. No native
+      Windows run has exercised it yet.
     - Qualified development reuse still needs a real bounded consumer through the
       shared dispatch owner (rows 1 and 3).
     - Cost: hosted CI never cached `_build`, so it already ran this gate fresh.
@@ -183,6 +186,12 @@ its bounded-retry runner are withdrawn. All nine rows stay open.
   composition membership. Permutation controls cover nested, deep and diamond
   compositions, including the reviewer's outer-first probe. No real lifecycle
   consumer builds composition pins yet.
+  [ADR 0081](../decisions/0081-covered-semantic-composition.md) proposes the
+  first composition of covered participants: the roadmap unit and a new
+  documentation-graph unit, reached only through `litai project
+  documentation-review`. Review accepted the direction. The graph-core
+  extraction, the held listing port and the fresh-only unit are built. Reuse
+  is not approved, all six pieces remain required, and it closes nothing.
 - **Native, Standard and CI adoption (open).** Only the gate and Python runners
   consult the dispatch service.
 - **Generation trigger (contract only).** Only admitted pins and the compositions
@@ -216,11 +225,35 @@ its bounded-retry runner are withdrawn. All nine rows stay open.
   progress marker and schedules every step. It never resumes to an empty
   remainder and never mints a receipt. A receipt that is absent leaves ordinary
   diagnostic marker resume unchanged; that resume is not qualification.
-- **Mutation and concurrency (open).** No consumer lock and no closing input
-  check remain. Without a coverage contract, a mixed candidate cannot be
-  detected; the generic runners therefore never reuse results or clear debt.
-- **Infrastructure retry (open).** There is no retry. A retry needs an owning
-  producer, plus a record bound to the job, the attempt, a runner nonce and the
-  producer identity.
+- **Mutation and concurrency (open; limited guard implemented).** The gate and
+  Python runners now hold one cross-process consumer lock on their checkpoint
+  state for the whole run (`literate_ai.gate_attempts.checkpoint_consumer`); a
+  second consumer or a `--reset` refuses with status 75 instead of interleaving
+  its writes. A closing source check compares the Git subject (HEAD, status and
+  the bytes of every changed or untracked path, read without following links or
+  blocking) before and after the run. A change fails the run as
+  `changed-during-run`; an observation error is `unknown` and also fails, never
+  a match. This guard is Git-scoped: inputs outside Git and a change reverted
+  during the run stay unseen, so it is not coverage for any reusable pipeline,
+  and the generic runners still never reuse results or clear debt.
+- **Infrastructure retry (open; bounded retry implemented).** Only an owning
+  producer may classify an attempt as infrastructure, by raising
+  `InfrastructureFailure` before any gate work. Today the one producer is the
+  Make gate spawn: a transient spawn errno (EAGAIN, ENOMEM, EMFILE, ENFILE,
+  ETXTBSY), typed by the evidence ledger as `ProcessSpawnError`. `run_gates`
+  retries such an attempt at most once. A gate's exit status is an assertion
+  outcome and is never retried. Every attempt is retained in the ledger and in
+  `<state>.attempts.jsonl`, bound to the job, the attempt, a fresh runner nonce
+  and the producer; exhaustion returns status 75.
+- **Source callers (reconciled 2026-11-30).** Parts of this section predate
+  current source. A bounded consumer exists for the roadmap unit
+  (`scripts/check_roadmap_dependencies.py` opt-in route to
+  `run_or_reuse_roadmap_unit`). `litai generate --admit --rebuild-after-admit`
+  builds composition pins and real `AdmissionEvent`s
+  (`adapters/admitted_source_dispatch.py`), still with no trust, so every node
+  rebuilds. Standard and sample-conformance producers emit `TestedPinBinding`,
+  and the package/release path re-authenticates it
+  (`publication/standard_project.py`, `adapters/release_conformance.py`). None
+  of this closes a row.
 - **Installed/native qualification and measurement (open).** These need the
   frozen candidate.

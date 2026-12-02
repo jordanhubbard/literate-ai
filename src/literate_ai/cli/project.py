@@ -1685,12 +1685,51 @@ def parent_readme_from_args(args) -> dict[str, Any]:
 
 
 def documentation_review_from_args(args) -> dict[str, Any]:
-    """Calculate or atomically record the validated current review marker."""
+    """Calculate or atomically record the validated current review marker.
 
+    The operation purpose (ADR 0081) is resolved, reconciled with the
+    environment nested calls inherit, and propagated before any validation
+    runs. The reconciled value decides the route; every route is canonical
+    while no composition profile is reviewed.
+    """
+
+    from literate_ai.adapters.documentation_authority_run import (
+        configured_composition_profile,
+        production_composed_runner,
+    )
+    from literate_ai.adapters.documentation_composition import (
+        documentation_review_route,
+    )
+    from literate_ai.operation_purpose import (
+        OperationPurposeError,
+        propagate_operation_purpose,
+        resolve_operation_purpose,
+    )
+
+    try:
+        purpose = resolve_operation_purpose(getattr(args, "purpose", None))
+        purpose = propagate_operation_purpose(purpose)
+    except OperationPurposeError as exc:
+        raise CliFailure("project.operation_purpose_invalid", str(exc)) from exc
+    route = documentation_review_route(
+        purpose, profile_hint=configured_composition_profile
+    )
+    # ONE operation deadline, created at route entry, for every composed phase.
+    composed = production_composed_runner() if route.composed else None
+    if composed is not None and getattr(args, "record", False):
+        raise CliFailure(
+            "project.documentation_composition_unavailable",
+            "recording authority stays canonical; refusing the composed route",
+        )
     try:
         selected = Path(args.path)
         if not getattr(args, "record", False):
-            review = FilesystemProjectValidationAdapter().documentation_review(selected)
+            adapter = FilesystemProjectValidationAdapter()
+            review = (
+                adapter.documentation_review(selected)
+                if composed is None
+                else adapter.documentation_review(selected, composed=composed)
+            )
             if (
                 getattr(args, "require_current", False)
                 and review.get("state") != "current"

@@ -3,8 +3,9 @@
 A REAL mediated producer publishes REAL signed evidence (private key, store and
 index) through the unchanged S4c producer. The zero-child consumer then decides
 through the unchanged S4c consumer: graph verification, retention, final
-currentness. SKIP is reached only through the explicit TEST-only gates; the
-production gates MISS (RUN).
+currentness. The production residual gate MISSes (RUN) whenever any residual
+is open; it reaches SKIP only for the listed reviewed D71 profile with every
+closure held (ADR 0078 D71). The key-purpose gate stays the TEST gate here.
 
 The zero-spawn proof runs the complete consumer in a separate process that,
 before importing any selection code, verifies it is a single task, sets
@@ -587,11 +588,33 @@ class ZeroChildConsumerTests(_SignedFixture):
         self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
         self.assertEqual(decision.scheduled.pin, production.documents.pin)
         self.assertEqual(decision.scheduled.receipt, production.documents.receipt)
-        # The production gates: never a SKIP.
+        # D71 (ADR 0078; contracts/mediated_consumer_closure.py): for the
+        # LISTED reviewed profile with no unbound execution input, a re-deriving
+        # per-subject closure and the validated kernel attestation, the
+        # production residual gate drops the consumer-subject barrier, so this
+        # exact fully closed fixture reaches SKIP. The key-purpose gate stays
+        # the TEST gate here; no operator key or configuration is involved.
+        with (
+            mock.patch.object(subprocess, "Popen", side_effect=AssertionError("spawn")),
+            mock.patch.object(os, "fork", side_effect=AssertionError("fork")),
+        ):
+            decision = decide_development_evidence(
+                observe=observer, **self.common(residual_gate=production_residual_gate)
+            )
+        self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
+        # Any open residual on top of the production gate: RUN, and the gate
+        # was actually consulted (not a configuration refusal before it).
+        consulted = []
+
+        def open_gate(documents):
+            consulted.append(documents)
+            return production_residual_gate(documents) | {"open-residual"}
+
         decision = decide_development_evidence(
-            observe=observer, **self.common(residual_gate=production_residual_gate)
+            observe=observer, **self.common(residual_gate=open_gate)
         )
         self.assertIs(decision.action, DispatchAction.RUN)
+        self.assertTrue(consulted, decision.reason)
 
     def test_every_drift_misses(self) -> None:
         production = self.produce()
@@ -703,24 +726,54 @@ class ProductionHintWriterTests(_SignedFixture):
         self.assertEqual(refused.reason, "development_evidence.residual_open")
         self.assertIsNone(refused.selection)
         self.assertFalse((self.inputs.index_root / "selection").exists())
-        # A real hint, entry and signed graph exist; each open residual MISSes.
+        # A real hint, entry and signed graph exist under the LISTED reviewed
+        # closure, so the trust scope stays consistent and every gate below is
+        # actually consulted (the closure list is folded into the mediated C;
+        # patching it here would refuse before any gate, proving nothing).
         unlisted.stop()
         self.produce()
-        unlisted.start()
         observer = self.observer()
         for name, gate in {
-            "production": production_residual_gate,
             "one open residual": lambda _documents: frozenset({"one"}),
             "consumer subject only": lambda documents: (
                 frozenset(documents.open_residuals)
                 & {selection.CONSUMER_SUBJECT_RESIDUAL}
             ),
+            "production plus an open residual": lambda documents: (
+                production_residual_gate(documents) | {"open-residual"}
+            ),
         }.items():
             with self.subTest(gate=name):
+                consulted = []
+
+                def recording(documents, gate=gate, consulted=consulted):
+                    consulted.append(documents)
+                    return gate(documents)
+
                 decision = decide_development_evidence(
-                    observe=observer, **self.common(residual_gate=gate)
+                    observe=observer, **self.common(residual_gate=recording)
                 )
                 self.assertIs(decision.action, DispatchAction.RUN)
+                self.assertTrue(consulted, decision.reason)
+                if name == "consumer subject only":
+                    self.assertIn(
+                        selection.CONSUMER_SUBJECT_RESIDUAL,
+                        consulted[-1].open_residuals,
+                    )
+        documents = consulted[-1]
+        # An UNLISTED profile keeps the consumer-subject barrier on the same
+        # real documents (D71 applies to listed profiles only).
+        with mock.patch.object(closure, "CONSUMER_INPUT_CLOSURES", ()):
+            self.assertIn(
+                selection.CONSUMER_SUBJECT_RESIDUAL,
+                production_residual_gate(documents),
+            )
+        # D71 positive: the listed, fully closed profile under the production
+        # residual gate reaches SKIP.
+        decision = decide_development_evidence(
+            observe=observer, **self.common(residual_gate=production_residual_gate)
+        )
+        self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
         # The same evidence with every residual closed by the TEST gate: SKIP.
         decision = decide_development_evidence(observe=observer, **self.common())
         self.assertIs(decision.action, DispatchAction.SKIP, decision.reason)
@@ -1942,7 +1995,10 @@ _HARNESS = textwrap.dedent(
         from literate_ai.adapters.mediated_input_selection import MediatedInputObserver
         from literate_ai.adapters.user_paths import UserPaths
         gate = (lambda _v: frozenset())
-        residual = production_residual_gate if spec["gates"] == "production" else gate
+        residual = {
+            "production": production_residual_gate,
+            "open": lambda v: production_residual_gate(v) | {"open-residual"},
+        }.get(spec["gates"], gate)
         paths = UserPaths(spec["config_root"], spec["state_root"])
         with mock.patch.object(c, "resolve_user_paths", return_value=paths):
             decision = decide_development_evidence(
@@ -2043,7 +2099,14 @@ class KernelZeroSpawnProofTests(_SignedFixture):
         lines = hit.stdout.splitlines()
         self.assertEqual(lines[0], "FILTER-READY")
         self.assertIn("DECISION skip None", lines)
-        miss = self.harness("consumer", filtered=True, gates="production")
+        # D71 positive under the SAME filter: the listed, fully closed profile
+        # reaches SKIP through the production residual gate.
+        closed = self.harness("consumer", filtered=True, gates="production")
+        self.assertEqual(closed.returncode, 0, closed.stdout + closed.stderr[-3000:])
+        self.assertEqual(closed.stdout.splitlines()[0], "FILTER-READY")
+        self.assertIn("DECISION skip None", closed.stdout.splitlines())
+        # Any open residual on top of it: RUN, under the same filter.
+        miss = self.harness("consumer", filtered=True, gates="open")
         self.assertEqual(miss.returncode, 0, miss.stdout + miss.stderr[-3000:])
         self.assertTrue(
             any(line.startswith("DECISION run") for line in miss.stdout.splitlines()),

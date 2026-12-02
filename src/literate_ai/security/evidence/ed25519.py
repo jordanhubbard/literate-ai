@@ -8,6 +8,8 @@ receipt: subject, context, validity, revocation and retention policy are separat
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 from cryptography.exceptions import InvalidSignature
@@ -18,6 +20,19 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 from .dsse import MAX_SIGNATURES, DsseEnvelope, DsseError, DsseSignature
 from .dsse import preauthentication_bytes as _pae
+
+# Observation only (ADR 0081 driver ledger): an operation may count the ACTUAL
+# signature and verification operations made in its own execution context. It
+# never changes a result, and it is unset everywhere else.
+SIGNATURE_METER: ContextVar[Callable[[str], None] | None] = ContextVar(
+    "literate_ai_signature_meter", default=None
+)
+
+
+def _meter(kind: str) -> None:
+    meter = SIGNATURE_METER.get()
+    if meter is not None:
+        meter(kind)
 
 
 def _key_identity(public_key: bytes) -> str:
@@ -42,6 +57,7 @@ class Ed25519EvidenceSigner:
 
     def sign(self, payload_type: str, payload: bytes) -> DsseEnvelope:
         signed = self._key.sign(_pae(payload_type, payload))
+        _meter("sign")
         return DsseEnvelope(
             payload_type, payload, (DsseSignature(signed, self.key_identity),)
         )
@@ -96,6 +112,7 @@ def verify_ed25519_envelope(
     for raw_key in keys:
         public_key = Ed25519PublicKey.from_public_bytes(raw_key)
         for signature in envelope.signatures:
+            _meter("verify")
             try:
                 public_key.verify(signature.signature, message)
             except InvalidSignature:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -354,3 +355,219 @@ class DevelopmentEvidenceConfigurationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DelegatedReleaseIsolationTests(unittest.TestCase):
+    """ADR 0081: the composed operation's ONE release-signer isolation,
+    delegated to its other configuration loads under original-owner admission
+    (Codex counters codex-r2-delegated-release-isolation-counter.json and
+    codex-r2-release-isolation-initial-repair-replay.json). Fixed PUBLIC TEST
+    seed only; no signing, no activation."""
+
+    def setUp(self):
+        from literate_ai.adapters import documentation_composition as composition
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.inputs = DevelopmentEvidenceInputs(
+            Path(temporary.name), workflow=_WORKFLOW, target=_TARGET
+        )
+        self.root = self.inputs.project_root
+        self.other = Ed25519EvidenceSigner(bytes(range(5, 37))).public_key
+        self.composition = composition
+
+    def scope(self):
+        scope = self.composition.OperationResourceScope(
+            ledger=self.composition.IoLedger()
+        )
+        scope.__enter__()
+        self.addCleanup(scope.release)
+        return scope
+
+    def delegate(self, scope):
+        from literate_ai.adapters.release_evidence import (
+            delegate_release_signer_isolation,
+        )
+
+        return delegate_release_signer_isolation(self.root, scope=scope)
+
+    def refused(self, delegation, code="release_isolation_invalid"):
+        with self.assertRaises(DevelopmentEvidenceConfigurationError) as raised:
+            self.inputs.load("consumer", release_isolation=delegation)
+        self.assertEqual(raised.exception.code, "development_evidence." + code)
+
+    def test_absent_delegation_is_the_standalone_isolation(self):
+        write_release_policy(self.root, (self.inputs.signer.public_key,))
+        with self.assertRaises(DevelopmentEvidenceConfigurationError) as raised:
+            self.inputs.load("consumer")
+        self.assertEqual(
+            raised.exception.code, "development_evidence.release_key_reused"
+        )
+
+    def test_the_delegated_original_still_refuses_a_reused_key(self):
+        write_release_policy(self.root, (self.inputs.signer.public_key,))
+        delegation = self.delegate(self.scope())
+        self.refused(delegation, "release_key_reused")
+
+    def test_mutated_snapshot_facts_are_refused(self):
+        write_release_policy(self.root, (self.inputs.signer.public_key,))
+        scope = self.scope()
+        cases = {
+            "public_keys": lambda d: setattr(d._isolation, "public_keys", frozenset()),
+            "isolation": lambda d: object.__setattr__(
+                d,
+                "_isolation",
+                type(d._isolation)(frozenset(), d._isolation.closure),
+            ),
+            "root": lambda d: object.__setattr__(d, "_root", Path("/")),
+            "pid": lambda d: object.__setattr__(d, "_pid", d._pid + 1),
+            "thread": lambda d: object.__setattr__(d, "_thread", d._thread + 1),
+            # a replaced liveness owner: another (foreign) scope object
+            "scope": lambda d: object.__setattr__(
+                d,
+                "_scope",
+                self.composition.OperationResourceScope(
+                    ledger=self.composition.IoLedger()
+                ),
+            ),
+        }
+        for name, mutate in cases.items():
+            with self.subTest(mutated=name):
+                delegation = self.delegate(scope)
+                mutate(delegation)
+                self.refused(delegation)
+                delegation.close()
+
+    def test_attributes_copies_and_serialization_are_refused(self):
+        import copy
+        import pickle
+
+        delegation = self.delegate(self.scope())
+        for attempt in (
+            lambda: setattr(delegation, "_scope", None),
+            lambda: delattr(delegation, "_root"),
+            lambda: copy.copy(delegation),
+            lambda: copy.deepcopy(delegation),
+            lambda: pickle.dumps(delegation),
+        ):
+            with self.subTest(attempt=attempt), self.assertRaises(TypeError):
+                attempt()
+
+    def test_caller_constructed_and_raw_isolations_are_refused(self):
+        from literate_ai.adapters import release_evidence
+
+        write_release_policy(self.root, (self.inputs.signer.public_key,))
+        scope = self.scope()
+        raw = release_evidence.capture_release_signer_isolation(self.root)
+        self.refused(raw)
+        with self.assertRaises(TypeError):
+            release_evidence.DelegatedReleaseSignerIsolation(
+                object(), raw, self.root, scope
+            )
+        forged = object.__new__(release_evidence.DelegatedReleaseSignerIsolation)
+        for name, value in (
+            (
+                "_isolation",
+                release_evidence.ReleaseSignerIsolation(frozenset(), raw.closure),
+            ),
+            ("_root", self.root),
+            ("_scope", scope),
+            ("_pid", os.getpid()),
+            ("_thread", threading.get_ident()),
+        ):
+            object.__setattr__(forged, name, value)
+        self.refused(forged)
+
+    def test_an_arbitrary_liveness_callable_or_foreign_owner_cannot_issue(self):
+        scope = self.scope()
+        for owner in (lambda: None, scope._require_live, object()):
+            with self.subTest(owner=owner), self.assertRaises(ValueError):
+                self.delegate(owner)
+        # A genuine but NOT live scope (never entered) cannot issue either.
+        idle = self.composition.OperationResourceScope(
+            ledger=self.composition.IoLedger()
+        )
+        with self.assertRaises(ValueError):
+            self.delegate(idle)
+
+    def test_closed_or_foreign_operation_is_refused(self):
+        write_release_policy(self.root, (self.other,))
+        first = self.composition.OperationResourceScope(
+            ledger=self.composition.IoLedger()
+        )
+        first.__enter__()
+        delegation = self.delegate(first)
+        held = self.inputs.load("consumer", release_isolation=delegation)
+        self.assertIsNotNone(held)
+        first.release()
+        self.refused(delegation)
+        # Every trust use re-admits: the held configuration now refuses.
+        with self.assertRaises(DevelopmentEvidenceConfigurationError):
+            held.require_unchanged()
+        # A later, different live operation does not revive it.
+        self.scope()
+        self.refused(delegation)
+        with self.assertRaises(ValueError):
+            delegation.require_unchanged()
+
+    def test_retired_delegation_is_refused(self):
+        write_release_policy(self.root, (self.other,))
+        delegation = self.delegate(self.scope())
+        self.assertIsNotNone(self.inputs.load("consumer", release_isolation=delegation))
+        delegation.close()
+        self.refused(delegation)
+
+    def test_another_thread_or_process_is_refused(self):
+        write_release_policy(self.root, (self.other,))
+        delegation = self.delegate(self.scope())
+        seen = []
+
+        def use():
+            try:
+                delegation.readmit()
+                seen.append("admitted")
+            except ValueError:
+                seen.append("refused")
+
+        thread = threading.Thread(target=use)
+        thread.start()
+        thread.join(30)
+        self.assertEqual(seen, ["refused"])
+        read, write = os.pipe()
+        pid = os.fork()
+        if pid == 0:  # pragma: no cover - child
+            os.close(read)
+            try:
+                delegation.readmit()
+                os.write(write, b"admitted")
+            except ValueError:
+                os.write(write, b"refused")
+            os._exit(0)
+        os.close(write)
+        try:
+            result = os.read(read, 16)
+        finally:
+            os.close(read)
+            os.waitpid(pid, 0)
+        self.assertEqual(result, b"refused")
+
+    def test_delegated_load_holds_no_release_input(self):
+        """The delegated load opens nothing of the release inputs: the
+        operation holds and re-observes them."""
+        write_release_policy(self.root, (self.other,))
+        delegation = self.delegate(self.scope())
+        from literate_ai.adapters import operation_meter
+
+        operation_meter._install()
+        ledger = self.composition.IoLedger()
+        with operation_meter.charge(ledger, "documentation-graph", "selection"):
+            self.assertIsNotNone(
+                self.inputs.load("consumer", release_isolation=delegation)
+            )
+        touched = [
+            event.coordinate
+            for event in ledger.events
+            if event.kind in ("open", "list")
+            and event.coordinate.startswith(f"os:{self.root}")
+        ]
+        self.assertEqual(touched, [])
