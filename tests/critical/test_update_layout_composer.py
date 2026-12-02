@@ -113,6 +113,41 @@ class ComposerTests(unittest.TestCase):
         )
         self.assertFalse((self.root / "litai").exists())
 
+    def assert_metadata_only_residue(self, result):
+        """int21 (DESIGN 6.5) on THIS metadata-only fixture: the successor
+        owner is injected and moves no framework file, so the canonical
+        post-commit audit genuinely reports the legacy root framework files
+        the template placed. The committed update stays ``applied`` (never
+        compensated) and exits NONZERO; the residue is exactly the live
+        canonical audit, only pre-existing template members, and never the
+        root coordinate, the lock roots or the moved metadata record."""
+        from literate_ai.adapters.project_layout_planning import (
+            LEGACY_FRAMEWORK_FILES,
+        )
+
+        residue = result.get("post_commit_residue")
+        self.assertTrue(residue, result)
+        self.assertEqual(result["status"], "applied", result)
+        self.assertNotIn("compensation", result)
+        self.assertFalse(result["full_containment"], result)
+        self.assertIs(result["qualification"], False, result)
+        self.assertEqual(result["exit_status"], 1, result)
+        self.assertEqual(residue, list(composer.containment_audit(self.root)))
+        # EXACT: the legacy root framework files this metadata-only fixture
+        # leaves in place (the injected successor moves none), independent of
+        # the audit implementation.
+        self.assertEqual(
+            sorted(residue),
+            sorted(name for name in LEGACY_FRAMEWORK_FILES
+                   if os.path.lexists(self.root / name)),
+            result,
+        )
+        for name in residue:
+            self.assertTrue(os.path.lexists(self.template / name), name)
+        for name in (ROOT_COORDINATION, ".litai-locks", "literate.project.json"):
+            self.assertNotIn(name, residue)
+        self.assertTrue((self.root / "litai/literate.project.json").is_file())
+
     def test_legacy_plan_is_owner_planned_stable_and_writes_nothing(self):
         before = census(self.root)
         first = composer.plan_update_layout(self.root, _DECISIONS)
@@ -218,7 +253,7 @@ class ComposerTests(unittest.TestCase):
         plan = self.plan()
         result = self.apply(plan, audit=passing_audit)
         self.assertEqual(result["status"], "applied")
-        self.assertEqual(result["exit_status"], 0)
+        self.assert_metadata_only_residue(result)
         self.assertEqual(self.injected.calls, ["apply", "archive"])
         self.assertFalse(os.path.lexists(self.root / ROOT_COORDINATION))
         self.assertTrue(
@@ -410,7 +445,7 @@ class ComposerTests(unittest.TestCase):
             self.root, plan["update_plan_identity"], steps=self.steps
         )
         self.assertEqual(result["status"], "applied")
-        self.assertEqual(result["exit_status"], 0)
+        self.assert_metadata_only_residue(result)
         self.assertNotIn("compensate", self.injected.calls)
         self.assertFalse(os.path.lexists(self.root / ROOT_COORDINATION))
         # No recovery remains; this metadata-only fixture still has framework
