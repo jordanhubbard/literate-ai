@@ -55,6 +55,7 @@ from tests.conformance.support.sample_runner import (
     run_all,
     sample_harness_manifest,
     sample_harness_oracle,
+    sample_harness_root,
 )
 from tests.conformance.support.sample_runner import (
     main as sample_main,
@@ -73,6 +74,33 @@ from tests.conformance.support.standard_service_stack import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SAMPLES = REPO_ROOT / "samples"
 NATIVE_TOOLCHAIN_TEST_ENVIRONMENT = "LITERATE_AI_NATIVE_TOOLCHAIN_TESTS"
+
+PORTABLE_SAMPLE_IDS = {
+    "backend-base",
+    "containerized-log-tally",
+    "critical-path-scheduler",
+    "dependency-planner",
+    "durable-split-service",
+    "empty-cache-restart",
+    "flavor-matrix",
+    "frontend-base",
+    "full-stack-rust-js",
+    "generated-library",
+    "hello-component",
+    "javascript-ledger-workbench",
+    "loan-risk-gate",
+    "model-routing",
+    "multi-repository-component",
+    "playback-controller",
+    "publication-import",
+    "python-service-example",
+    "react-dashboard-example",
+    "regenerative-roundtrip",
+    "security-policies",
+    "self-hosting",
+    "service-stack",
+    "webmcp-page",
+}
 
 
 # Operator-ambient runtime capability values are a hostile tripwire: lifecycle
@@ -212,6 +240,32 @@ class NeutralSampleLadderTests(unittest.TestCase):
             ),
         ):
             sample_main(["--expected-platform", "linux"])
+
+    def test_sample_discovery_keeps_complete_platform_catalog(self):
+        platform_samples = {
+            "linux": {"linux-cgroup-budget"},
+            "macos": {"macos-launch-agent"},
+            "windows": {"windows-path-auditor"},
+            "freebsd": set(),
+        }
+        cuda_samples = {"cuda-vector-transform-cpp", "cuda-vector-transform-python"}
+        for platform, native_samples in platform_samples.items():
+            for cuda_available in (False, True):
+                with self.subTest(platform=platform, cuda=cuda_available):
+                    expected = PORTABLE_SAMPLE_IDS | native_samples
+                    if cuda_available:
+                        expected |= cuda_samples
+                    with mock.patch(
+                        "tests.conformance.support.sample_runner."
+                        "_host_supports_nvidia_cuda",
+                        return_value=cuda_available,
+                    ):
+                        selected = discover(SAMPLES, platform=platform)
+                    self.assertEqual({sample.name for sample in selected}, expected)
+                    self.assertEqual(
+                        sum(len(expected_variants(sample.name)) for sample in selected),
+                        27 + len(native_samples) + (2 if cuda_available else 0),
+                    )
 
     def test_freebsd_recipes_keep_native_flavor_and_exclude_foreign_samples(self):
         with mock.patch("sys.platform", "freebsd16"):
@@ -1063,6 +1117,34 @@ class NeutralSampleLadderTests(unittest.TestCase):
                         "portable-application-implementation",
                         *language_leaf_skills,
                     ]
+                elif item["sample_id"] == "backend-base":
+                    expected_skills = [
+                        "backend-application",
+                        "mcp-application",
+                        "portable-specification-planning",
+                        "python-service-application",
+                        build_skill,
+                        "portable-application-implementation",
+                        *language_leaf_skills,
+                    ]
+                elif item["sample_id"] == "frontend-base":
+                    expected_skills = [
+                        "frontend-application",
+                        "portable-specification-planning",
+                        build_skill,
+                        "portable-application-implementation",
+                        *language_leaf_skills,
+                    ]
+                elif item["sample_id"] == "webmcp-page":
+                    expected_skills = [
+                        "frontend-application",
+                        "mcp-application",
+                        "portable-specification-planning",
+                        "webmcp",
+                        build_skill,
+                        "portable-application-implementation",
+                        *language_leaf_skills,
+                    ]
                 elif item["sample_id"] == "durable-split-service":
                     expected_skills = [
                         "backend-application",
@@ -1286,9 +1368,15 @@ class NeutralSampleLadderTests(unittest.TestCase):
             report = run_all(SAMPLES, Path(directory), allow_host_execution=True)
         self.assertEqual(report["schema"], REPORT_SCHEMA)
         self.assertTrue(report["passed"])
-        self.assertEqual(report["recipe_count"], 29)
-        self.assertEqual(report["verifier_test_count"], 87)
-        self.assertGreaterEqual(report["generated_test_count"], 87)
+        expected_recipes = sum(
+            len(expected_variants(sample.name))
+            for sample in discover(SAMPLES, platform=host_os())
+        )
+        self.assertEqual(report["recipe_count"], expected_recipes)
+        self.assertEqual(report["verifier_test_count"], expected_recipes * 3)
+        self.assertGreaterEqual(
+            report["generated_test_count"], report["verifier_test_count"]
+        )
         self.assertEqual(
             report["invocation_count"],
             report["generated_test_count"] + report["verifier_test_count"],
@@ -1304,9 +1392,9 @@ class NeutralSampleLadderTests(unittest.TestCase):
         for item in report["samples"]:
             sample_root = SAMPLES / item["sample_id"]
             interface = json.loads(
-                (sample_root / "acceptance" / "execution.json").read_text(
-                    encoding="utf-8"
-                )
+                (
+                    sample_harness_root(sample_root) / "acceptance" / "execution.json"
+                ).read_text(encoding="utf-8")
             )
             metadata = json.loads(
                 sample_harness_manifest(sample_root).read_text(encoding="utf-8")

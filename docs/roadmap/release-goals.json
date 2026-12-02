@@ -460,6 +460,9 @@
       },
       {
         "id": "DOC-DEPENDENCIES-004"
+      },
+      {
+        "id": "SAMPLE-COVERAGE-001"
       }
     ],
     "1.5.0": [

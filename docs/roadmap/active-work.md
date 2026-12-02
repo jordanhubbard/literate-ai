@@ -11213,15 +11213,20 @@ slice here before implementation so this file always names the resumable frontie
 
 ### [~] RELEASE-CLOSURE-001 — Make release closure executable and continuous
 
-- **Sample coverage integration batch (in progress):** PR
+- **Sample coverage integration batch (scoped checks passed):** PR
   [#523](https://github.com/jordanhubbard/literate-ai/pull/523) at `0bf694b9f`
   is absent from this draft's ancestry. Its feature-specific sample handlers and
   three newly discovered harnesses repair greeting-only or missing coverage.
   Integrate the reviewed source while preserving newer harness custody and
   native guards, all current release goals, and the deferred owner-record wave.
-  Import `SAMPLE-COVERAGE-001` into the current release manifest, verify interface
-  identities and the affected recipe/oracle controls, and keep actual generated
-  application/native execution qualification separate from fixture consistency.
+  `SAMPLE-COVERAGE-001` is included in the current release manifest, retaining all
+  86 prior entries and 28 approved deferrals. Five interface/oracle tests, ten
+  recipe/lifecycle cases and two greeting regressions pass; six existing live
+  execution tests remain skipped. Full lint/format and export checks pass.
+  [Scoped evidence](../../verification/release-sample-feature-integration.json)
+  records the independent discovery census and two repaired result-shape defects.
+  Actual generated/native execution, combined landing and full release
+  qualification remain open.
 
 - **Source style repair batch (scoped checks passed):** The full candidate lint
   gate initially reported 1,765 findings in 23 files, predominantly
@@ -33344,3 +33349,31 @@ preserved. No feature, authority review or release receipt is repinned by cleanu
   - [x] The original repair landed through green exact-head PR #525 CI at `4afcdd1bb`; both PR histories remain reachable on main.
   - [x] Both split dependency graphs audit with zero vulnerabilities; their unchanged gates pass 23 Node cases, 181 rendered diagrams and all five strict OpenSpec items on the integrated source.
   - [ ] Obtain current integration CI and final-candidate source/authority acceptance before landing the complete source batch.
+
+### [~] SAMPLE-COVERAGE-001 — Assert product features in spec-driven samples
+
+- **Integration findings:** Independent result-shape checks over 448 deterministic
+  post-build probes found 32 contract violations: WebMCP's interface excludes null
+  values required by its specification, and the Windows path probe returns a list
+  instead of the declared `paths` object. Correct the interface and rebind its
+  fixture identities through the existing document/content identity owners;
+  correct the Windows probe result. Add a maintained check of every fixed oracle
+  and post-build probe against the production result-shape validator. Preserve
+  all existing expected values, validation rules and entropy isolation.
+
+- **Priority:** P1
+- **Release target:** 1.4.0
+- **Owner:** framework conformance samples
+- **Direction:** Samples the spec-driven suite runs must cover a product feature. They are not tutorials, and adoption or native handoff teaching stays out of them.
+- **Conclusion:** Eight feature samples were wired to the hello lifecycle handler, so the suite never asserted their product behavior. Dedicated handlers now check each pinned oracle. hello-component remains the lifecycle proof. backend-base, frontend-base, and webmcp-page were unharnessed teaching peers the suite was supposed to run; they now have closed contracts and harness files. Ordering is exceptional because diagnosis had to identify which samples the suite actually executes before the queue item could name the boundary.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [x] Rewire feature samples off the hello scenario onto handlers that match their pinned oracles
+  - [x] Harness backend-base, frontend-base, and webmcp-page to closed contracts
+  - [x] Remove tutorial and onboarding wording from samples the suite runs
+  - [x] Record the sample-to-feature inventory
+- **Evidence:**
+  - [x] Conformance acceptance and host-recipe tests pass for the rewired samples. `tests.conformance.test_sample_acceptance_interfaces`, `NeutralSampleLadderTests.test_all_host_recipes_compose_from_specs_and_real_flavors`, `test_freebsd_recipes_keep_native_flavor_and_exclude_foreign_samples`, and `test_derived_starter_oracle_matches_the_repository_greeting_card` passed on the make-managed interpreter. `make format-check` and `make lint` passed.
+  - [x] Verify feature-interface, recipe composition and greeting compatibility controls on the combined release source: 17 passed, six existing live-execution skips. The shape check validates all fixed oracles and 448 post-build probes; the independent discovery census covers eight OS/GPU combinations. Fixture consistency and recipe selection do not qualify generated application runtime or native platform behavior.
+  - [ ] Land the combined integration and verify the resulting source before closing the contributing review; full release qualification remains separate.

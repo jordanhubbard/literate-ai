@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Spec-driven samples assert the product feature each one covers. Feature samples
+  no longer pass by replaying only the hello lifecycle, and the back-end, front-end,
+  and WebMCP bases now have harnessed contracts. Samples stay feature proofs;
+  labs remain the teaching collection.
+
 - Release policy accepts an omitted optional contribution roadmap manifest,
   including its serialized default, while retaining milestone and path checks.
   The static delivery review links to the canonical current program on both

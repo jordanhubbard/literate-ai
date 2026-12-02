@@ -1,0 +1,252 @@
+{
+  "schema": "literate-ai/scoped-source-verification@1",
+  "owner": "SAMPLE-COVERAGE-001",
+  "parents": [
+    "e35a9dccd3a1da7c01e18cc67e649dd0ea8b5d94",
+    "0bf694b9f16b2022ee3014e512f1d2f4a01bcdd2"
+  ],
+  "review": 523,
+  "classification": "Integrated fixture/interface/recipe controls; not full generated application, native or release qualification",
+  "scope": {
+    "previous_entries_retained": 86,
+    "current_release_entries": 87,
+    "approved_deferrals_retained": 28,
+    "added_goal": "SAMPLE-COVERAGE-001"
+  },
+  "repairs": [
+    "Require independent complete sample inventory for each of four OS profiles with and without GPU availability; retain exact recipe counts.",
+    "Require every feature harness to remain present; preserve greeting proof and all original test method IDs.",
+    "Use the centralized harness path in the existing live execution check.",
+    "Align WebMCP nullable result shape with the existing specification and expected results, using canonical null|string; rebind only interface/oracle fixture identities.",
+    "Make the Windows post-build probe return the specified paths object.",
+    "Validate all fixed oracles and 448 deterministic post-build probes through existing production shape validation; durable split-service retains its dedicated portfolio execution owner."
+  ],
+  "checks": [
+    {
+      "gate": "release-pr523-interfaces-repaired",
+      "summary": {
+        "executed": 5,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 5,
+        "selected": 5,
+        "skipped": 0
+      },
+      "report_sha256": "a17918362b851e9272299f2e7c3e93c1eb0b3302fcacbeed6081e28975ed6d92"
+    },
+    {
+      "gate": "release-pr523-ladder-repaired",
+      "summary": {
+        "executed": 10,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 10,
+        "selected": 16,
+        "skipped": 6
+      },
+      "report_sha256": "802759f66db6c96ff2196342a38fb2ffe763a309720ab93e5ee93a3729614e72"
+    },
+    {
+      "gate": "release-pr523-greeting",
+      "summary": {
+        "executed": 2,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 2,
+        "selected": 2,
+        "skipped": 0
+      },
+      "report_sha256": "1fd96f5a13b2fc8cff48d8cd7846a6d4128657c16b067c6ab04468f4f02a75c3"
+    },
+    {
+      "gate": "make lint format-check",
+      "passed": true,
+      "log_sha256": "74e037abfc3b545308303fa15c24eb74d7afe4a01dd086eb9eb26ede54bb8067"
+    },
+    {
+      "gate": "make public-export-check",
+      "passed": true,
+      "log_sha256": "c737e7be69b41705f2355f505cc89e46ba2fb412ebf0a28e62fbfe0486c73001"
+    }
+  ],
+  "files": [
+    {
+      "path": "CHANGELOG.md",
+      "sha256": "4d04c675c3d886b1210f232e268ad87374999125d0ae70a678988e282b449f2d"
+    },
+    {
+      "path": "docs/architecture/sample-portfolio-review.md",
+      "sha256": "0a854202e1efea337f2dfad2ebfa20cbbd710ef4abd74254c91a385b72b2eb4f"
+    },
+    {
+      "path": "docs/roadmap/release-goals.json",
+      "sha256": "51174fdc9c3fd567b08222373b6929e5459a83e843eb74c6c6b492325be77d97"
+    },
+    {
+      "path": "docs/user/samples.md",
+      "sha256": "16f202407e01821d88ce70137e3565afd5127afebb5b0b07a0a63884beab665e"
+    },
+    {
+      "path": "samples/README.md",
+      "sha256": "d9d92d039c031fcdfa00a8cd3c6425addb70662a868bcf12a0d0cf987f565bbe"
+    },
+    {
+      "path": "samples/_harness/backend-base/acceptance/execution.json",
+      "sha256": "b4e94773bff5001bcdb0ce2fe3185f6207050a3b35c72cc0b9c4317e22bb2bf1"
+    },
+    {
+      "path": "samples/_harness/backend-base/acceptance/oracle.json",
+      "sha256": "0e1f49a9ea0cdae8f9444cf1ccf7d17b1215a06cbd6631c25fbfec65d1e4fa72"
+    },
+    {
+      "path": "samples/_harness/backend-base/sample.json",
+      "sha256": "b6ab4a997eb8c2e50f331266f9ed83ef75aff5bc0c6ddcffdbe71a4c1f39222c"
+    },
+    {
+      "path": "samples/_harness/frontend-base/acceptance/execution.json",
+      "sha256": "569c0ecd33825dff0a0c8e0a7f67442bf0b8336f445d41d18f1024a8fc92c111"
+    },
+    {
+      "path": "samples/_harness/frontend-base/acceptance/oracle.json",
+      "sha256": "ad14c3e604972c784a4a3a256f2c37e1ec42f9e390cc1f20c0fff7fc54d3d5ea"
+    },
+    {
+      "path": "samples/_harness/frontend-base/sample.json",
+      "sha256": "8c4ad97ce6a90350e85aa6b3eb4a015d26bdc0e50f9a925f9a62a9bf65d0ab2e"
+    },
+    {
+      "path": "samples/_harness/generated-library/sample.json",
+      "sha256": "0af5bd4159c48a44f3b391a3a83b13909f1fe7d7986b31cd227edb9146f23fc8"
+    },
+    {
+      "path": "samples/_harness/hello-component/sample.json",
+      "sha256": "550d548b49e04c0e5c9e3b01fc378b866c1a8e794b50836f39c2e27f0afbaed2"
+    },
+    {
+      "path": "samples/_harness/linux-cgroup-budget/sample.json",
+      "sha256": "a8099e9a2dbe36c5c89a4c1d206c0ef9a8aac14a040801ae6a36532fd66003d6"
+    },
+    {
+      "path": "samples/_harness/loan-risk-gate/sample.json",
+      "sha256": "d8f1fd3e1777ca7704af21ea86c58eb8aac2f73d9b1ba8fd37693d08af8076eb"
+    },
+    {
+      "path": "samples/_harness/macos-launch-agent/sample.json",
+      "sha256": "484b0793e5ccc267a2580e480562988ead6b34594e2f0975ff034c72bfaa324c"
+    },
+    {
+      "path": "samples/_harness/multi-repository-component/sample.json",
+      "sha256": "d6d74886c941fa27dc48d1cda1074d9b63ce9f1e65d96e5d94b9de0449703ca1"
+    },
+    {
+      "path": "samples/_harness/playback-controller/sample.json",
+      "sha256": "4510d2441dd8898b56103e5dd749d1222463f0fe7680667d0b17f26461fcf2d8"
+    },
+    {
+      "path": "samples/_harness/python-service-example/sample.json",
+      "sha256": "17b8a7203d498c4625d2620367d722345421d320f93c1e91be2dd4c2a0b5a81d"
+    },
+    {
+      "path": "samples/_harness/react-dashboard-example/sample.json",
+      "sha256": "788549c51f25c0954798acb419ba3d1ea732c65531acedbcf5b730c9e8bc4a69"
+    },
+    {
+      "path": "samples/_harness/regenerative-roundtrip/sample.json",
+      "sha256": "847f098c0ed9023053181e1df8f07792f2f4b4df253c312cbae2ea66dfd1f925"
+    },
+    {
+      "path": "samples/_harness/security-policies/sample.json",
+      "sha256": "e978f77bbf8bd6c4d1960b510f52e7bd170d76c9a82afedcc17acb840da7bac6"
+    },
+    {
+      "path": "samples/_harness/webmcp-page/acceptance/execution.json",
+      "sha256": "c9ba03514f9e610ec3cda6983ceee48cf0abbcfaa8d30ee2ee1cca87ad46cb4d"
+    },
+    {
+      "path": "samples/_harness/webmcp-page/acceptance/oracle.json",
+      "sha256": "d5478037c4c4f0d185234edcb0f26a4c7e8520b291787521b5c83ff61ea97e8d"
+    },
+    {
+      "path": "samples/_harness/webmcp-page/sample.json",
+      "sha256": "1c044a36676dc24315a082e511158d639b81112046b5c36863d61fb3f0773a7e"
+    },
+    {
+      "path": "samples/_harness/windows-path-auditor/sample.json",
+      "sha256": "4449348bbcc0b46598c2ebfe5ee1ca324fe17cca76da83b6277f965d220d3684"
+    },
+    {
+      "path": "samples/backend-base/component.md",
+      "sha256": "b5c3b2cfbd280fd7b58416cfc0db3f5088bccc5baa09c7adb7a61ff6a3c3c503"
+    },
+    {
+      "path": "samples/frontend-base/component.md",
+      "sha256": "eff160fe60e786d76c27cc05a97f34221bb85406ba492b3dbc8ae808e23babcc"
+    },
+    {
+      "path": "samples/generated-library/component.md",
+      "sha256": "5780e46f22e110cc365444b0404f85598d3ee860ba48edd7f353f0f6f45f1f50"
+    },
+    {
+      "path": "samples/hello-component/component.md",
+      "sha256": "6bdcd78049c71f5fe54b53dc09f44d05a80c0c13f36d553b2b914ead131001d3"
+    },
+    {
+      "path": "samples/loan-risk-gate/component.md",
+      "sha256": "7b2af1517ec2e71345dcdd97bde64527dcb4634b50337df4911a322ccabbf781"
+    },
+    {
+      "path": "samples/macos-launch-agent/component.md",
+      "sha256": "648669583f493ea4156fc2536c5bc2c68b432b2bdc60c679c1290090533bc640"
+    },
+    {
+      "path": "samples/multi-repository-component/component.md",
+      "sha256": "51fe8bfcd721001688b04bdaee0c78511f4bf7b93b1c8cb01e3f859c55f32bad"
+    },
+    {
+      "path": "samples/playback-controller/component.md",
+      "sha256": "a7e8363f8698b3b78a3eb8edc1eceeda758b5f9678e2e2acebf6f73f6506d89e"
+    },
+    {
+      "path": "samples/security-policies/component.md",
+      "sha256": "71de54501341c7cbc7bccd40d653ef608332ec85184b33b3aaaab1370465cbca"
+    },
+    {
+      "path": "samples/webmcp-page/component.md",
+      "sha256": "78c3055713e5a06371a932dac4c0d3bcfa91fb951ab5a0a4663a58838ca50a38"
+    },
+    {
+      "path": "tests/conformance/support/runtime_oracles.py",
+      "sha256": "01806f5e67508f3924aab00a554a6b6402852004071bbe5ddc7a0142fe764b93"
+    },
+    {
+      "path": "tests/conformance/support/sample_runner.py",
+      "sha256": "d28a3c8b1678db3f676ba0ba0b41c910dfa3511f25f4b0c6aa8548d80a5681b9"
+    },
+    {
+      "path": "tests/conformance/test_sample_acceptance_interfaces.py",
+      "sha256": "86c4014500c819114863df4e1e8b56c4355dd63100b11e8f8c02f9994f91341a"
+    },
+    {
+      "path": "tests/conformance/test_sample_ladder.py",
+      "sha256": "7f7d7b5e2c9598121bf5429827e737e6e577f6d27881a57b5efccb324f3a7580"
+    }
+  ],
+  "original_probe_diagnosis": {
+    "checks": 448,
+    "violations": 32,
+    "samples": [
+      "webmcp-page",
+      "windows-path-auditor"
+    ],
+    "report_sha256": "83743573c83114ac6287b29439d11e52f45fe27e8bf777ffd2e73846f905d404"
+  },
+  "intermediate_failures_retained": [
+    "New inventory assertion initially omitted the existing durable split-service dedicated portfolio verifier.",
+    "Initial nullable union spelling was noncanonical; corrected fixture spelling to null|string without changing validation."
+  ],
+  "remaining": [
+    "Review, land and verify resulting combined source on the authoritative integration branch.",
+    "Actual generated/native sample execution and full release qualification.",
+    "Final owner-record wave, original frozen compatibility census, native Windows cleanup failure and all other retained release goals."
+  ]
+}
