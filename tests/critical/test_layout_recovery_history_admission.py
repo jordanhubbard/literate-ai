@@ -149,7 +149,9 @@ class RecoveryHistoryBudgetTests(unittest.TestCase):
         charged = []
         with self.assertRaises(ProjectLayoutPlanError) as raised:
             retained_recovery_history(root, charged.append, limit=2)
-        self.assertEqual(raised.exception.code, "reference_consumers_unresolved")
+        self.assertEqual(
+            raised.exception.code, "project.layout.reference_consumers_unresolved"
+        )
         self.assertEqual(charged[0], ".literate-layout-migration")
         entries = [path for path in charged if path.count("/") == 1]
         self.assertEqual(len(entries), 2, charged)
