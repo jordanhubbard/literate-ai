@@ -2073,6 +2073,16 @@ def framework_journal_custody(root, journal, *, live=True):
     if type(expected) is not str:
         _fail("framework journal identity is invalid")
     decoded, intent = _decode(root, expected, journal)
+    # The owner's canonical document check (``_guard_intent``): the intent's
+    # identity binds its exact canonical bytes, so a document whose bytes no
+    # longer encode it refuses with THIS owner's typed code before any
+    # composer classification (never reaches the placing preflight).
+    document = {**intent, "identity": canonical_identity(intent).uri}
+    if (
+        filesystem._file(journal / "intent.json")[1]
+        != canonical_json_bytes(document) + b"\n"
+    ):
+        _fail("original framework journal document changed")
     rolled_back = os.path.lexists(journal / "rolled-back")
     if rolled_back:
         marker_witness(journal, intent, "rolled-back")

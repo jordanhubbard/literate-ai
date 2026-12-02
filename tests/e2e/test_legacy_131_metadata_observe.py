@@ -80,22 +80,53 @@ class Legacy131MetadataObserveTests(unittest.TestCase):
 
     @contextmanager
     def ledger(self):
-        """Observe custody probes and ledger charges, in order (observer only)."""
+        """Observe custody probes and ledger charges, in order (observer only).
+
+        The ledger (``charged_captures``) receives EVERY charge of the
+        selection, not only the custody's: the capture owner's scans and
+        stats (``_capture``, nested re-plans) and the selector's
+        ``_charged_lstat``/``_charged_lexists`` charge the same ledger before
+        I/O this observer does not watch. Each charge is therefore tagged
+        with its ORIGIN: ``link`` when issued by the custody's
+        ``_charged_link_probe`` (the charge it obtains from
+        ``update_merge._operation_charge``; the real ledger is still charged,
+        unchanged), ``capture`` otherwise. Only ``link`` charges are matched
+        to the observed ``path_is_link_or_reparse`` probes; ``capture``
+        charges are kept and counted, never dropped."""
         from literate_ai import _filesystem
+        from literate_ai.adapters import update_merge
         from literate_ai.adapters.project_layout_planning import charged_captures
 
         log = []
         original = _filesystem.path_is_link_or_reparse
+        operation_charge = update_merge._operation_charge
+        link_origin = []
 
         def probe(path):
             log.append(("probe", os.fspath(path)))
             return original(path)
 
         def charge(root, relative):
-            log.append(("charge", os.fspath(Path(root) / relative)))
+            origin = "link" if link_origin else "capture"
+            log.append(("charge", os.fspath(Path(root) / relative), origin))
+
+        def tagged_operation_charge():
+            active = operation_charge()
+            if active is None:
+                return None
+
+            def link_charge(root, prefix):
+                link_origin.append(True)
+                try:
+                    return active(root, prefix)
+                finally:
+                    link_origin.pop()
+
+            return link_charge
 
         with (
             patch.object(_filesystem, "path_is_link_or_reparse", probe),
+            patch.object(update_merge, "_operation_charge", tagged_operation_charge),
             charged_captures(charge),
         ):
             yield log
@@ -200,16 +231,25 @@ class Legacy131MetadataObserveTests(unittest.TestCase):
             first = list(dict.fromkeys(p for _r, probes in walks for p in probes))
             self.assertEqual(again, first)
             self.assertIs(equal, True)
-        charged = collections.Counter()
+        # Each custody probe is matched ONLY to a charge of its own origin
+        # (``link``): a capture-owner charge of the same path can neither
+        # satisfy a probe nor be required to drain against one. Every link
+        # charge must be consumed by exactly one probe of that path, after it.
+        charged, captures = collections.Counter(), 0
         for event in log:
             if event[0] == "charge":
-                charged[event[1]] += 1
+                if event[2] == "link":
+                    charged[event[1]] += 1
+                else:
+                    captures += 1
             elif event[0] == "probe":
                 self.assertGreater(
                     charged[event[1]], 0, f"probe before charge: {event[1]}"
                 )
                 charged[event[1]] -= 1
         self.assertEqual(+charged, collections.Counter())
+        # The selection's other charged I/O still reached the same ledger.
+        self.assertGreater(captures, 0, "capture-owner charges were not observed")
         return probed
 
     def entry_walk_prefixes(self, root):

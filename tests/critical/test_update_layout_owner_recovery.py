@@ -2321,6 +2321,9 @@ def _catalog_at2(record):
         "witnesses",
     ):
         record.pop(name)
+    # int23 (PC v2): closure reservations exist only in a v3 intent; an
+    # authentic @2 never recorded them (the decoder admits them on v3 only).
+    record.pop("closure_reservations", None)
     record["schema"] = native._JOURNAL
 
 

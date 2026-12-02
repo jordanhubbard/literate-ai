@@ -561,6 +561,19 @@ def select_existing_framework_authority(
             actual -= set(endpoint.records) | set(endpoint.coordination_paths)
         known = {name for name in proofs if root and item_owner(name) == root}
         expected = original_members.get(root, frozenset())
+        if (
+            endpoint is not None
+            and endpoint.source_kind == "initialized"
+            and item_owner(endpoint.initialized_source.logical) == root
+        ):
+            # The initializer baseline also records the native producer pair it
+            # generated (lock + target audit), for which no SOURCE proof exists.
+            # Reconcile ONLY the members that this SAME admitted endpoint bound
+            # as its exact typed producer records (already PRESENT, exact-byte
+            # and subtracted from ``actual`` above). Names, absence or any other
+            # target's audit never reconcile; every other member still needs
+            # its own issued proof, and a proved record still fails closure.
+            expected = expected - (set(endpoint.records) - known)
         if not root or actual != known or known != expected:
             destinations.pop(logical, None)
             blockers.append(
