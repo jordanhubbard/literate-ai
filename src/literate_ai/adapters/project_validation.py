@@ -156,6 +156,37 @@ def _composed_semantic_checks(project: Any, composed: Any) -> dict[str, object] 
     )
 
 
+def _require_documentation_set_unchanged(
+    project: Any, captured: tuple[Path, ...]
+) -> None:
+    """Refuse a result whose documentation SET changed while it was validated.
+
+    The pinned closure rechecks the bytes of every captured file, but not the
+    listing that selected them, so a document added or removed during the
+    checks would otherwise leave a result reported for a set that no longer
+    exists (TEST-CACHE-001 row 6; a pre-existing gap of the canonical step).
+    The set is re-enumerated through the same owner after the closure's close
+    recheck. This is a before/after listing check: an entry added and removed
+    again inside the window does not change the validated (pinned) result.
+    """
+
+    current = set(documentation_files(project))
+    expected = set(captured)
+    if current != expected:
+        added = sorted(
+            path.relative_to(project.root).as_posix() for path in current - expected
+        )
+        removed = sorted(
+            path.relative_to(project.root).as_posix() for path in expected - current
+        )
+        raise PinnedInputClosureError(
+            "inputs.closure_changed",
+            "the documentation set changed during validation"
+            + (f"; added: {', '.join(added)}" if added else "")
+            + (f"; removed: {', '.join(removed)}" if removed else ""),
+        )
+
+
 def _documentation_catalog(project: Any) -> dict[str, object]:
     composed = _COMPOSED_DOCUMENTATION.get()
     try:
@@ -217,6 +248,10 @@ def _documentation_catalog(project: Any) -> dict[str, object]:
             )
         closure.require_unchanged()
     except (DocumentationError, PinnedInputClosureError, RoadmapDependencyError) as exc:
+        _error(exc, "project.documentation_invalid", "project documentation is invalid")
+    try:
+        _require_documentation_set_unchanged(project, paths)
+    except ProjectError as exc:
         _error(exc, "project.documentation_invalid", "project documentation is invalid")
     document_report: list[dict[str, str]] = []
     for path, content in sorted(documents.items()):

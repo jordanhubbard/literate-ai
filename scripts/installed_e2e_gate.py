@@ -19,9 +19,15 @@ detached; uncommitted edits are never tested. The evidence node records that com
 its tree and the observed source match. ``clean`` requires a clean status and the
 repository HEAD equal to the exported commit both before and after the run. A change
 during the run fails the gate. ``--require-clean-source`` (set by ``make
-release-check``) also refuses a dirty tree before execution. These are before/after
-observations, not a mutation guard: a change reverted during the run, and inputs outside
-Git, remain unqualified. A passing run is an observation under unknown coverage, never
+release-check``) also refuses a dirty tree before execution. A metadata stamp of every
+Git-visible path (``literate_ai.gate_attempts.work_tree_observation``) is also taken
+before and after, so a change reverted during the run is seen for those paths; a stamp
+that cannot be observed is ``unknown`` and refuses. One consumer holds the build root's
+``installed-e2e`` workspace at a time: a second concurrent invocation refuses with
+status 75 before it touches the workspace (TEST-CACHE-001 row 6). These are
+before/after observations, not an atomic mutation guard: inputs outside Git, ignored
+files, and a revert on a filesystem whose timestamps cannot tell two writes apart
+remain unqualified. A passing run is an observation under unknown coverage, never
 qualification or candidate acceptance.
 
 Usage:
@@ -44,6 +50,14 @@ from literate_ai.evidence_ledger import (
     attach_run,
     retained_directory,
 )
+from literate_ai.gate_attempts import (
+    CONSUMER_BUSY_STATUS,
+    SOURCE_UNKNOWN_PREFIX,
+    CheckpointConsumerBusy,
+    checkpoint_consumer,
+    work_tree_observation,
+)
+from literate_ai.gate_attempts import source_match as stamp_match
 
 
 class _WorkspaceFailure(Exception):
@@ -106,6 +120,28 @@ def _execute(
         require_clean_source=require_clean,
         execution="not-started",
     )
+    # The lock is taken before any source probe and held through the closing
+    # observation, so its own file is part of both observations.
+    try:
+        with checkpoint_consumer(build_root / "installed-e2e"):
+            return _execute_held(
+                repository=repository,
+                build_root=build_root,
+                require_clean=require_clean,
+                facts=facts,
+            )
+    except CheckpointConsumerBusy as busy:
+        facts.add(consumer="busy")
+        raise _WorkspaceFailure(CONSUMER_BUSY_STATUS, str(busy)) from busy
+
+
+def _execute_held(
+    *,
+    repository: Path,
+    build_root: Path,
+    require_clean: bool,
+    facts: _Facts,
+) -> int:
     subject = _head(repository)
     tree = _git(repository, "rev-parse", "--verify", f"{subject}^{{tree}}").strip()
     status_before = _status(repository)
@@ -119,6 +155,12 @@ def _execute(
                 "working tree differs from HEAD; a clean committed source is required",
             )
         print("note             : working tree differs from HEAD; proving HEAD only")
+    stamps_before = work_tree_observation(repository)
+    if stamps_before.startswith(SOURCE_UNKNOWN_PREFIX):
+        facts.add(source_match="unknown", work_tree_stamps_before=stamps_before)
+        raise _WorkspaceFailure(
+            2, f"the work tree cannot be observed ({stamps_before}); refusing"
+        )
 
     workspace = build_root / "installed-e2e"
     if workspace.exists():
@@ -189,7 +231,25 @@ def _execute(
 
     # Closing observation: every other probe runs first, so the last fact read is
     # HEAD. A HEAD that moves during the status probe is therefore still seen. This
-    # is a before/after observation, not an atomic guard against mutation.
+    # is a before/after observation, not an atomic guard against mutation. The
+    # metadata stamps (no ``git status``) come first: a write reverted during the
+    # run leaves the status and bytes equal but not the stamps.
+    stamps_after = work_tree_observation(repository)
+    stamps = stamp_match(stamps_before, stamps_after)
+    if stamps == "unknown":
+        facts.add(source_match="unknown", work_tree_stamps_after=stamps_after)
+        raise _WorkspaceFailure(
+            1,
+            f"the work tree cannot be observed after the run ({stamps_after}); "
+            "the result is not bound to one source state",
+        )
+    if stamps == "changed-during-run":
+        facts.add(source_match="changed-during-run", work_tree_stamps="changed")
+        raise _WorkspaceFailure(
+            1,
+            "a Git-visible path was written during the run (even if its bytes were "
+            "restored); the result is not bound to one source state",
+        )
     status_after = _status(repository)
     head_after = _head(repository)
     if head_after != subject or status_after != status_before:
