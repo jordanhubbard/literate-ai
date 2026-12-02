@@ -12,7 +12,7 @@ import os
 import stat
 import struct
 import sys
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from literate_ai._filesystem import require_safe_directory, stat_is_link_or_reparse
@@ -55,56 +55,172 @@ def charge_access(path) -> None:
         hook(Path(path))
 
 
+def charging_active() -> bool:
+    """Whether a ``charging_reads`` ledger is active in this context."""
+    return _READ_CHARGE.get() is not None
+
+
 def charged_lexists(path) -> bool:
     """``os.path.lexists`` charged first (absent-name probes included)."""
     charge_access(path)
     return os.path.lexists(path)
 
 
+def _unsafe(message: str):
+    from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+    return ProjectLayoutPlanError("path_unsafe", message)
+
+
+def _hold_posix(path: Path) -> int:
+    """A descriptor of ``path`` with EVERY component opened no-follow from
+    the anchor (``openat(O_NOFOLLOW)``): a component that is (or was swapped
+    for) a link refuses typed. A missing component is ``FileNotFoundError``
+    (the original listing's error)."""
+    from literate_ai import _filesystem
+
+    path = Path(os.path.abspath(path))
+    descriptor, _ = _filesystem._open_readonly_directory_component(None, path.anchor)
+    try:
+        for part in path.parts[1:]:
+            try:
+                child, _ = _filesystem._open_readonly_directory_component(
+                    descriptor, part
+                )
+            except FileNotFoundError:
+                raise
+            except (OSError, RuntimeError) as exc:
+                raise _unsafe(f"not a real directory component: {path}") from exc
+            os.close(descriptor)
+            descriptor = child
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _held_stream(top, *, recursive: bool):
+    """The ledger-mode traversal behind ``charged_listdir`` /
+    ``charged_entries`` / ``charged_walk``: ``top`` is charged, then HELD
+    (POSIX: every component no-follow, ``scandir`` on the held descriptor;
+    Windows: ``project_layout_historical_native`` opens it as itself, a
+    reparse point refuses, and streams the held directory). Entries are
+    STREAMED and each is charged before the next is consumed. Recursively,
+    an entry is classified only after its charge, by a no-follow stat and
+    the shared ``stat_is_link_or_reparse`` (a symlink, junction or other
+    reparse point is yielded as a leaf, never descended; an NT junction that
+    reports S_IFDIR is still a reparse point), and a directory is descended
+    only through a no-follow open RELATIVE TO ITS HELD PARENT whose identity
+    is the stat'ed node; a swap refuses typed. Yields absolute paths."""
+    from literate_ai import _filesystem
+    from literate_ai.adapters import project_layout_historical_native as native
+
+    top = Path(top)
+    charge_access(top)
+    if native.windows():
+        code = "path_unsafe"
+
+        def walk_nt(held, directory):
+            with closing(native.children(held, code=code)) as stream:
+                for name in stream:
+                    path = directory / name
+                    charge_access(path)
+                    if not recursive:
+                        yield path
+                        continue
+                    info = native.entry(held, name)
+                    if info is None:
+                        raise _unsafe(f"entry changed while listed: {path}")
+                    yield path
+                    if stat_is_link_or_reparse(info) or not stat.S_ISDIR(info.st_mode):
+                        continue
+                    child = native.open_node(
+                        held.path / name, directory=True, code=code
+                    )
+                    try:
+                        if child.identity != native.stat_identity(info):
+                            raise _unsafe(f"directory replaced while listed: {path}")
+                        yield from walk_nt(child, path)
+                    finally:
+                        native.close(child)
+
+        held = native.open_node(top, directory=True, code=code)
+        try:
+            yield from walk_nt(held, top)
+        finally:
+            native.close(held)
+        return
+
+    def walk_posix(descriptor, directory):
+        with os.scandir(descriptor) as stream:
+            for entry in stream:
+                path = directory / entry.name
+                charge_access(path)
+                if not recursive:
+                    yield path
+                    continue
+                info = os.stat(entry.name, dir_fd=descriptor, follow_symlinks=False)
+                yield path
+                if stat_is_link_or_reparse(info) or not stat.S_ISDIR(info.st_mode):
+                    continue
+                try:
+                    child, opened = _filesystem._open_readonly_directory_component(
+                        descriptor, entry.name
+                    )
+                except (OSError, RuntimeError) as exc:
+                    raise _unsafe(f"directory replaced while listed: {path}") from exc
+                try:
+                    if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                        raise _unsafe(f"directory replaced while listed: {path}")
+                    yield from walk_posix(child, path)
+                finally:
+                    os.close(child)
+
+    descriptor = _hold_posix(top)
+    try:
+        yield from walk_posix(descriptor, top)
+    finally:
+        os.close(descriptor)
+
+
+def charged_entries(path):
+    """Under an active ledger: the names below ``path``, STREAMED from the
+    held directory (``_held_stream``), each charged before the next is
+    consumed. Without a ledger: ``os.listdir`` names (unchanged)."""
+    if _READ_CHARGE.get() is None:
+        charge_access(path)
+        yield from os.listdir(path)
+        return
+    for child in _held_stream(path, recursive=False):
+        yield child.name
+
+
 def charged_listdir(path) -> list[str]:
     """``os.listdir`` charged at access. Without a ledger it is exactly
     ``os.listdir``. Under an active ledger the directory is charged before
-    it is opened and the listing STREAMS (``os.scandir``, one entry per
-    step, no materialized read-ahead): each entry is charged as it is
+    it is held and the listing STREAMS from the HELD directory (no-follow
+    chain; the NT held reader on Windows): each entry is charged as it is
     consumed, BEFORE the next one is, so a directory enlarged after an
     earlier walk refuses at the ledger's ceiling having consumed at most one
-    entry past it, and each child is charged before the caller touches it."""
-    charge_access(path)
-    if _READ_CHARGE.get() is None:
-        return os.listdir(path)
-    names = []
-    with os.scandir(path) as stream:
-        for entry in stream:
-            charge_access(Path(path) / entry.name)
-            names.append(entry.name)
-    return names
+    entry past it; a directory swapped for a link or a reparse point refuses
+    typed before anything below it is charged or read."""
+    return list(charged_entries(path))
 
 
 def charged_walk(top):
     """Every entry below ``top`` (never ``top`` itself), as paths. Without a
     ledger: ``os.walk`` (top-down, links not followed), unchanged. Under an
-    active ledger: a STREAMED charge-first walk: ``top`` is charged before it
-    is listed, each entry is charged as it is consumed (before the next is
-    consumed, before it is yielded and before it is classified), and only
-    then classified by a no-follow ``lstat`` (never ``DirEntry.is_dir``,
-    which may stat uncharged); a directory is listed only after its own
-    charge, and a link is never descended."""
+    active ledger: ``_held_stream`` recursively: streamed, charge-first,
+    classified by no-follow stat plus ``stat_is_link_or_reparse`` only after
+    the charge, links and reparse points (junctions included) never
+    descended, each directory descended through a held no-follow open bound
+    to its stat'ed node (a swap refuses typed)."""
     if _READ_CHARGE.get() is None:
         for current, directories, files in os.walk(top):
             for name in (*directories, *files):
                 yield Path(current) / name
         return
-    charge_access(top)
-    pending = [Path(top)]
-    while pending:
-        directory = pending.pop()
-        with os.scandir(directory) as stream:
-            for entry in stream:
-                path = directory / entry.name
-                charge_access(path)
-                if stat.S_ISDIR(os.lstat(path).st_mode):
-                    pending.append(path)
-                yield path
+    yield from _held_stream(top, recursive=True)
 
 
 def _windows():

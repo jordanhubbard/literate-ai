@@ -23,8 +23,9 @@ from literate_ai.adapters.project_layout_component_transition import (
     require_original_inherited_component_transition as _admit_inherited_component,
 )
 from literate_ai.adapters.project_layout_filesystem import (
-    charge_access,
+    charged_entries,
     charged_lexists,
+    charging_active,
 )
 from literate_ai.adapters.project_layout_held_controls import (
     held_view,
@@ -306,15 +307,21 @@ def _directory_inventory(selection, entries):
 
 
 def _names(path):
-    charge_access(path)
+    if charging_active():
+        # Ledger mode: streamed from the HELD no-follow directory, each
+        # child charged before the next is consumed (``charged_entries``).
+        result = set()
+        for name in charged_entries(path):
+            if len(result) >= _MAX_ENTRIES + 5:
+                _fail("entry_limit", "catalog journal directory exceeds limit")
+            result.add(name)
+        return result
     require_safe_directory(path)
     with os.scandir(path) as children:
         result = set()
         for entry in children:
             if len(result) >= _MAX_ENTRIES + 5:
                 _fail("entry_limit", "catalog journal directory exceeds limit")
-            # Each listed child is charged before any caller touches it.
-            charge_access(Path(path) / entry.name)
             result.add(entry.name)
         return result
 

@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import tempfile
 import unittest
 from collections import Counter
@@ -398,6 +399,149 @@ class ChargedEnumerationTests(unittest.TestCase):
             for name in (*directories, *files)
         )
         self.assertEqual(sorted(charged_walk(self.top)), expected)
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX symlinks; POSIX-backed NT model")
+class ChargedTraversalCustodyTests(unittest.TestCase):
+    """Every ledger-mode traversal entrypoint (``charged_walk``,
+    ``charged_listdir`` / ``charged_entries``) is held and no-follow: a
+    directory swapped for a symlink mid-walk, or an NT junction that reports
+    S_IFDIR with the reparse attribute, refuses or is skipped WITHOUT
+    descending; nothing outside (or below the swapped or junction
+    coordinate) is charged, opened or read."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name).resolve()
+        self.top = base / "history"
+        self.outside = base / "outside"
+        self.outside.mkdir()
+        (self.outside / "FOREIGN-OUTSIDE.txt").write_bytes(_MOVED)
+        self.top.mkdir()
+        (self.top / "f").write_bytes(b"x")
+        for index in range(4):
+            (self.top / f"d{index}").mkdir()
+            (self.top / f"d{index}" / "g").write_bytes(b"y")
+        self.charged: list[Path] = []
+
+    def ledger(self, path):
+        self.charged.append(Path(path))
+
+    def assert_nothing_beyond(self, coordinate: Path):
+        for path in self.charged:
+            self.assertFalse(path.is_relative_to(self.outside), path)
+            self.assertFalse(path.is_relative_to(coordinate) and path != coordinate)
+        self.assertEqual((self.outside / "FOREIGN-OUTSIDE.txt").read_bytes(), _MOVED)
+
+    def swapping(self, name: str):
+        import literate_ai._filesystem as filesystem
+
+        real = filesystem._open_readonly_directory_component
+        swapped = []
+        target = self.top / name
+
+        def opener(parent, component):
+            if component == name and not swapped:
+                os.rename(target, target.with_name(name + "-moved"))
+                target.symlink_to(self.outside, target_is_directory=True)
+                swapped.append(True)
+            return real(parent, component)
+
+        return mock.patch.object(
+            filesystem, "_open_readonly_directory_component", opener
+        ), swapped
+
+    def test_posix_directory_swapped_for_a_link_mid_walk_refuses(self):
+        from literate_ai.adapters import project_layout_filesystem as pfs
+
+        patcher, swapped = self.swapping("d2")
+        with patcher, pfs.charging_reads(self.ledger):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                list(pfs.charged_walk(self.top))
+        self.assertTrue(swapped)
+        self.assertEqual(raised.exception.code, "project.layout.path_unsafe")
+        self.assert_nothing_beyond(self.top / "d2")
+        self.assertTrue((self.top / "d2").is_symlink())
+        self.assertTrue((self.top / "d2-moved" / "g").is_file())
+
+    def test_posix_listing_swapped_for_a_link_refuses(self):
+        from literate_ai.adapters import project_layout_filesystem as pfs
+
+        patcher, swapped = self.swapping("d1")
+        with patcher, pfs.charging_reads(self.ledger):
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                pfs.charged_listdir(self.top / "d1")
+        self.assertTrue(swapped)
+        self.assertEqual(raised.exception.code, "project.layout.path_unsafe")
+        self.assert_nothing_beyond(self.top / "d1")
+
+    def test_posix_walk_never_descends_a_symlink(self):
+        from literate_ai.adapters import project_layout_filesystem as pfs
+
+        link = self.top / "linked"
+        link.symlink_to(self.outside, target_is_directory=True)
+        with pfs.charging_reads(self.ledger):
+            walked = list(pfs.charged_walk(self.top))
+        self.assertIn(link, walked)
+        self.assertIn(link, self.charged)
+        self.assert_nothing_beyond(link)
+
+    def test_modelled_nt_junction_reporting_a_directory_is_never_descended(self):
+        from types import SimpleNamespace
+
+        from literate_ai.adapters import project_layout_filesystem as pfs
+        from literate_ai.adapters import project_layout_historical_native as native
+        from tests.critical.test_layout_historical_recovery import (
+            _ModelledWindowsKernel,
+        )
+
+        junction = self.top / "junction"
+        junction.symlink_to(self.outside, target_is_directory=True)
+        kernel = _ModelledWindowsKernel()
+        opened, searched = [], []
+        real_open, real_find = kernel.open, kernel.find_first
+
+        def open_(path, *, directory):
+            opened.append(Path(path))
+            return real_open(path, directory=directory)
+
+        def find_first(directory):
+            searched.append(Path(directory))
+            return real_find(directory)
+
+        kernel.open, kernel.find_first = open_, find_first
+        real_entry = native.entry
+
+        def entry(held, name):
+            info = real_entry(held, name)
+            if name == "junction":
+                # NT lstat of a junction: S_IFDIR plus the reparse attribute.
+                return SimpleNamespace(
+                    st_mode=stat.S_IFDIR | 0o700,
+                    st_file_attributes=0x400,
+                    st_dev=info.st_dev,
+                    st_ino=info.st_ino,
+                    st_size=0,
+                    st_mtime_ns=info.st_mtime_ns,
+                )
+            return info
+
+        with (
+            mock.patch.object(native, "entry", entry),
+            native.modelled(kernel),
+            pfs.charging_reads(self.ledger),
+        ):
+            walked = list(pfs.charged_walk(self.top))
+            self.assertIn(junction, walked)
+            with self.assertRaises(ProjectLayoutPlanError):
+                pfs.charged_listdir(junction)
+        for path in (*opened, *searched):
+            self.assertFalse(path.is_relative_to(self.outside), path)
+            self.assertFalse(path.is_relative_to(junction) and path != junction)
+        self.assertNotIn(junction, searched)
+        self.assert_nothing_beyond(junction)
+        self.assertEqual(kernel.handles, {})
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX-backed model of the NT kernel")
