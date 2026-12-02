@@ -606,12 +606,37 @@ def _consumer_input_closure(documents: BoundUnitDocuments):
 REUSE_RESIDUALS_PENDING_REVIEW = frozenset({"consumer-subject-not-observed"})
 
 
+_COMPOSITION_GATE_MODULE = "literate_ai.adapters.documentation_composition_gate"
+
+
+def _composition_gate_closed(documents: BoundUnitDocuments) -> frozenset[str]:
+    """Names the reviewed scoped ``C_C`` gate closure closes for THIS subject.
+
+    Empty unless a reviewed gate-closure record exists AND the document is a
+    ``C_C`` subject whose in-process proof re-derives inside the live composed
+    operation (``documentation_composition_gate``, TC-R1R3; the record set is
+    EMPTY in source). A ``C_C`` subject exists only inside that operation,
+    whose runner imports the closure module, so the gate never imports it
+    (no I/O on any participant path): an unloaded module closes nothing. The
+    universal constants are never edited; only these names, for this subject.
+    """
+    import sys
+
+    gate = sys.modules.get(_COMPOSITION_GATE_MODULE)
+    closed = None if gate is None else gate.composition_gate_closure(documents)
+    if type(closed) is not frozenset or any(type(name) is not str for name in closed):
+        return frozenset()
+    return closed
+
+
 def production_residual_gate(documents: BoundUnitDocuments) -> frozenset[str]:
     """The only production gate: observed residuals plus the open natives.
 
     The native residuals leave only through the reviewed per-subject mediated
     closure (D61); every other residual (``kernel-provided-inputs``,
-    ``consumer-subject-not-observed``, the key-purpose gate) is unchanged.
+    ``consumer-subject-not-observed``, the key-purpose gate) is unchanged. A
+    ``C_C`` subject's names leave only through the reviewed scoped composition
+    closure (``_composition_gate_closed``), never by editing a constant.
     """
     closure = _consumer_input_closure(documents)
     if closure is not None and closure.unbound_execution_inputs:
@@ -636,7 +661,7 @@ def production_residual_gate(documents: BoundUnitDocuments) -> frozenset[str]:
         frozenset(documents.open_residuals)
         | _mediated_native_residuals(documents)
         | REUSE_RESIDUALS_PENDING_REVIEW
-    )
+    ) - _composition_gate_closed(documents)
 
 
 # Purpose-key isolation is its own activation gate, independent of the native

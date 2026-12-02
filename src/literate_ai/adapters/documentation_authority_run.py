@@ -47,6 +47,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -92,6 +93,10 @@ from .documentation_composition import (
     prepublication_boundary,
     select_documentation_participant,
 )
+
+# Loaded with the composed operation so the production residual gate can
+# consult the reviewed scoped C_C closure without importing anything itself.
+from .documentation_composition_gate import composition_gate_closure  # noqa: F401
 from .documentation_stamps import (
     StampCatalog,
     StampUnavailable,
@@ -779,6 +784,11 @@ class _Progress:
     executed: bool = False
     sources: dict[str, str] = field(default_factory=dict)
     published: list[str] = field(default_factory=list)
+    # Participant pins the owner ADMITTED in this operation under its
+    # production gates: a SKIP (an empty residual and key-purpose gate held at
+    # the trusted tail) or a publication (both gates empty before signing).
+    # The scoped C_C gate closure reads only this record (TC-R1R3).
+    admitted: dict[str, str] = field(default_factory=dict)
     documentation: Any = None
     roadmap: Any = None
 
@@ -984,6 +994,7 @@ def _roadmap(
         held.attach(observation.require_current)
         progress.sources[ROADMAP_COORDINATE] = "reuse"
         documents = observation.documents
+        progress.admitted[ROADMAP_COORDINATE] = documents.pin.identity.uri
         result = observation.result
         if result is None:
             # The zero-child selection executed nothing. Its documents' S is
@@ -1023,6 +1034,9 @@ def _roadmap(
         )
         if production.published:
             progress.published.append(ROADMAP_COORDINATE)
+            progress.admitted[ROADMAP_COORDINATE] = (
+                production.documents.pin.identity.uri
+            )
         if not ran:
             raise CompositionUnknown(f"participant_unknown:roadmap:{production.reason}")
         observation = ran[-1]
@@ -1285,6 +1299,9 @@ def _documentation(
             held.attach(lambda: capability.verify("currentness"))
             progress.sources[DOCUMENTATION_COORDINATE] = "reuse"
             documents, result = candidate_documents, outcome
+            progress.admitted[DOCUMENTATION_COORDINATE] = (
+                candidate_documents.pin.identity.uri
+            )
         else:
             failure = owner._release(operation)
             for item in (closed, failure):
@@ -1399,6 +1416,9 @@ def _documentation(
         )
         if production.published:
             progress.published.append(DOCUMENTATION_COORDINATE)
+            progress.admitted[DOCUMENTATION_COORDINATE] = (
+                production.documents.pin.identity.uri
+            )
         if not ran:
             raise CompositionUnknown(
                 f"participant_unknown:documentation:{production.reason}"
@@ -1548,41 +1568,97 @@ def _operate(
     )
 
 
+def composition_subject_bytes(composition) -> bytes:
+    """``P_C``'s S: the exact canonical subject of one composition record."""
+
+    return canonical_json_bytes(
+        {
+            "schema": COMPOSITION_SUBJECT_SCHEMA,
+            "contract": composition_consumer_identity().uri,
+            "status": composition.status,
+            "participants": [list(item) for item in composition.participants],
+            "shared": [list(item) for item in composition.shared],
+        }
+    )
+
+
+def composition_documents(
+    pin: Pin,
+    composition,
+    *,
+    project_id: str,
+    manifests_bytes: bytes,
+    journal_bytes: bytes | None,
+) -> owner.BoundUnitDocuments:
+    """``P_C``'s documents for one composition record (decision and producer)."""
+
+    return _documents(
+        pin,
+        composition_consumer_identity(),
+        composition_target_identity(),
+        project_id=project_id,
+        revision=canonical_identity({"composition": pin.identity.uri}),
+        subject_bytes=composition_subject_bytes(composition),
+        manifests_bytes=manifests_bytes,
+        journal_bytes=journal_bytes,
+        residuals=COMPOSITION_RESIDUALS_KEPT,
+        suite="documentation-authority-composition",
+    )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class CompositionGateProof:
+    """The in-process facts the scoped ``C_C`` gate closure checks (TC-R1R3).
+
+    Set ONLY around ``P_C``'s own decision and producer calls of one live
+    operation: the live scope, its exact composition record, and the
+    participant pins the owner admitted in that operation under its
+    production gates. It grants nothing: the closure re-derives the subject,
+    the pin and the TCB from it and still needs the reviewed records
+    (``documentation_composition_approval``), which are EMPTY.
+    """
+
+    scope: Any
+    composition: Any
+    admitted: tuple[tuple[str, str], ...]
+    # The ledger phase the closure's own TCB reads are charged to.
+    phase: str
+
+
+_COMPOSITION_GATE_PROOF: ContextVar[CompositionGateProof | None] = ContextVar(
+    "literate_ai_composition_gate_proof", default=None
+)
+
+
+def composition_gate_proof() -> CompositionGateProof | None:
+    """The proof of the ``P_C`` decision or publication now in progress."""
+
+    return _COMPOSITION_GATE_PROOF.get()
+
+
 def _publish_composition(
     scope, composition, pins, *, common, revision, ledger, hooks, progress
 ):
     """Decide ``P_C``; on a miss publish it through the producer (PASS only)."""
 
     pin = composition_pin(pins)
-    contract = composition_consumer_identity()
-    subject = canonical_json_bytes(
-        {
-            "schema": COMPOSITION_SUBJECT_SCHEMA,
-            "contract": contract.uri,
-            "status": composition.status,
-            "participants": [list(item) for item in composition.participants],
-            "shared": [list(item) for item in composition.shared],
-        }
-    )
-    target = composition_target_identity()
 
     def documents(journal):
-        return _documents(
+        return composition_documents(
             pin,
-            contract,
-            target,
+            composition,
             project_id=common["project_id"],
-            revision=canonical_identity({"composition": pin.identity.uri}),
-            subject_bytes=subject,
             manifests_bytes=tcb,
             journal_bytes=journal,
-            residuals=COMPOSITION_RESIDUALS_KEPT,
-            suite="documentation-authority-composition",
         )
 
     tcb = _charged(ledger, "composition", "composition", _tcb_document, ledger)
+    admitted = tuple(sorted(progress.admitted.items()))
     observation = _CompositionObservation(documents(None), scope, composition)
     stack, operation = ExitStack(), ExitStack()
+    token = _COMPOSITION_GATE_PROOF.set(
+        CompositionGateProof(scope, composition, admitted, "decision")
+    )
     try:
         decision = _charged(
             ledger,
@@ -1598,6 +1674,8 @@ def _publish_composition(
     except BaseException as exc:
         owner._release_under(exc, stack, operation)
         raise
+    finally:
+        _COMPOSITION_GATE_PROOF.reset(token)
     for item in (owner._release(stack), owner._release(operation)):
         if item is not None and not owner._expected(item):
             raise item
@@ -1609,17 +1687,23 @@ def _publish_composition(
     publishing = _CompositionObservation(
         documents(canonical_json_bytes({"in_process": True})), scope, composition
     )
-    production = _charged(
-        ledger,
-        "composition",
-        "prepublication",
-        owner.produce_in_operation,
-        shape=owner.COMPOSITION_PIN_SHAPE,
-        operation=None,
-        run_unit=lambda _deadline, _handoff: publishing,
-        revision=revision,
-        **common,
+    token = _COMPOSITION_GATE_PROOF.set(
+        CompositionGateProof(scope, composition, admitted, "prepublication")
     )
+    try:
+        production = _charged(
+            ledger,
+            "composition",
+            "prepublication",
+            owner.produce_in_operation,
+            shape=owner.COMPOSITION_PIN_SHAPE,
+            operation=None,
+            run_unit=lambda _deadline, _handoff: publishing,
+            revision=revision,
+            **common,
+        )
+    finally:
+        _COMPOSITION_GATE_PROOF.reset(token)
     if production.published:
         progress.published.append(COMPOSITION_COORDINATE)
     _hook(hooks, "after_composition_publication")
@@ -1741,6 +1825,10 @@ def production_composed_runner(
 
 __all__ = [
     "ComposedDocumentationResult",
+    "CompositionGateProof",
+    "composition_documents",
+    "composition_gate_proof",
+    "composition_subject_bytes",
     "configured_composition_profile",
     "production_composed_runner",
     "DOCUMENTATION_UNIT_RESIDUALS",
