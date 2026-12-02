@@ -439,6 +439,19 @@ def _component_records(selection, entries):
     return result
 
 
+def _dormant_closure_leaves(root, journal, intent):
+    """The source-closure owner's still-dormant reservation leaves of THIS
+    journal (``framework_dormant_closure_leaves``: re-proved by node,
+    security and record bytes); empty for an intent without reservations."""
+    if "closure_reservations" not in intent:
+        return set()
+    from literate_ai.adapters import (
+        project_layout_framework_source_closure as closing,
+    )
+
+    return closing.framework_dormant_closure_leaves(root, journal, intent)
+
+
 def _guard_intent(root, journal, intent):
     if list(directory_node(journal)) != intent["journal_node"]:
         _fail("original framework journal directory changed")
@@ -458,6 +471,8 @@ def _guard_intent(root, journal, intent):
         *_MARKERS,
         # int14: the control owner's anchors for recorded Components only.
         *controls.anchor_names(intent),
+        # The source-closure owner's still-dormant reservations (re-proved).
+        *_dormant_closure_leaves(root, journal, intent),
     }:
         _fail("framework journal gained unknown data")
     for name, node in intent["journal_directories"].items():
@@ -805,6 +820,21 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
                 payload_security, created, coordination, witnessed
             ),
         }
+        # Framework closure reservations (the catalog int23 pattern): each
+        # closable Component's native-close staging leaf is RESERVED NOW, in
+        # the held unpublished stage, BEFORE intent.json, as a dormant
+        # top-level leaf holding the exact closure record; the intent binds
+        # its creation witness and pending coordinate, so an interrupted
+        # close is provable by node (never adopted by its bytes).
+        from literate_ai.adapters import (
+            project_layout_framework_source_closure as closing,
+        )
+
+        reservations = closing.reserve_framework_closures(
+            root, intent, components, incoming
+        )
+        if reservations:
+            intent["closure_reservations"] = reservations
         _guard(root, plan, lease, namespace)
         require_current_observed_framework_selection(selection)
 
@@ -1071,8 +1101,13 @@ def _decode(root, expected, journal=None):
             object_pairs_hook=native._unique,
         )
         identity = intent.pop("identity")
+        reserved = (
+            {"closure_reservations"}
+            if intent.get("schema") == _JOURNAL_V4 and "closure_reservations" in intent
+            else set()
+        )
         if (
-            set(intent)
+            set(intent) - reserved
             != {
                 "schema",
                 "plan",
@@ -1102,6 +1137,12 @@ def _decode(root, expected, journal=None):
         if intent["schema"] == _JOURNAL_V4:
             _native_witness((intent["intent_node"], intent["intent_security"]))
             _validate_witnesses(intent)
+            if reserved:
+                from literate_ai.adapters import (
+                    project_layout_framework_source_closure as closing,
+                )
+
+                closing.framework_closure_reservations(intent)
         if (
             plan["project"] != str(root)
             or (plan["plan_identity"] if bound is None else bound["plan_identity"])
@@ -1746,7 +1787,12 @@ def _admit_one(root, base, expected, journal):
     # namespace handed back: those areas are empty.
     if native._names(journal / "before"):
         _fail("framework residue still holds restored inputs")
-    admitted = {"intent.json", *markers, *areas}
+    admitted = {
+        "intent.json",
+        *markers,
+        *areas,
+        *_dormant_closure_leaves(root, journal, intent),
+    }
     if native._names(journal / "retired-source"):
         # As the catalog owner (int4): only the closing owner's validated
         # source-closure RECORDS, every source restored; else refused below.
@@ -1931,7 +1977,15 @@ def completed_framework_prefix(root):
     for name in ("after", "directories", "coordination", "retired-source"):
         if name in areas and native._names(journal / name):
             _fail(f"completed framework journal area holds data: {name}")
-    admitted = {"intent.json", "placed", *areas}
+    # Still-DORMANT closure reservations (no native close began) belong to a
+    # completed prefix; a reservation that moved on is closing state and
+    # stays outside ``admitted`` (refused below).
+    admitted = {
+        "intent.json",
+        "placed",
+        *areas,
+        *_dormant_closure_leaves(root, journal, intent),
+    }
     # int14: a journal holding ANY control-owner record (anchor, closed record or
     # staging: a native close began) is never a completed prefix; those names
     # stay outside ``admitted`` so the closing membership below refuses typed.

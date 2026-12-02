@@ -89,9 +89,10 @@ class FrameworkSourceFinalizationTests(unittest.TestCase):
 class FrameworkSourceClosureResidueTests(unittest.TestCase):
     """A ROLLED-BACK framework journal's ``retired-source`` evidence is the
     metadata rollback's successor residue ONLY through this owner's durable
-    facts. The intent records no node or reservation for an interrupted
-    staging leaf, so a ``.pending-*`` leaf holding the EXACT canonical record
-    bytes still refuses typed as unsupported residue, and nothing changes."""
+    facts. A ``.pending-*`` leaf the intent did not RESERVE (any other name)
+    holding the EXACT canonical record bytes still refuses typed as
+    unsupported residue, and nothing changes; the RESERVED pending leaf is
+    admitted only as its recorded node (a same-bytes new node refuses)."""
 
     def rolled_back(self):
         helper = support.FrameworkProducerRenewalTests("runTest")
@@ -121,6 +122,54 @@ class FrameworkSourceClosureResidueTests(unittest.TestCase):
             closing.restored_closure_records(project.root, journal, intent),
             {path.name},
         )
+
+    def _reserved_pending(self):
+        """The rolled-back journal with its record moved back (same node) to
+        the RESERVED pending coordinate: exactly the state an interrupted
+        close leaves before publishing its record."""
+        project, public, journal, intent, (source, archive, path) = (
+            self.rolled_back()
+        )
+        reservations = closing.framework_closure_reservations(intent)
+        self.assertEqual(
+            set(reservations), {intent["components"][0]["source_root"]}
+        )
+        (row,) = reservations.values()
+        self.assertFalse((journal / row["leaf"]).exists())
+        self.assertEqual(
+            list(framework._live_witness(path)), [row["node"], row["security"]]
+        )
+        pending = path.parent / row["pending"]
+        os.rename(path, pending)
+        return project, public, journal, intent, pending, row
+
+    def test_reserved_pending_leaf_is_admitted_by_its_node(self):
+        project, _public, journal, intent, pending, _row = self._reserved_pending()
+        census = secure_census(project.root)
+        self.assertEqual(
+            closing.restored_closure_records(project.root, journal, intent),
+            {pending.name},
+        )
+        self.assertEqual(secure_census(project.root), census)
+
+    def test_same_bytes_new_node_at_the_reserved_pending_refuses(self):
+        project, public, journal, intent, pending, _row = self._reserved_pending()
+        payload = pending.read_bytes()
+        pending.unlink()
+        pending.write_bytes(payload)
+        os.chmod(pending, 0o600)
+        census = secure_census(project.root)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            closing.restored_closure_records(project.root, journal, intent)
+        self.assertEqual(
+            raised.exception.code, "project.layout.framework_source_closure_conflict"
+        )
+        self.assertIn("owner-reserved node", str(raised.exception))
+        with self.assertRaises(ProjectLayoutPlanError):
+            framework.admit_framework_residue(
+                project.root, project.root / "litai", public["plan_identity"]
+            )
+        self.assertEqual(secure_census(project.root), census)
 
     def test_exact_bytes_pending_leaf_is_unsupported_residue(self):
         project, public, journal, intent, (_source, archive, path) = (
