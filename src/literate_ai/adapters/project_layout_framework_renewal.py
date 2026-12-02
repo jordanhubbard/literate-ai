@@ -794,6 +794,36 @@ def _renew_prepared_component(
         )
 
 
+def _renewed_placement(root, plan_identity, frame_journal, frame):
+    """int21 (G, DESIGN row 16) continuation, READ-ONLY: the original
+    placement actions THIS owner's COMPLETED standalone renewals moved on, as
+    ``({source: renewal row}, litai-relative names)``.
+
+    Discovery is the placing owner's own (``framework._renewal_moved_on``);
+    admission is ONLY this owner's sealed projection
+    (``completed_renewal_projection``: canonical decoder against F, unbound
+    partition, owner-issued witnesses, terminal ``renewed`` marker, exact
+    closing membership). Journal presence and current bytes grant nothing; a
+    journal without ``renewed``, a bound or v1 journal, or an action the
+    projection does not cover keeps the original custody refusal."""
+    moved_on = {
+        source
+        for source, row in frame["entries"].items()
+        if framework._renewal_moved_on(root, frame_journal, source, row)
+    }
+    if not moved_on:
+        return {}, set()
+    witnesses = frame.get("witnesses")
+    if type(witnesses) is not dict:
+        _fail("fresh normal renewal requires exact original placement custody")
+    projected, names = completed_renewal_projection(
+        root, plan_identity, frame, witnesses
+    )
+    if not set(projected) <= moved_on:
+        _fail("framework renewal projects an action that was not renewed")
+    return projected, names
+
+
 def renew_placed_framework_component(
     root, plan_identity, *, prepared, layout_lease, bound=None
 ):
@@ -834,7 +864,18 @@ def renew_placed_framework_component(
     component = matches[0]
     if target not in component["target_names"]:
         _fail("normal preparation target is outside original producer inventory")
-    if os.path.lexists(_path(root, plan_identity, component["source_root"], target)):
+    # int21 (G, DESIGN row 16): an existing intent at THIS owner coordinate is
+    # admitted ONLY as this owner's own COMPLETED standalone renewal, proved
+    # by its projection; then this call may only report the pair ``current``
+    # (never stage a second intent there). Anything else refuses as before.
+    existing = _path(root, plan_identity, component["source_root"], target)
+    continued = os.path.lexists(existing)
+    existing_name = existing.relative_to(root / "litai").as_posix()
+    if (
+        continued
+        and existing_name
+        not in _renewed_placement(root, plan_identity, frame_journal, frame)[1]
+    ):
         _fail("normal renewal intent already exists; recover it first")
     snapshot = ProjectConfigurationStore(root).read()
     check()
@@ -930,10 +971,17 @@ def renew_placed_framework_component(
 
     # Native preimages must be exact before the normal checker can take its
     # creating operation locks, and again after its callbacks return.
+    # An action a completed renewal moved on is custody ONLY through that
+    # renewal owner's projection (re-proved on every call); every other action
+    # keeps the framework owner's own ``published`` proof.
     def require_original_placement():
         require_destination()
+        renewed, names = _renewed_placement(root, plan_identity, frame_journal, frame)
+        if continued and existing_name not in names:
+            _fail("normal renewal intent already exists; recover it first")
         if any(
-            framework._state(root, frame_journal, source, row) != "published"
+            source not in renewed
+            and framework._state(root, frame_journal, source, row) != "published"
             for source, row in frame["entries"].items()
         ):
             _fail("fresh normal renewal requires exact original placement custody")
@@ -973,6 +1021,10 @@ def renew_placed_framework_component(
             "full_containment": False,
             "qualification": False,
         }
+    if continued:
+        # The completed renewal is not current: a second renewal intent at
+        # the same owner coordinate is never staged; recover first.
+        _fail("normal renewal intent already exists; recover it first")
     return _renew_prepared_component(
         root,
         plan_identity,
@@ -1403,6 +1455,7 @@ def _bind_original_delegates():
             "renew_placed_framework_component",
             "renew_framework_component",
             "_renew_prepared_component",
+            "_renewed_placement",
             "_CLASSIFY",
             "_OPERATE",
             "_SCOPE",
