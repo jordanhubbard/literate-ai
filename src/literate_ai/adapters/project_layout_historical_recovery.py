@@ -293,16 +293,17 @@ def _create_at(directory, name: str, data: bytes, *, code: str,
     created 0600, never privacy-checked) is identity-anchored instead.
 
     ``on_created((dev, ino))``: called with the new leaf's node as soon as the
-    exclusive create succeeded (POSIX: before the first byte, from the new
-    descriptor itself), so a later failure in this call still leaves the
-    creator the proof of what it created."""
+    exclusive create succeeded (POSIX: from the new descriptor; Windows: from
+    the new native handle; both before the first byte, any flush or close),
+    so a later failure in this call still leaves the creator the proof of
+    what it created."""
     leaf_name(name, code=code)
     if isinstance(directory, _native.Held):
-        _native.create_file(directory, name, data, code=code, private=private)
-        if on_created is not None:
-            info = _entry(directory, name)
-            if info is not None:
-                on_created((info.st_dev, info.st_ino))
+        # The witness comes from the ORIGINAL new native handle, before any
+        # byte, flush or close (``create_file``), as POSIX reads it from the
+        # new descriptor.
+        _native.create_file(directory, name, data, code=code, private=private,
+                            on_created=on_created)
         return
     handle = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW
                      | _O_CLOEXEC, 0o600, dir_fd=directory)

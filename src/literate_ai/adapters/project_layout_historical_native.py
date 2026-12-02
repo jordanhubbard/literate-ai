@@ -210,15 +210,23 @@ def make_directory(parent: Held, name: str) -> None:
 
 
 def create_file(parent: Held, name: str, data: bytes, *, code: str,
-                private: bool = True) -> None:
+                private: bool = True, on_created=None) -> None:
     """Exclusive ``CREATE_NEW`` leaf below the held parent: its privacy is
     proven through ITS OWN handle BEFORE any byte is written; then every byte
     (short writes continue, EINTR retries, 0 refuses), the size re-read from
-    the handle, and ``FlushFileBuffers``. ``FileExistsError`` propagates."""
+    the handle, and ``FlushFileBuffers``. ``FileExistsError`` propagates.
+
+    ``on_created((volume, index))``: the creator's ownership witness, read
+    from the ORIGINAL new handle immediately after the exclusive create,
+    before the privacy proof, any byte, the flush or the close (never by a
+    later name observation), so a failure at any later boundary still
+    leaves the creator the proof of what it created."""
     k = kernel()
     handle = k.create_new(str(parent.path / name))
     try:
         info = k.information(handle)
+        if on_created is not None:
+            on_created(_identity(info))
         if int(info["attributes"]) & (
             FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY
         ) or int(info["links"]) != 1:

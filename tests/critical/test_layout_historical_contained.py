@@ -361,13 +361,21 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
         published = directory / hp.CONTAINED_PUBLISHED
         payload = published.read_bytes()
         before = os.lstat(published)
-        published.unlink()
-        descriptor = os.open(published, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        # The foreign replacement is created WHILE the original still exists
+        # (no inode reuse), proved distinct, then renamed over it.
+        foreign = published.with_name(published.name + ".foreign")
+        descriptor = os.open(foreign, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             os.write(descriptor, payload)
         finally:
             os.close(descriptor)
-        self.assertNotEqual(os.lstat(published).st_ino, before.st_ino)
+        replacement = os.lstat(foreign)
+        self.assertNotEqual(
+            (replacement.st_dev, replacement.st_ino), (before.st_dev, before.st_ino)
+        )
+        os.replace(foreign, published)
+        self.assertEqual(os.lstat(published).st_ino, replacement.st_ino)
+        self.assertEqual(published.read_bytes(), payload)
         def load():
             return hp.load_retention(self.root, self.coordination)
 
@@ -378,6 +386,9 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
             with self.assertRaises(ProjectLayoutPlanError) as raised:
                 check()
             self.assertEqual(raised.exception.code, "project.layout.anchor_invalid")
+        # The foreign file is preserved exactly (never deleted or replaced).
+        self.assertEqual(os.lstat(published).st_ino, replacement.st_ino)
+        self.assertEqual(published.read_bytes(), payload)
 
     # -- Finding 4: a supported catalog retirement below the retained Q ----
 

@@ -2483,6 +2483,53 @@ class WindowsAnchorCustodyTests(Base):
         self.assertEqual(self.code(lambda: hr._write_exclusive(
             self.target, "b.json", {"schema": "x"})), "project.layout.anchor_invalid")
 
+    def test_creation_witness_survives_write_flush_and_close_errors(self):
+        """Codex #12b-2: the owner's creation witness is read from the
+        ORIGINAL new native handle right after ``CREATE_NEW``, before any
+        byte, ``FlushFileBuffers`` or close, so a failure at each later native
+        boundary still leaves exactly one witness naming the created leaf's
+        (volume, index); a failure never invents a witness for a leaf this
+        writer did not create."""
+        hr.create_anchor_suffix(self.state, self.target)
+        real_flush, real_close = self.kernel.flush, self.kernel.close
+
+        def write_error(fd, data):
+            raise OSError("modelled WriteFile error")
+
+        def flush_error(handle):
+            raise OSError("modelled FlushFileBuffers error")
+
+        def close_error(handle):
+            real_close(handle)
+            raise OSError("modelled CloseHandle error")
+
+        for label, setup in (
+            ("write", lambda: setattr(self.kernel, "write_behaviour", write_error)),
+            ("flush", lambda: setattr(self.kernel, "flush", flush_error)),
+            ("close", lambda: setattr(self.kernel, "close", close_error)),
+        ):
+            with self.subTest(label):
+                self.kernel.write_behaviour = None
+                self.kernel.flush, self.kernel.close = real_flush, real_close
+                setup()
+                name = f"{label}.json"
+                with hr.creation_witness() as created:
+                    with self.assertRaises(OSError):
+                        hr._write_exclusive(self.target, name, {"schema": "x"})
+                self.kernel.write_behaviour = None
+                self.kernel.flush, self.kernel.close = real_flush, real_close
+                live = os.lstat(self.target / name)
+                self.assertEqual(len(created), 1, created)
+                self.assertEqual(created[0]["name"], name)
+                self.assertEqual(created[0]["node"], [live.st_dev, live.st_ino])
+        # A leaf that already exists (not created by this writer) is never
+        # witnessed.
+        with hr.creation_witness() as created:
+            self.assertEqual(self.code(lambda: hr._write_exclusive(
+                self.target, "write.json", {"schema": "x"})),
+                "project.layout.anchor_conflict")
+        self.assertEqual(created, [])
+
     def test_held_node_renamed_under_the_model_refuses(self):
         # Native Windows refuses the rename itself (no delete sharing); the
         # model allows it, so the path re-binding check must refuse.

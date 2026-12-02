@@ -155,9 +155,16 @@ class FrameworkSourceClosureResidueTests(unittest.TestCase):
     def test_same_bytes_new_node_at_the_reserved_pending_refuses(self):
         project, public, journal, intent, pending, _row = self._reserved_pending()
         payload = pending.read_bytes()
-        pending.unlink()
-        pending.write_bytes(payload)
-        os.chmod(pending, 0o600)
+        before = os.lstat(pending)
+        # The same-bytes substitute is created WHILE the reserved node still
+        # exists (no inode reuse), proved distinct, then renamed over it.
+        substitute = pending.with_name("substitute-" + pending.name)
+        substitute.write_bytes(payload)
+        os.chmod(substitute, 0o600)
+        node = os.lstat(substitute)
+        self.assertNotEqual((node.st_dev, node.st_ino), (before.st_dev, before.st_ino))
+        os.replace(substitute, pending)
+        self.assertEqual(os.lstat(pending).st_ino, node.st_ino)
         census = secure_census(project.root)
         with self.assertRaises(ProjectLayoutPlanError) as raised:
             closing.restored_closure_records(project.root, journal, intent)
@@ -170,6 +177,8 @@ class FrameworkSourceClosureResidueTests(unittest.TestCase):
                 project.root, project.root / "litai", public["plan_identity"]
             )
         self.assertEqual(secure_census(project.root), census)
+        self.assertEqual(os.lstat(pending).st_ino, node.st_ino)
+        self.assertEqual(pending.read_bytes(), payload)
 
     def test_exact_bytes_pending_leaf_is_unsupported_residue(self):
         project, public, journal, intent, (_source, archive, path) = (
