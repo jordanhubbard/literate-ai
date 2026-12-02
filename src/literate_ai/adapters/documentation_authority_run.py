@@ -1228,7 +1228,7 @@ def _documentation(
     anchors = {
         "project": Path(project.root),
         "unit": _package_root(),
-        "runtime": Path("/"),
+        "runtime": Path(Path(runtime_executable).anchor),
     }
     try:
         candidate, candidate_documents = _charged(

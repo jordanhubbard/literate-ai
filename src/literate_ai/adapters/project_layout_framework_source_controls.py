@@ -96,22 +96,22 @@ def _expected(root, intent, component):
     }
 
 
-def _path(root, record):
+def _journal_name(record):
     # Include the original EXECUTION intent identity. A later acknowledged
     # attempt must not reuse a previous attempt's control archive.
     return (
-        root
-        / "litai/.literate"
-        / (
-            "framework-source-controls-"
-            + canonical_identity(
-                {
-                    "framework_intent": record["framework_intent_identity"],
-                    "component": record["source_root"],
-                }
-            ).digest
-        )
+        "framework-source-controls-"
+        + canonical_identity(
+            {
+                "framework_intent": record["framework_intent_identity"],
+                "component": record["source_root"],
+            }
+        ).digest
     )
+
+
+def _path(root, record):
+    return root / "litai/.literate" / _journal_name(record)
 
 
 def _closed_record(identity, node, security):
@@ -189,7 +189,7 @@ def _anchor(journal, index, expected):
     path = journal / _anchor_name(index)
     if not os.path.lexists(path):
         return None
-    name = _path(Path("/"), expected).name
+    name = _journal_name(expected)
     staging = _staging_name(index)
     return _owner_record(
         path,
@@ -430,7 +430,7 @@ def _index(intent, component):
 def _write_anchor(journal, index, expected, identity, namespace):
     """The framework owner's anchor, created exclusively in its own journal
     and flushed BEFORE the control journal is published (int14)."""
-    name = _path(Path("/"), expected).name
+    name = _journal_name(expected)
 
     def build(node, security):
         return (

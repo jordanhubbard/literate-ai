@@ -800,7 +800,11 @@ def _capture_stamp_catalog(
     if type(executable) is not str or not os.path.isabs(executable):
         raise StampUnavailable("runtime_executable_unknown")
     builder = StampCatalogBuilder(
-        {"project": root, "unit": _package_root(), "runtime": Path("/")}
+        {
+            "project": root,
+            "unit": _package_root(),
+            "runtime": Path(Path(executable).anchor),
+        }
     )
     builder.add_all(
         "project", (path.relative_to(root).as_posix() for path in paths), "content"

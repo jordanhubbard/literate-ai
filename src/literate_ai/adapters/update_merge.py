@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 from collections.abc import Callable
 from dataclasses import replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PosixPath, PurePosixPath
 
 from literate_ai.contracts import ContentIdentity, ProjectUpdateClassification
 from literate_ai.projects import (
@@ -211,7 +211,7 @@ def safe_path(
     return _project_path(root, relative)
 
 
-_POSIX_PATH = type(Path("/")) if os.name == "posix" else None
+_POSIX_PATH = PosixPath if os.name == "posix" else None
 _ORIGINAL_PROJECT_PATH = ObservedPathCustody.project_path
 
 

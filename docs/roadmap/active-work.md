@@ -11213,6 +11213,9 @@ slice here before implementation so this file always names the resumable frontie
 
 ### [~] RELEASE-CLOSURE-001 — Make release closure executable and continuous
 
+- **Integration gate repair (scoped checks passed):** The first maintained Python check on the assembled source stops before test execution at five absolute `Path` literals. Derive documentation stamp roots from the already-selected absolute runtime, compute framework control journal names without a synthetic filesystem root, and use the explicit POSIX path class for the custody fast path. Preserve all identities and recovery checks, keep host-path enforcement unchanged, then run the registry regression and affected path/consumer controls. Native and full release qualification remain separate.
+  Maintained checks now pass the unchanged host-path gate, all 59 documentation-consumer cases, all 21 custody/path-walk controls and the new original-decoder substitution counter, without skips. The source-intelligence merge retains all eight registered owners and every parent test method. See `verification/release-integration-host-paths.json`; the complete combined-chain and native acceptance remains open.
+
 - **Optional-policy PR history reconciliation:** PR [#442](https://github.com/jordanhubbard/literate-ai/pull/442) has the same optional contribution-manifest parser syntax tree and byte-identical regression module as this candidate. Its [original branch evidence](../history/roadmap/pr-442-optional-policy.md) is retained. This merge changes no production/test source, lifecycle pin or current release goal; full combined qualification remains required.
 
 - **Visible goal custody (in progress):** [Issue 486](https://github.com/jordanhubbard/literate-ai/issues/486)

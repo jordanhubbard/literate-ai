@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preserve portable host-path policy in composed documentation checks and
+  retained-project source-control recovery.
+
 ### 1.4.0 highlights
 
 <!-- RELEASE-COLLATERAL-001: reviewed against candidate cb9073b2c and refreshed

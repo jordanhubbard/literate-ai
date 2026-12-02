@@ -1,0 +1,111 @@
+{
+  "schema": "literate-ai/scoped-source-verification@1",
+  "owner": "RELEASE-CLOSURE-001",
+  "base_commit": "e48ff07f85aa8c176218aec5b3e2c1447bf83c56",
+  "classification": "Linux ARM64 source integration checks; not complete combined-chain, native platform or release qualification",
+  "files": [
+    {
+      "path": "src/literate_ai/adapters/documentation_authority_run.py",
+      "sha256": "175368eb7209de316ea7137860a83e80c5e156998b9be8c116f84590c36029ee"
+    },
+    {
+      "path": "src/literate_ai/adapters/documentation_unit.py",
+      "sha256": "d0f9101816e7a67c4d058145e567eb035e870666b107a09e312c34f23e755c01"
+    },
+    {
+      "path": "src/literate_ai/adapters/project_layout_framework_source_controls.py",
+      "sha256": "b57ea120bd8f7716110b1d18323d6b78d5962ca51664348dbd2e16bb5b583b34"
+    },
+    {
+      "path": "src/literate_ai/adapters/update_merge.py",
+      "sha256": "608c56b1178b3724f1ca25245cac1e758080c1537f6738213a4c1e51cff1219e"
+    },
+    {
+      "path": "src/literate_ai/adapters/project_layout_migration.py",
+      "sha256": "0511cd792de335c261d7efe7ae528b1a10fd07bee9093a2ebe695c66cac922d3"
+    },
+    {
+      "path": "src/literate_ai/adapters/project_layout_source_intelligence_step.py",
+      "sha256": "954c8e7391153b55434a1583787fcf6ed34871d00d48e533bef6ab040d0ed3b7"
+    },
+    {
+      "path": "tests/critical/test_source_intelligence_residue_registration.py",
+      "sha256": "6faddab8b7b821e7e429d8fc07528147374685d6384d7c192b2892d5615547d0"
+    }
+  ],
+  "original_gate_failure": {
+    "gate": "check_host_path_policy",
+    "violations": 5,
+    "tests_executed": 0,
+    "log_sha256": "cf0706a6f36273934372599e4a37a6e5a7bb55eb0ac8dd6f6c3e79daa4974f59"
+  },
+  "repairs": [
+    "Derive documentation runtime stamp anchors from the already-selected absolute executable.",
+    "Compute framework control journal names without constructing a synthetic absolute path.",
+    "Use the explicit native POSIX path class for the guarded custody fast path.",
+    "Register source-intelligence successor residue through the current closed original-decoder protocol; retain renewal and all other owners."
+  ],
+  "host_path_policy_unchanged": true,
+  "checks": [
+    {
+      "command": [
+        "make",
+        "python-check",
+        "PYTHON_TEST_START_DIRECTORY=tests/critical",
+        "PYTHON_TEST_PATTERN=test_source_intelligence_residue_registration.py",
+        "PYTHON_TEST_WORKERS=1"
+      ],
+      "summary": {
+        "executed": 1,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 1,
+        "selected": 1,
+        "skipped": 0
+      },
+      "report_sha256": "245aa8db9f9d2190087a6809715332df68e80709efdf13fedb730b79462a3f73"
+    },
+    {
+      "command": [
+        "make",
+        "python-check",
+        "PYTHON_TEST_START_DIRECTORY=tests/critical",
+        "PYTHON_TEST_PATTERN=test_update_bases_observed_custody.py",
+        "PYTHON_TEST_WORKERS=1"
+      ],
+      "summary": {
+        "executed": 21,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 21,
+        "selected": 21,
+        "skipped": 0
+      },
+      "report_sha256": "7de2267fca1d9feeaf6356add3e9ada31b59aa43110fbf1385737a24e3560999"
+    },
+    {
+      "command": [
+        "make",
+        "python-check",
+        "PYTHON_TEST_START_DIRECTORY=tests/critical",
+        "PYTHON_TEST_PATTERN=test_documentation_[au]*.py",
+        "PYTHON_TEST_WORKERS=1"
+      ],
+      "summary": {
+        "executed": 59,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 59,
+        "selected": 59,
+        "skipped": 0
+      },
+      "report_sha256": "b38e0983e94b9776795bc766d4198d39f297454df5475471afc0b9c53958e69f"
+    }
+  ],
+  "remaining": [
+    "Full combined-chain and historical compatibility census and repair batch",
+    "Remaining branch integration and owner re-pins",
+    "Accepted design and operator authority gates",
+    "Installed/native platform and full release qualification"
+  ]
+}
