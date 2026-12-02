@@ -207,9 +207,11 @@ its `update_plan_identity`. Apply in a separate invocation with the plan's
 `apply_command`, which repeats every reviewed decision, `--expect-plan` and
 `--provenance-time` with the exact reviewed values. Omitting the instant is refused
 as `project.layout.provenance_time_required`; a different instant is `plan_stale`.
-Inside the containment update the source-intelligence provider is not invoked: a
-`required` project-maintenance policy is refused before any write, and a
-`preferred` one is listed for renewal by its owner.
+The registered source-intelligence maintenance step follows the content update.
+A `required` project-maintenance policy needs a qualified architecture profile
+and an available provider; otherwise its plan is blocked before any write.
+When admitted, the index update participates in the same update and recovery
+envelope. A `preferred` policy is listed for renewal by its owner.
 
 A plan is BLOCKED, with a typed reason and no write, for any of these: an unknown
 file in a framework location, or inside a whole Component, Flavor or Skill item;
