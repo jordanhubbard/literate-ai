@@ -58,6 +58,13 @@ def _prefixes(relatives):
 class Legacy131MetadataObserveTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Import the selection's module graph BEFORE any observer patch: a
+        # module first imported inside ``ledger()`` would bind the patched
+        # ``path_is_link_or_reparse`` at import (``from ... import``) and
+        # report its own probes for the rest of the process, so a test's
+        # verdict would depend on which test ran first.
+        from literate_ai.adapters import project_layout_migration  # noqa: F401
+
         temporary = tempfile.TemporaryDirectory(prefix="legacy131-observe-")
         cls.addClassCleanup(temporary.cleanup)
         cls.work = Path(temporary.name).resolve()
