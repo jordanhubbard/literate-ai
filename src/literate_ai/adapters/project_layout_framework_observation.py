@@ -694,8 +694,21 @@ def prospective_framework_source_scope(predecessor, snapshot, context, live):
         _fail("scoped live source capture with its typed census required")
     nodes, contents, held, census = live
     nodes, contents = dict(nodes), dict(contents)
-    prospective_view(predecessor, snapshot.root, nodes, contents, None)
     framework = context.framework_root.relative_to(snapshot.root).as_posix()
+    from literate_ai.adapters.project_layout_predecessor import (
+        planned_directory_token as _token,
+        predecessor_retained_shared as _retained_shared,
+    )
+
+    if framework in _retained_shared(predecessor):
+        # §7.3 A5 (protecting root ONLY): checked BEFORE the prospective
+        # view. The source walk holds the framework directory unopened
+        # (output policy), so the retained view could only report a changed
+        # Q node; this closure proof does not re-prove the retained Q below
+        # ``litai`` and refuses typed (``historical_retained_update_owners``).
+        # Empty elsewhere: no change.
+        _token(predecessor, framework)
+    prospective_view(predecessor, snapshot.root, nodes, contents, None)
     # The issued CHAIN creates the framework directory (P_meta), also when a
     # later link (P_cat) extends it: the latest link creating it wins.
     link, created = predecessor, None

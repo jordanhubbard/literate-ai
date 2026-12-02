@@ -1913,6 +1913,25 @@ class EndToEndProtectedUpdateTests(Base):
         self.assertFalse(os.path.lexists(live))
         hp.revalidate(hp.load_retention(self.root, self.coordination))
 
+    def test_full_v_today_refuses_typed_before_any_write(self):
+        """The CURRENT state of item 2, pinned (update it when the successor
+        closure proofs land): the full V's plan is not applicable; the
+        framework and content owners refuse ``historical_retained_update_owners``
+        (never a misleading Q-changed or local-change code); nothing is
+        written (litai, the singleton and the manifest are unchanged)."""
+        manifest = (self.root / "literate.project.json").read_bytes()
+        litai = _census(self.root / "litai")
+        _state, plan, result = self.update()
+        self.assertIsNone(result, result)
+        self.assertFalse(plan["applicable"])
+        codes = {row["owner"]: row["code"] for row in plan["blockers"]}
+        for owner in ("framework", "content"):
+            self.assertEqual(codes.get(owner),
+                             "project.layout.historical_retained_update_owners", plan)
+        self.assertEqual((self.root / "literate.project.json").read_bytes(), manifest)
+        self.assertEqual(_census(self.root / "litai"), litai)
+        self.assertEqual(_census(self.journal), self.retained)
+
     @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
     def test_protected_v_is_clean(self):
         self.first_v()
