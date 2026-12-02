@@ -1206,6 +1206,16 @@ def _member_units(future: Path, shared: dict, locks=()) -> list[dict]:
     return sorted(units, key=holds_lock)  # stable: lock units last
 
 
+def _intent_identity(intent: dict) -> str:
+    """The journal intent's own identity: the canonical identity of the
+    intent WITHOUT its ``identity`` field (``_journal`` returns the intent
+    with that field; ``_load_journal`` pops it), so the apply and the
+    recovery bind the same value."""
+    return canonical_identity(
+        {key: value for key, value in intent.items() if key != "identity"}
+    ).uri
+
+
 def _read_member_placement(journal: Path, root: Path, intent: dict) -> dict | None:
     """This journal's own member placement record (decoded, bound to the
     project and the intent identity); None when no unit was ever placed."""
@@ -1218,7 +1228,7 @@ def _read_member_placement(journal: Path, root: Path, intent: dict) -> dict | No
         if (
             value["schema"] != MEMBER_PLACEMENT_SCHEMA
             or value["project"] != str(root)
-            or value["journal_identity"] != canonical_identity(intent).uri
+            or value["journal_identity"] != _intent_identity(intent)
             or type(units) is not list
             or any(
                 type(row) is not dict
@@ -1322,7 +1332,7 @@ def _place_members(
     record = {
         "schema": MEMBER_PLACEMENT_SCHEMA,
         "project": str(root),
-        "journal_identity": canonical_identity(intent).uri,
+        "journal_identity": _intent_identity(intent),
         "units": units,
     }
     # Complete-or-absent: a staged record is fsynced, then linked to its
@@ -2210,6 +2220,21 @@ def _guard_application(
         | (_held_lock_names(root, root / "litai", root) if placed else frozenset()),
     )
     _held_current()
+    from literate_ai.adapters.project_layout_historical_scope import (
+        retained_excluded,
+    )
+
+    # A4 (§7.3, protecting scope ONLY): a FILE that is EXACTLY a protecting
+    # U's Q row is absent from the plan's held set (the planner filtered its
+    # members the same way). The planner's topology and parent name censuses
+    # are taken BEFORE that filter, so directories and censuses stay raw on
+    # both sides. Without the scope this removes nothing.
+    for name in [
+        name
+        for name, item in observed.items()
+        if item["kind"] != "directory" and retained_excluded(root / name)
+    ]:
+        observed.pop(name)
     ignored_locks = {
         path.relative_to(root).as_posix() for path in _known_locks(root, root)
     }
@@ -2281,6 +2306,11 @@ def _guard_application(
         item["path"]: item["mode"]
         for item in plan["topology"]
         if item["path"] not in ignored_parents | {"."}
+        # A protecting root's planned topology holds the retained ``litai``
+        # directories; once placed, ``litai`` is the framework's own scope
+        # (checked by ``_inspect``). Elsewhere no planned topology row is
+        # under ``litai`` (the planner refuses an occupied target).
+        and relevant(item["path"])
     }
     names = {
         directory: frozenset(
@@ -2298,6 +2328,8 @@ def _guard_application(
             directory: (entries - moved.get(directory, set()))
             | ({"litai"} if directory == "." else set())
             for directory, entries in (before or {}).items()
+            # (a protecting root's retained ``litai`` censuses: see above)
+            if relevant(directory)
         }
         census_matches = names == expected
         census_changed = sorted(

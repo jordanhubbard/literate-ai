@@ -167,6 +167,7 @@ def require_compensated_successor(root: Path, owner: str, identity: str, fail):
         _file,
         _load_journal,
         layout_coordination,
+        protected_journals,
     )
 
     # The completed metadata journal's OWN identity through its canonical
@@ -175,6 +176,25 @@ def require_compensated_successor(root: Path, owner: str, identity: str, fail):
     # re-proved at each successor's ingress BEFORE any write; it is not
     # re-run here, mid-apply, over the live successors' own changes.
     coordination = layout_coordination(Path(root))
+    # §7.3 A3 (protecting root ONLY): the singleton is U's retained Q, never
+    # a metadata placement. The preserved placement is the ONE live fresh
+    # metadata journal at the coordinate its decoded plan identity derives
+    # (``protected_journals``) that carries the completion marker; none or
+    # several refuse below as pending. None elsewhere: the singleton, as
+    # before.
+    live = protected_journals(Path(root), coordination)
+    if live is not None:
+        completed = [
+            found
+            for found, _identity in live
+            if os.path.lexists(found.journal / "completed")
+        ]
+        if len(completed) != 1:
+            fail(
+                f"{owner} journal is pending (no single completed protected "
+                "metadata placement)"
+            )
+        coordination = completed[0]
     journal = coordination.journal
     if (
         not os.path.lexists(journal / "completed")

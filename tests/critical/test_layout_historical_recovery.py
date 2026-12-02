@@ -1771,7 +1771,13 @@ class EndToEndProtectedUpdateTests(Base):
     manifest copy transferred into H, U's host anchors complete), then the
     fresh update V runs through the composer's own APIs: detect, plan,
     apply (A3 journal coordinate, A5 member-wise placement), the committed
-    archival (V history, owner journals, H), and a LATER update."""
+    archival (V history, owner journals, H), and a LATER update.
+
+    The FULL default-step V (``test_protected_v_is_clean``, the later V) is
+    the target: it stays a FAILING test until every successor owner's
+    closure proof accepts the retained-shared ``litai`` (item 2); it is never
+    skipped or reported as a pass. The metadata-only V proves the A5
+    member-wise placement AND its member-wise compensation."""
 
     def setUp(self):
         super().setUp()
@@ -1851,18 +1857,61 @@ class EndToEndProtectedUpdateTests(Base):
         self.retained = _census(self.journal)
         self.placement = _census(placement)
 
-    def update(self):
+    def update(self, steps=None):
         from literate_ai.adapters import project_layout_update as composer
 
-        steps = (composer.MetadataStep(),)
+        # The FULL default-step V (metadata plus every registered successor):
+        # the composer requires full containment before it commits.
+        steps = composer.default_steps() if steps is None else steps
         decisions = {"rewrite_reference": ("docs/user/project-layout.md",)}
+        from tests.critical.test_update_layout_framework_predecessor import (
+            modeled_origin,
+        )
+
         state = composer.detect_layout_state(self.root)
-        plan = composer.plan_update_layout(self.root, decisions, steps=steps)
-        if not plan.get("applicable"):
-            return state, plan, None
-        result = composer.apply_update_layout(
-            self.root, plan["update_plan_identity"], decisions, steps=steps)
+        # The fixture's initializing origin is the running initializer's
+        # (the framework owner's resource proof), as the owner tests model it.
+        with modeled_origin():
+            plan = composer.plan_update_layout(self.root, decisions, steps=steps)
+            if not plan.get("applicable"):
+                return state, plan, None
+            result = composer.apply_update_layout(
+                self.root, plan["update_plan_identity"], decisions, steps=steps)
         return state, plan, result
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_metadata_only_v_compensates_member_wise(self):
+        """A metadata-only V places member-wise (A5) and commits nothing: the
+        composer's containment audit refuses (the successors never ran), and
+        the metadata compensation is the A5 member-wise inverse. Clean
+        compensation: the legacy root is back, Q untouched, U still protects."""
+        from literate_ai.adapters import project_layout_historical_retention as hp
+        from literate_ai.adapters import project_layout_migration as migration
+        from literate_ai.adapters import project_layout_update as composer
+
+        manifest = self.root / "literate.project.json"
+        before = manifest.read_bytes()
+        _state, plan, result = self.update(steps=(composer.MetadataStep(),))
+        self.assertIsNotNone(result, plan)
+        metadata = next(row for row in plan["steps"] if row["owner"] == "metadata")
+        rows = result.get("compensation", [])
+        if rows != [{"owner": "metadata", "status": "compensated"}]:
+            # Surface the owner's own typed message (the result carries only
+            # its code): re-enter the same recovery entry point.
+            migration.recover_legacy_layout_migration(
+                self.root, metadata["plan_identity"], acknowledge=True)
+        self.assertEqual((result["status"], result["exit_status"]), ("compensated", 1),
+                         result)
+        self.assertEqual(result["error"]["code"], "project.layout.containment_incomplete")
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertFalse((self.root / "litai/literate.project.json").exists())
+        self.assertEqual(_census(self.journal), self.retained)
+        self.assertEqual(_census(self.root / "litai/.literate/framework-placement-x"),
+                         self.placement)
+        live = hp.v_journal_coordinate(hp.load_retention(self.root, self.coordination),
+                                       metadata["plan_identity"])
+        self.assertFalse(os.path.lexists(live))
+        hp.revalidate(hp.load_retention(self.root, self.coordination))
 
     @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
     def test_protected_v_is_clean(self):
