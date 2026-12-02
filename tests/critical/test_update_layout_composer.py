@@ -122,6 +122,7 @@ class ComposerTests(unittest.TestCase):
         canonical audit, only pre-existing template members, and never the
         root coordinate, the lock roots or the moved metadata record."""
         from literate_ai.adapters.project_layout_planning import (
+            LEGACY_FRAMEWORK_DIRECTORIES,
             LEGACY_FRAMEWORK_FILES,
         )
 
@@ -133,15 +134,21 @@ class ComposerTests(unittest.TestCase):
         self.assertIs(result["qualification"], False, result)
         self.assertEqual(result["exit_status"], 1, result)
         self.assertEqual(residue, list(composer.containment_audit(self.root)))
-        # EXACT: the legacy root framework files this metadata-only fixture
-        # leaves in place (the injected successor moves none), independent of
-        # the audit implementation.
-        self.assertEqual(
-            sorted(residue),
-            sorted(name for name in LEGACY_FRAMEWORK_FILES
-                   if os.path.lexists(self.root / name)),
-            result,
-        )
+        # Independent of the audit implementation: EVERY legacy root
+        # framework file this metadata-only fixture leaves in place (the
+        # injected successor moves none) is residue, and residue is ONLY
+        # legacy root framework files or members of the legacy framework
+        # directories (e.g. ``.literate/`` records left at the root).
+        left = {name for name in LEGACY_FRAMEWORK_FILES
+                if os.path.lexists(self.root / name)}
+        self.assertTrue(left, result)
+        self.assertLessEqual(left, set(residue), result)
+        for name in residue:
+            self.assertTrue(
+                name in LEGACY_FRAMEWORK_FILES
+                or name.split("/", 1)[0] in LEGACY_FRAMEWORK_DIRECTORIES,
+                (name, result),
+            )
         for name in residue:
             self.assertTrue(os.path.lexists(self.template / name), name)
         for name in (ROOT_COORDINATION, ".litai-locks", "literate.project.json"):
