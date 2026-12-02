@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -149,8 +150,21 @@ class ComposerTests(unittest.TestCase):
                 or name.split("/", 1)[0] in LEGACY_FRAMEWORK_DIRECTORIES,
                 (name, result),
             )
+        # Every residue member pre-exists in the template EXCEPT the metadata
+        # owner's own L4 reservation coordinates: ``_reserve`` (F3) creates
+        # them during the update by design and records them as its root lock
+        # custody; their retirement belongs to the output/config owner
+        # (``IDLE_LOCK_FILES``), which this metadata-only fixture does not
+        # run. Only that closed set, as regular lock files absent from the
+        # template, may appear.
+        from literate_ai.adapters.project_layout_output_owner import IDLE_LOCK_FILES
+
         for name in residue:
-            self.assertTrue(os.path.lexists(self.template / name), name)
+            if os.path.lexists(self.template / name):
+                continue
+            self.assertIn(name, IDLE_LOCK_FILES, (name, result))
+            node = (self.root / name).lstat()
+            self.assertTrue(stat.S_ISREG(node.st_mode), name)
         for name in (ROOT_COORDINATION, ".litai-locks", "literate.project.json"):
             self.assertNotIn(name, residue)
         self.assertTrue((self.root / "litai/literate.project.json").is_file())
