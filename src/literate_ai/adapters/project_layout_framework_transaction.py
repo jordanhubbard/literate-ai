@@ -212,6 +212,67 @@ def _canonical_name(expected):
     return "framework-placement-" + canonical_identity({"layout_plan": expected}).digest
 
 
+def _intent_paths(root, journal, intent):
+    """Every root-relative coordinate THIS owner's witnessed intent records
+    (its journal, placed destinations, created directories, coordination)."""
+    paths = [Path(journal).relative_to(root).as_posix()]
+    if intent is not None:
+        # The framework intent, or a renewal record that reuses ``_move``
+        # (its entries' destinations, when it records them).
+        paths += [
+            row.get("destination", source)
+            for source, row in intent.get("entries", {}).items()
+            if type(row) is dict
+        ]
+        paths += list(intent.get("new_directories", {}))
+        paths += list(intent.get("coordination", {}))
+    return paths
+
+
+def _retained_effect(root, paths, *, journal=None, intent=None, extra=()):
+    """§7.3 A5 + rev4 §4 before ONE effect (protecting scope ONLY; a no-op
+    elsewhere): ``scoped_effect`` with V's names admitted from this owner's
+    OWN witnessed records (``journal``/``intent``, the held stage ``extra``)."""
+    from literate_ai.adapters.project_layout_historical_retention import (
+        scoped_effect,
+    )
+
+    own = list(extra)
+    if journal is not None:
+        own += _intent_paths(Path(root), journal, intent)
+    scoped_effect(root, paths, own)
+
+
+def protected_names(root, expected):
+    """§7.3 rev4 §4: THIS owner's names in protected directories, decoded
+    from its OWN journal (intent) for ``expected`` (protecting roots)."""
+    from literate_ai.adapters.project_layout_historical_retention import (
+        scoped_names,
+    )
+
+    root = Path(root).absolute()
+    journal = journal_path(root, expected)
+    if not os.path.lexists(journal):
+        return {}
+    journal, intent = _decode(root, expected, journal)
+    return scoped_names(root, _intent_paths(root, journal, intent))
+
+
+def _require_retained_token_live(root, token):
+    """A RETAINED-SHARED framework token re-validated LIVE: its Q row and
+    node, the A5 shared-target proof, every Q row and the child-set rule
+    (V's names through the completed steps' witnessed records). Every other
+    token: nothing (unchanged)."""
+    from literate_ai.adapters.project_layout_framework_plan import is_retained_token
+
+    if is_retained_token(token):
+        from literate_ai.adapters.project_layout_historical_retention import (
+            require_shared_q_node,
+        )
+
+        require_shared_q_node(Path(root), "litai", token)
+
+
 def _bound(value, plan):
     if value is None:
         return None
@@ -655,6 +716,9 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
     # created RELATIVE TO the held descriptors, never by re-resolving the
     # path; the path is bound to the witnessed nodes before first use and
     # before the journal node is recorded. Released before publication.
+    # §7.3 A5 (protecting roots ONLY): the journal coordinate is a V name in
+    # the shared ``litai/.literate``; proved before the stage is created.
+    _retained_effect(root, (destination,))
     with ExitStack() as held_stage:
         with native._parent_scope(namespace, destination.parent):
             incoming, _held_parent, stage_witnesses = held_stage.enter_context(
@@ -761,6 +825,13 @@ def _stage(selection, expected, components, lease, namespace, bound=None):
         publish_directory_between_owned_parents_exclusive,
     )
 
+    _retained_effect(
+        root,
+        (destination,),
+        intent=intent,
+        journal=destination,
+        extra=(incoming.relative_to(root).as_posix(),),
+    )
     with native._parent_scope(namespace, destination.parent):
         publish_directory_between_owned_parents_exclusive(
             incoming,
@@ -810,6 +881,10 @@ def apply_framework_authority(
         _fail("original acknowledged framework plan differs")
     entries = _entries(plan)
     _bound(bound, plan)
+    if bound is not None:
+        # §7.3 A5 (a RETAINED-SHARED token ONLY): the live Q proof at the
+        # apply boundary, before any effect (no-op for every other token).
+        _require_retained_token_live(root, bound["framework_node"])
     # P2-local is CONDITIONAL (content §5 b): the mutating owner moves a
     # locally edited file only under the composer's issued authorization for
     # exactly this bound plan and exactly these coordinates; a standalone or
@@ -1377,6 +1452,7 @@ def _move(root, journal, intent, source, target, row, *, original, namespace):
     node, content, mode = filesystem._file(source)
     if (node, filesystem._identity(content), mode) != expected:
         _fail("original native publication input changed")
+    _retained_effect(root, (source, target), journal=journal, intent=intent)
     with (
         native._parent_scope(namespace, source.parent),
         native._parent_scope(namespace, target.parent),
@@ -1400,6 +1476,8 @@ def _move_directory(root, journal, intent, source, target, node, namespace):
     from literate_ai.adapters.exclusive_directory import (
         publish_directory_between_owned_parents_exclusive,
     )
+
+    _retained_effect(root, (source, target), journal=journal, intent=intent)
 
     with (
         native._parent_scope(namespace, source.parent),

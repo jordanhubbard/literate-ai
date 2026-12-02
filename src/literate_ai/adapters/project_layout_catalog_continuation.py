@@ -871,7 +871,12 @@ def select_contained_catalog_continuation(
         ),
         "framework_node": wire_node(context.directory_binding[1][:3])
         if predecessor is None
-        else _predecessor_facts.planned_directory_token(predecessor, "litai"),
+        # §7.3 A5: or the RETAINED-SHARED Q node token; this observation's
+        # prospective capture hid only exact Q rows and re-proved the Q and
+        # the child-set rule (``_retained_view``), as the token does again.
+        else _predecessor_facts.planned_directory_token(
+            predecessor, "litai", retained=True
+        ),
         "git_state": inventory["git_state"],
         "framework_git_state": inventory["framework_git_state"],
         "placements": placements,
@@ -1063,6 +1068,16 @@ def decode_catalog_continuation_plan(value):
         identity(value[key])
     for key in ("root_node", "framework_node"):
         if key == "framework_node" and type(value[key]) is dict:
+            from literate_ai.adapters.project_layout_framework_plan import (
+                RETAINED_TOKEN_KEYS,
+                require_retained_token,
+            )
+
+            if set(value[key]) == RETAINED_TOKEN_KEYS:
+                # §7.3 A5 (protecting roots ONLY): the RETAINED-SHARED Q
+                # node token (shape only; consumers re-validate it live).
+                require_retained_token(value[key])
+                continue
             # S6 prospective plan: the framework directory a predecessor
             # CREATES has only a planned token, never a native identity. Such
             # a plan decodes for comparison but never applies.
@@ -1171,7 +1186,22 @@ def bound_catalog_plan_identity(plan, token):
     prospective plan must pass the canonical PUBLIC codec.
     """
     plan = decode_catalog_continuation_plan(plan)
-    if (
+    from literate_ai.adapters.project_layout_framework_plan import (
+        is_retained_token,
+        require_retained_token,
+    )
+
+    if type(plan["framework_node"]) is not dict and is_retained_token(token):
+        # §7.3 A5: the native plan's framework node IS the retained Q node.
+        # PURE normalization: the LIVE Q proof runs at the apply boundary
+        # and the A5 proof + child-set rule before every effect.
+        require_retained_token(token)
+        if plan["framework_node"] != token["node"]:
+            _fail(
+                "continuation_plan_invalid",
+                "bound retained framework token is not this plan's live node",
+            )
+    elif (
         type(plan["framework_node"]) is dict
         or type(token) is not dict
         or set(token) != {"planned", "mode"}

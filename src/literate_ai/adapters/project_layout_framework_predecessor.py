@@ -113,7 +113,10 @@ def framework_predecessor(public, selection):
         # also when a later link such as P_cat extends the chain), or, under
         # the metadata owner's APPLIED link (PARTIAL), the native node that
         # link's custody vouches for (``planned_directory_token``).
-        or plan["framework_node"] != planned_directory_token(previous, "litai")
+        # §7.3 A5: or the RETAINED-SHARED Q node token, whose Q row and
+        # child-set rule the token itself re-validates live.
+        or plan["framework_node"]
+        != planned_directory_token(previous, "litai", retained=True)
     ):
         _fail("P_fw requires the applicable prospective public plan it issues")
     root = Path(selection.context.root)

@@ -370,8 +370,17 @@ def prospective_view(
     observations: dict,
     contents: dict,
     census: dict | None,
+    *,
+    held: tuple = (),
 ) -> None:
     """Turn one LIVE capture into the predecessor's prospective view, in place.
+
+    ``held`` (§7.3 A5, protecting roots ONLY): RETAINED-SHARED directories
+    the caller's own walk holds UNOPENED (output policy), so the capture has
+    no row for them. Each is proved by a separate held read of its live node
+    against the bound Q row, and the retained Q below it by the full Q
+    re-validation and the child-set rule (``require_retained_shared``); no
+    live member below it may be in the capture. Empty elsewhere: unchanged.
 
     Called only by the capture owner. Removed and renamed sources must be the
     exact bound native rows (full stamp); created coordinates must be absent
@@ -395,8 +404,12 @@ def prospective_view(
     for link in reversed(chain):
         _apply_link(link, observations, contents, census)
     shared = predecessor_retained_shared(predecessor)
+    if set(held) - set(shared):
+        _fail("a held directory is not a retained-shared directory of the chain")
     if shared:
-        _retained_view(predecessor, shared, observations, contents, census)
+        _retained_view(
+            predecessor, shared, observations, contents, census, held=tuple(held)
+        )
 
 
 def predecessor_retained_shared(predecessor) -> dict:
@@ -446,7 +459,9 @@ def require_retained_shared(predecessor, path: str) -> dict:
     return row
 
 
-def _retained_view(predecessor, shared, observations, contents, census) -> None:
+def _retained_view(
+    predecessor, shared, observations, contents, census, *, held=()
+) -> None:
     """The capture under a retained-shared chain (§7.3 A4/A5).
 
     Each retained-shared directory must be observed LIVE as exactly its bound
@@ -463,8 +478,36 @@ def _retained_view(predecessor, shared, observations, contents, census) -> None:
 
     for path in shared:
         require_retained_shared(predecessor, path)
-        observed = observations.get(path)
         row = shared[path]
+        if any(path == item or path.startswith(item + "/") for item in held):
+            # Held UNOPENED by the caller's walk: no capture row may exist at
+            # or below it except the chain's own planned rows; its live node
+            # is a separate held read, equal to the bound Q node and mode
+            # (the Q below it was re-proved by ``require_retained_shared``).
+            for name in observations:
+                if (name == path or name.startswith(path + "/")) and (
+                    "planned" not in observations[name]
+                ):
+                    raise ProjectLayoutPlanError(
+                        "retained_member_changed",
+                        f"a held retained directory has a captured member: {name}",
+                    )
+            from literate_ai.adapters.project_layout_historical_recovery import (
+                observe_retained,
+            )
+
+            live = observe_retained(predecessor.root, path)
+            if (
+                live.kind != "directory"
+                or list(live.node) != list(row["node"])
+                or stat.S_IMODE(live.node[2]) != row["mode"]
+            ):
+                raise ProjectLayoutPlanError(
+                    "retained_member_changed",
+                    f"retained-shared directory is not its bound Q node: {path}",
+                )
+            continue
+        observed = observations.get(path)
         if (
             observed is None
             or observed.get("kind") != "directory"
@@ -1300,6 +1343,10 @@ def admit_metadata_coordination(
     coordination = layout_coordination(root)
     if not coordination.project_scoped:
         return (), ()
+    from literate_ai.adapters.project_layout_migration import protected_coordination
+
+    # §7.3 A3 (protecting roots ONLY): the plan's own journal coordinate.
+    coordination, _retention = protected_coordination(root, coordination, plan_identity)
 
     def refuse(message):
         raise ProjectLayoutPlanError(

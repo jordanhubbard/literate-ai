@@ -731,7 +731,46 @@ def _current(
         fence()
 
 
+_RETAINED_OWN: ContextVar = ContextVar("litai_catalog_retained_own", default=None)
+
+
+def _catalog_own(root, journal, intent, *extra) -> list:
+    """Every coordinate THIS owner's witnessed intent names (its journal,
+    destinations, created directories, coordination) plus ``extra``."""
+    own = [Path(journal), *extra]
+    if intent is not None:
+        own += [Path(root) / row["destination"] for row in intent["entries"].values()]
+        own += [Path(root) / path for path in intent["new_directories"]]
+        own += [Path(root) / path for path in intent.get("coordination", {})]
+    return own
+
+
+@contextmanager
+def _retained_own(root, journal, intent, *extra):
+    """§7.3 (protecting roots ONLY): the catalog owner's OWN witnessed
+    coordinates for the child-set rule during its effects; outside the
+    composer's protecting scope the hook below is a constant no-op."""
+    token = _RETAINED_OWN.set((Path(root), _catalog_own(root, journal, intent, *extra)))
+    try:
+        yield
+    finally:
+        _RETAINED_OWN.reset(token)
+
+
+def _catalog_effect(*paths) -> None:
+    """§7.3 A5 + rev4 §4 before ONE catalog effect (protecting scope only)."""
+    own = _RETAINED_OWN.get()
+    if own is None:
+        return
+    from literate_ai.adapters.project_layout_historical_retention import (
+        scoped_effect,
+    )
+
+    scoped_effect(own[0], paths, own[1])
+
+
 def _move(source, target, entry, *, original, namespace):
+    _catalog_effect(source, target)
     owner = _owner()
     parents = (
         namespace.mutation_parents(source.parent, target.parent)
@@ -751,6 +790,7 @@ def _move(source, target, entry, *, original, namespace):
 
 
 def _move_directory(source, target, node, namespace):
+    _catalog_effect(source, target)
     parents = (
         namespace.mutation_parents(source.parent, target.parent)
         if namespace is not None
@@ -1417,7 +1457,8 @@ def _stage(root, selection, namespace, components, witnesses, bound=None):
         intent.pop("identity")
         for directory, _, _ in os.walk(incoming, topdown=False):
             owner._flush(Path(directory))
-    _move_directory(incoming, destination, intent["journal_node"], namespace)
+    with _retained_own(root, destination, intent, incoming):
+        _move_directory(incoming, destination, intent["journal_node"], namespace)
     _guard_journal(root, destination, intent)
     return destination, intent
 
@@ -2141,6 +2182,14 @@ def apply_catalog_continuation(selection, expected, *, bound=None):
     ):
         _fail("plan_stale", "catalog continuation is stale or blocked")
     _bound(bound, plan)
+    if bound is not None:
+        # §7.3 A5 (a RETAINED-SHARED token ONLY): the live Q proof at the
+        # apply boundary, before any effect.
+        from literate_ai.adapters.project_layout_framework_transaction import (
+            _require_retained_token_live,
+        )
+
+        _require_retained_token_live(root, bound["framework_node"])
     witnesses = _bind_transitions(selection)
     _require_components(witnesses)
     components = _component_records(witnesses, entries)
@@ -2156,6 +2205,8 @@ def apply_catalog_continuation(selection, expected, *, bound=None):
         journal, intent = _stage(
             root, selection, namespace, components, witnesses, bound
         )
+        own = ExitStack()
+        own.enter_context(_retained_own(root, journal, intent))
         try:
             for source, entry in intent["entries"].items():
                 if _entry_state(root, journal, source, entry) != "original":
@@ -2246,6 +2297,8 @@ def apply_catalog_continuation(selection, expected, *, bound=None):
             raise ProjectLayoutPlanError(
                 suffix, f"{error} (retained catalog journal; recover {expected})"
             ) from error
+        finally:
+            own.close()
     envelope = {
         "schema": "literate-ai/project-layout-catalog-continuation-result@1",
         "operation": "apply",
@@ -2725,7 +2778,10 @@ def _bind_catalog_recovery(query):
                     "recovering": True,
                 }
                 _load(root, expected, **context)
-            with _restore_source_namespaces(root, journal, intent):
+            with (
+                _restore_source_namespaces(root, journal, intent),
+                ExitStack() as own_scope,
+            ):
                 journal, intent = _load(root, expected, **context)
                 _current(
                     root,
@@ -2739,6 +2795,9 @@ def _bind_catalog_recovery(query):
                     },
                 )
                 entries = intent["entries"]
+                # §7.3 (protecting roots ONLY): this owner's OWN witnessed
+                # coordinates for the child-set rule during its restoration.
+                own_scope.enter_context(_retained_own(root, journal, intent))
                 # The independent producer history restores exact placed inodes
                 # before original catalog recovery validates its own postimages.
                 # No import/lease work for original journals without renewal data.

@@ -789,6 +789,17 @@ def renewal_step():
         def applied(self, root: Path, plan_identity: str) -> bool:
             return bool(renewal_journals(Path(root), plan_identity))
 
+        def protected_names(self, root: Path, plan_identity: str) -> dict:
+            """§7.3 rev4 §4: the names of THIS step's bound renewal journals
+            (found by its bound plan identity through the owners' own
+            decoders, never by a name pattern) in protected directories."""
+            from literate_ai.adapters.project_layout_historical_retention import (
+                scoped_names,
+            )
+
+            catalog, framework = _bound_journals(Path(root), plan_identity)
+            return scoped_names(Path(root), [*catalog, *framework])
+
         def compensate(self, root: Path, plan_identity: str) -> dict:
             # design §7.1: the framework owner's recovery restores its
             # renewals and the catalog owner's recovery restores its

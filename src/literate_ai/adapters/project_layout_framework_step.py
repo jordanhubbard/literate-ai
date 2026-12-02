@@ -124,9 +124,14 @@ def _metadata_admissions(root: Path, metadata_identity: str) -> dict:
     from literate_ai.adapters.project_layout_migration import (
         _load_journal,
         layout_coordination,
+        protected_coordination,
     )
 
-    coordination = layout_coordination(root)
+    # §7.3 A3 (protecting roots ONLY): THIS plan's metadata journal is at its
+    # own coordinate beside the retained singleton; unchanged elsewhere.
+    coordination, _retention = protected_coordination(
+        Path(root), layout_coordination(root), metadata_identity
+    )
     journal, _intent = _load_journal(coordination, metadata_identity)
     options = {"lock_custody": journal}
     if coordination.project_scoped:
@@ -379,6 +384,13 @@ def framework_step():
 
             identities = {row["owner"]: row["plan_identity"] for row in plan["steps"]}
             token = bound["effects"][0]["token"]
+            from literate_ai.adapters.project_layout_framework_transaction import (
+                _require_retained_token_live,
+            )
+
+            # §7.3 A5: a RETAINED-SHARED token is re-proved live (Q row,
+            # node, child-set rule) before the native re-plan binds it.
+            _require_retained_token_live(Path(root), token)
             options = _metadata_admissions(Path(root), identities["metadata"])
             live, selection = read_existing_framework_authority(
                 Path(root), **options, successor_consumers=True
@@ -425,6 +437,13 @@ def framework_step():
                 return False
             _decode(Path(root), plan_identity)
             return True
+
+        def protected_names(self, root: Path, plan_identity: str) -> dict:
+            from literate_ai.adapters.project_layout_framework_transaction import (
+                protected_names,
+            )
+
+            return protected_names(Path(root), plan_identity)
 
         def compensate(self, root: Path, plan_identity: str) -> dict:
             from literate_ai.adapters.project_layout_framework_transaction import (

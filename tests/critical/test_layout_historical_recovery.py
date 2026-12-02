@@ -1764,7 +1764,7 @@ class AuthenticAcceptanceTests(unittest.TestCase):
                     self.assertNotIn("unresolved", packet)
 
 
-class EndToEndProtectedUpdateTests(Base):
+class _ProtectedRootFixture(Base):
     """MODELLED end to end on a SYNTHETIC Git root (not an authentic
     producer run): a completed historical recovery U is modelled on a real
     legacy root (its retained metadata journal in ``.git``, the produced
@@ -1773,11 +1773,12 @@ class EndToEndProtectedUpdateTests(Base):
     apply (A3 journal coordinate, A5 member-wise placement), the committed
     archival (V history, owner journals, H), and a LATER update.
 
-    The FULL default-step V (``test_protected_v_is_clean``, the later V) is
-    the target: it stays a FAILING test until every successor owner's
-    closure proof accepts the retained-shared ``litai`` (item 2); it is never
-    skipped or reported as a pass. The metadata-only V proves the A5
-    member-wise placement AND its member-wise compensation."""
+    The FULL default-step V (``test_protected_v_is_clean``) and a LATER V
+    reach CLEAN success: every successor owner plans against the
+    retained-shared ``litai`` (its Q node token) and applies with the A5
+    proof and the child-set rule before each effect (item 2). The
+    metadata-only V proves the A5 member-wise placement AND its member-wise
+    compensation."""
 
     def setUp(self):
         super().setUp()
@@ -1862,7 +1863,7 @@ class EndToEndProtectedUpdateTests(Base):
 
         # The FULL default-step V (metadata plus every registered successor):
         # the composer requires full containment before it commits.
-        steps = composer.default_steps() if steps is None else steps
+        steps = self.default_steps() if steps is None else steps
         decisions = {"rewrite_reference": ("docs/user/project-layout.md",)}
         from tests.critical.test_update_layout_framework_predecessor import (
             modeled_origin,
@@ -1878,6 +1879,107 @@ class EndToEndProtectedUpdateTests(Base):
             result = composer.apply_update_layout(
                 self.root, plan["update_plan_identity"], decisions, steps=steps)
         return state, plan, result
+
+    @staticmethod
+    def default_steps():
+        """Every registered owner; the content owner's INSTALLED origin is
+        the fixture's initializing origin (as the composer's owner tests
+        model it), never the running checkout's."""
+        from literate_ai.adapters import project_layout_update as composer
+        from literate_ai.adapters.project_layout_content_step import content_step
+        from tests.support.fixtures_test_repository_initialization_e2e import origin
+
+        registered = composer.default_steps()
+        assert registered[-1].name == "content"
+        return (*registered[:-1], content_step(origin_provider=origin))
+
+    def plan_only(self, steps=None):
+        from literate_ai.adapters import project_layout_update as composer
+        from tests.critical.test_update_layout_framework_predecessor import (
+            modeled_origin,
+        )
+
+        steps = self.default_steps() if steps is None else steps
+        decisions = {"rewrite_reference": ("docs/user/project-layout.md",)}
+        with modeled_origin():
+            return composer.plan_update_layout(self.root, decisions, steps=steps)
+
+
+class ProtectedFullVPlanTests(_ProtectedRootFixture):
+    """Item 2 PLANNING (focused): every successor owner plans the FULL
+    default-step V against the RETAINED-SHARED ``litai`` (its Q node token,
+    Q re-proved below the unopened directory); nothing is written."""
+
+    def test_full_v_plans_against_the_retained_litai(self):
+        manifest = (self.root / "literate.project.json").read_bytes()
+        litai = _census(self.root / "litai")
+        plan = self.plan_only()
+        self.assertTrue(plan["applicable"], json.dumps(
+            {"blockers": plan.get("blockers"),
+             "steps": [{k: row.get(k) for k in ("owner", "applicable", "blockers")}
+                       for row in plan["steps"]]}, indent=1, default=str))
+        self.assertIn("historical_protects", plan)
+        framework = next(row for row in plan["steps"] if row["owner"] == "framework")
+        token = framework["effects"][0]["token"]
+        self.assertEqual(set(token), {"retained", "node", "mode", "protects"})
+        self.assertEqual((self.root / "literate.project.json").read_bytes(), manifest)
+        self.assertEqual(_census(self.root / "litai"), litai)
+        self.assertEqual(_census(self.journal), self.retained)
+
+
+class ProtectedFullVSafetyTests(_ProtectedRootFixture):
+    """The safety refusals the full V KEEPS (replacing the former pin of the
+    item-2 refusal): a foreign child of the retained ``litai`` and a Q member
+    changed between plan and apply refuse typed, before any write."""
+
+    def test_foreign_child_of_retained_litai_refuses_before_any_write(self):
+        (self.root / "litai" / "foreign.txt").write_text("not Q\n")
+        manifest = (self.root / "literate.project.json").read_bytes()
+        litai = _census(self.root / "litai")
+        try:
+            plan = self.plan_only()
+        except ProjectLayoutPlanError as exc:
+            self.assertEqual(exc.code, "project.layout.retained_member_changed", exc)
+        else:
+            self.assertFalse(plan["applicable"], plan)
+            codes = {row["code"] for row in plan["blockers"]}
+            self.assertIn("project.layout.retained_member_changed", codes, plan)
+        self.assertEqual((self.root / "literate.project.json").read_bytes(), manifest)
+        self.assertEqual(_census(self.root / "litai"), litai)
+        self.assertEqual(_census(self.journal), self.retained)
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_q_member_changed_after_plan_refuses_apply_before_any_write(self):
+        from literate_ai.adapters import project_layout_update as composer
+        from tests.critical.test_update_layout_framework_predecessor import (
+            modeled_origin,
+        )
+
+        plan = self.plan_only()
+        self.assertTrue(plan["applicable"], plan.get("blockers"))
+        member = self.root / "litai/.literate/framework-placement-x/intent.json"
+        member.write_text('{"changed": true}\n')
+        manifest = (self.root / "literate.project.json").read_bytes()
+        litai = _census(self.root / "litai")
+        decisions = {"rewrite_reference": ("docs/user/project-layout.md",)}
+        with modeled_origin():
+            try:
+                result = composer.apply_update_layout(
+                    self.root, plan["update_plan_identity"], decisions,
+                    steps=self.default_steps())
+            except ProjectLayoutPlanError as exc:
+                code = exc.code
+            else:
+                self.assertNotEqual(result.get("status"), "applied", result)
+                code = result.get("error", {}).get("code")
+        self.assertEqual(code, "project.layout.retained_member_changed")
+        self.assertEqual((self.root / "literate.project.json").read_bytes(), manifest)
+        self.assertEqual(_census(self.root / "litai"), litai)
+        self.assertEqual(_census(self.journal), self.retained)
+
+
+class EndToEndProtectedUpdateTests(_ProtectedRootFixture):
+    __doc__ = _ProtectedRootFixture.__doc__
 
     @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
     def test_metadata_only_v_compensates_member_wise(self):
@@ -1912,25 +2014,6 @@ class EndToEndProtectedUpdateTests(Base):
                                        metadata["plan_identity"])
         self.assertFalse(os.path.lexists(live))
         hp.revalidate(hp.load_retention(self.root, self.coordination))
-
-    def test_full_v_today_refuses_typed_before_any_write(self):
-        """The CURRENT state of item 2, pinned (update it when the successor
-        closure proofs land): the full V's plan is not applicable; the
-        framework and content owners refuse ``historical_retained_update_owners``
-        (never a misleading Q-changed or local-change code); nothing is
-        written (litai, the singleton and the manifest are unchanged)."""
-        manifest = (self.root / "literate.project.json").read_bytes()
-        litai = _census(self.root / "litai")
-        _state, plan, result = self.update()
-        self.assertIsNone(result, result)
-        self.assertFalse(plan["applicable"])
-        codes = {row["owner"]: row["code"] for row in plan["blockers"]}
-        for owner in ("framework", "content"):
-            self.assertEqual(codes.get(owner),
-                             "project.layout.historical_retained_update_owners", plan)
-        self.assertEqual((self.root / "literate.project.json").read_bytes(), manifest)
-        self.assertEqual(_census(self.root / "litai"), litai)
-        self.assertEqual(_census(self.journal), self.retained)
 
     @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
     def test_protected_v_is_clean(self):

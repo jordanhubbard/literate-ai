@@ -540,6 +540,9 @@ class ContentJournal:
         if os.path.lexists(self.directory) or os.path.lexists(stage):
             _fail("exists", "a content journal for this plan already exists")
         metadata_node = _directory_node(parent)
+        # §7.3 A5 + rev4 §4 (protecting roots ONLY; a no-op elsewhere): the
+        # stage and the journal are V names in the shared ``litai/.literate``.
+        _retained_effect(root, (stage, self.directory))
         stage.mkdir(mode=0o700)
         stage_node = _directory_node(stage)
         areas = {}
@@ -569,6 +572,7 @@ class ContentJournal:
         _flush(stage)
         if _directory_node(parent) != metadata_node:
             _fail("foreign", "the framework metadata directory changed")
+        _retained_effect(root, (self.directory,), stage, self.directory, value)
         publish_directory_exclusive(
             stage,
             self.directory,
@@ -614,6 +618,12 @@ class ContentJournal:
                 )
                 _flush(journal / "dirs")
                 _flush(journal)
+                _retained_effect(
+                    root,
+                    (_confined(root, directory["path"]),),
+                    journal,
+                    intent=intent,
+                )
                 publish_directory_between_owned_parents_exclusive(
                     staged,
                     _confined(root, directory["path"]),
@@ -624,6 +634,7 @@ class ContentJournal:
                 made[position] = node
                 self._phase(f"directory:{position}")
             if entry["before"] is not None:
+                _retained_effect(root, (target,), journal, intent=intent)
                 move_file_between_owned_parents_exclusive(
                     target,
                     journal / "before" / str(index),
@@ -671,6 +682,7 @@ class ContentJournal:
             _flush(journal / "after")
             _flush(journal)
             self._phase(f"staged:{index}")
+            _retained_effect(root, (target,), journal, intent=intent)
             move_file_between_owned_parents_exclusive(
                 staged,
                 target,
@@ -680,6 +692,50 @@ class ContentJournal:
             )
             _flush(target.parent)
             self._phase(f"placed:{index}")
+
+
+def _intent_paths(journal: Path, intent: dict | None) -> list:
+    """Every coordinate THIS owner's witnessed intent names: the journal,
+    each entry path and each created directory."""
+    paths = [journal]
+    if intent is not None:
+        paths += [row["path"] for row in intent["entries"]]
+        paths += [row["path"] for row in intent["directories"]]
+    return paths
+
+
+def _retained_effect(root, paths, *own, intent=None) -> None:
+    """§7.3 A5 + rev4 §4 before ONE effect, inside the composer's protecting
+    scope for this root ONLY (a constant no-op elsewhere). V's names come
+    from this owner's OWN witnessed records (``own``: the stage and journal
+    coordinates; ``intent``: its sealed intent's coordinates)."""
+    from literate_ai.adapters.project_layout_historical_retention import (
+        scoped_effect,
+    )
+
+    names = []
+    for item in own:
+        if isinstance(item, dict):
+            names += _intent_paths(Path(root), item)[1:]
+        else:
+            names.append(item)
+    if intent is not None:
+        names += _intent_paths(Path(root), intent)[1:]
+    scoped_effect(Path(root), paths, names)
+
+
+def protected_names(root: Path, identity: str) -> dict:
+    """§7.3 rev4 §4: THIS owner's names in protected directories, decoded
+    from its OWN sealed intent for ``identity`` (protecting roots)."""
+    from literate_ai.adapters.project_layout_historical_retention import (
+        scoped_names,
+    )
+
+    journal = journal_path(Path(root), identity)
+    if not os.path.lexists(journal):
+        return {}
+    intent = _decode_intent(journal, identity)
+    return scoped_names(Path(root), _intent_paths(journal, intent))
 
 
 def _successor_attempt(root: Path, journal: Path, identity: str) -> Path:
@@ -846,6 +902,7 @@ def recover_content_update(root: Path, identity: str) -> dict[str, Any]:
             ):
                 foreign.append({"path": path, "reason": "post-image changed in place"})
                 continue
+            _retained_effect(root, (target,), journal, intent=intent)
             move_file_between_owned_parents_exclusive(
                 target,
                 journal / "after" / str(index),
@@ -880,6 +937,7 @@ def recover_content_update(root: Path, identity: str) -> dict[str, Any]:
                 {"path": path, "reason": "journaled pre-image changed or left"}
             )
             continue
+        _retained_effect(root, (target,), journal, intent=intent)
         move_file_between_owned_parents_exclusive(
             held,
             target,
@@ -923,6 +981,7 @@ def recover_content_update(root: Path, identity: str) -> dict[str, Any]:
             retained.append(directory["path"])
             continue
         above = parent_node(directory["parent"])
+        _retained_effect(root, (path,), journal, intent=intent)
         publish_directory_between_owned_parents_exclusive(
             path,
             held,

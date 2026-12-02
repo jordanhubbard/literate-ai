@@ -3063,15 +3063,32 @@ def _rollback_protected(
     if retention.binding() != plan.get("historical_protects"):
         _fail("anchor_invalid", "the protecting anchors are not the journal's")
     if journals:
-        from literate_ai.adapters.project_layout_historical_recovery import (
-            refuse_unresolved,
+        # Compensation AFTER successors: each successor's own canonical
+        # residue decoder names exactly what it left in the shared
+        # ``litai/`` (its rolled-back journal, retained directories). None
+        # (every successor refused before its first write, or left
+        # nothing): the member-wise inverse below is exact. Any residue in a
+        # SHARED retained directory has no member-wise relocation designed:
+        # refused typed before any write (the envelope stays for
+        # ``--recover``).
+        from literate_ai.adapters.project_layout_output_owner import (
+            admit_output_config_residue,
         )
 
-        refuse_unresolved(
-            "historical_retained_update_owners",
-            "metadata compensation after successors: their residue in a shared "
-            "retained directory has no member-wise relocation",
-        )
+        with protecting(retention):
+            residue = _successor_residue(root, root / "litai", journals)
+            residue |= set(admit_output_config_residue(root, root / "litai"))
+        if residue:
+            from literate_ai.adapters.project_layout_historical_recovery import (
+                refuse_unresolved,
+            )
+
+            refuse_unresolved(
+                "historical_retained_update_owners",
+                "metadata compensation after successors: their residue in a "
+                "shared retained directory has no member-wise relocation: "
+                + ", ".join(sorted(residue)[:8]),
+            )
     _guard_git(root, plan)
     _require_worktree_members(root, (*files, *edits))
     marker = directory / "rolled-back"

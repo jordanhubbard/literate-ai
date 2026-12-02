@@ -1436,6 +1436,12 @@ def select_existing_framework_authority(
         else predecessor_facts.planned_directory_token(
             resources.predecessor,
             context.framework_root.relative_to(snapshot.root).as_posix(),
+            # §7.3 A5: a RETAINED-SHARED framework directory binds its Q
+            # node token; this selection's source scope re-proved the Q
+            # below it (``prospective_framework_source_scope``) and the token
+            # re-validates the Q row and the child-set rule. Every other
+            # root: the created (or applied) token, exactly as before.
+            retained=True,
         ),
         "git_state": inventory["git_state"],
         "framework_git_state": inventory["framework_git_state"],

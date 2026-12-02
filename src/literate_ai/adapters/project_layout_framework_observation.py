@@ -700,15 +700,24 @@ def prospective_framework_source_scope(predecessor, snapshot, context, live):
         predecessor_retained_shared as _retained_shared,
     )
 
-    if framework in _retained_shared(predecessor):
-        # §7.3 A5 (protecting root ONLY): checked BEFORE the prospective
-        # view. The source walk holds the framework directory unopened
-        # (output policy), so the retained view could only report a changed
-        # Q node; this closure proof does not re-prove the retained Q below
-        # ``litai`` and refuses typed (``historical_retained_update_owners``).
-        # Empty elsewhere: no change.
-        _token(predecessor, framework)
-    prospective_view(predecessor, snapshot.root, nodes, contents, None)
+    retained = framework in _retained_shared(predecessor)
+    if retained:
+        # §7.3 A5 (protecting root ONLY): the framework directory is a
+        # RETAINED-SHARED Q-ancestor the metadata owner writes beneath. The
+        # source walk holds it UNOPENED (output policy), so the prospective
+        # view proves it by a separate held read of its live node against the
+        # bound Q row, and the retained Q below it by the full Q
+        # re-validation and the child-set rule (``require_retained_shared``,
+        # run again by the retained token). Empty elsewhere: no change.
+        _token(predecessor, framework, retained=True)
+    prospective_view(
+        predecessor,
+        snapshot.root,
+        nodes,
+        contents,
+        None,
+        **({"held": (framework,)} if retained else {}),
+    )
     # The issued CHAIN creates the framework directory (P_meta), also when a
     # later link (P_cat) extends it: the latest link creating it wins.
     link, created = predecessor, None
@@ -718,16 +727,43 @@ def prospective_framework_source_scope(predecessor, snapshot, context, live):
     from literate_ai.adapters.project_layout_predecessor import (
         applied_root,
         planned_directory_token,
-        predecessor_retained_shared,
     )
 
-    if created is None and framework in predecessor_retained_shared(predecessor):
-        # §7.3 A5: a RETAINED-SHARED framework directory (protecting root).
-        # This closure proof binds a CREATED (or applied) directory with
-        # nothing live below it; it does not yet re-prove the retained Q
-        # below ``litai``, so it refuses typed
-        # (``historical_retained_update_owners``), never a false creation.
-        planned_directory_token(predecessor, framework)
+    if created is None and retained:
+        # The retained-shared framework directory is held exactly once,
+        # unopened, by the same output policy; below it only the chain's
+        # planned rows (dropped: the planned subtree is never walked).
+        native = [
+            row
+            for row in held
+            if row["path"] == framework or row["path"].startswith(framework + "/")
+        ]
+        if native != [
+            {
+                "path": framework,
+                "kind": "unopened-output",
+                "reason": _OUTPUT_POLICY,
+                "source": False,
+            }
+        ]:
+            _fail("retained framework directory is not held as the Q directory")
+        for path in [
+            path
+            for path in nodes
+            if path == framework or path.startswith(framework + "/")
+        ]:
+            if "planned" not in nodes[path]:
+                _fail("live member below the retained framework directory")
+            nodes.pop(path)
+            contents.pop(path, None)
+        if type(planned_directory_token(predecessor, framework, retained=True)) is not dict:
+            _fail("retained framework directory token required")
+        return (
+            nodes,
+            contents,
+            tuple(sorted(held, key=lambda row: (row["path"], row["kind"]))),
+            census,
+        )
     if created is None and applied_root(predecessor) is not None:
         # PARTIAL continuation (design §4.2): the chain's FIRST link is the
         # metadata owner's APPLIED link for its COMPLETED placement, whose

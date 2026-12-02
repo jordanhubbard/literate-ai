@@ -290,7 +290,9 @@ def _require_original_source_namespace(snapshot, context, source_root, observati
 
         try:
             predecessor = predecessor_for(snapshot, context)
-            planned_directory_token(predecessor, "litai")
+            # §7.3 A5: a RETAINED-SHARED ``litai`` binds its Q node token,
+            # whose Q row, Q and child-set rule are re-validated live.
+            token = planned_directory_token(predecessor, "litai", retained=True)
         except ProjectLayoutPlanError as exc:
             raise ProjectLayoutPlanError(
                 "component_transition_unavailable",
@@ -322,6 +324,17 @@ def _require_original_source_namespace(snapshot, context, source_root, observati
     # The implicit project authority is another original directory, not a new
     # root adopted from the candidate or the contents of a replaced manifest.
     if predecessor is not None:
+        if type(token) is dict and "retained" in token:
+            # §7.3 A5 (protecting roots ONLY): the retained Q directory must
+            # still be exactly its Q node (never replaced).
+            _safe_directory(context.framework_root)
+            named = _node(context.framework_root)
+            if (
+                stat_is_link_or_reparse(named)
+                or [named.st_dev, named.st_ino, named.st_mode] != token["node"]
+            ):
+                _fail("retained framework root changed before Component selection")
+            return
         # Planned: it must still be absent (its creation is the predecessor's).
         if _lexists(context.framework_root):
             _fail("planned framework root exists before Component selection")

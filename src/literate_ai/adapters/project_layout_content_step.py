@@ -1074,6 +1074,11 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 return False  # no contained framework root: nothing was written
             return applied_content_update(Path(root), plan_identity)
 
+        def protected_names(self, root: Path, plan_identity: str) -> dict:
+            from literate_ai.adapters.project_update_journal import protected_names
+
+            return protected_names(Path(root), plan_identity)
+
         def compensate(self, root: Path, plan_identity: str) -> dict:
             from literate_ai.adapters.project_update_journal import (
                 recover_content_update,

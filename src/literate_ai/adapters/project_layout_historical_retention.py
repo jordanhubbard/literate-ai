@@ -247,10 +247,18 @@ def _left(protection: Protection) -> frozenset:
 
 
 def problems(retention: Retention, v_created: Mapping | None = None) -> list[str]:
+    from literate_ai.adapters.project_layout_historical_scope import (
+        v_witnessed_names,
+    )
+
     found = []
     prior = admitted_v_names(retention)
+    # The names V's COMPLETED steps placed, each decoded from that step's own
+    # witnessed journal records (``v_applying``; empty outside V's apply).
+    applying = v_witnessed_names()
     for protection in retention.protections:
-        created = _merge(candidate_names(retention, protection), prior, v_created)
+        created = _merge(candidate_names(retention, protection), prior, applying,
+                         v_created)
         found += hr.q_problems(retention.root, retention.journal, protection.projection,
                                created, left=_left(protection))
         found += singleton_problems(retention, protection)
@@ -661,6 +669,106 @@ def require_shared_row(root: Path, relative: str, row: Mapping) -> None:
     if found:
         hr._fail("retained_target_conflict", "; ".join(found[:20]))
     revalidate(retention)
+
+
+def require_shared_q_node(root: Path, relative: str, token: Mapping) -> None:
+    """A successor's RETAINED-SHARED token (``{"retained", "node", "mode",
+    "protects"}``) re-validated LIVE (read-only): the protecting U it names
+    still protects this root, its anchored Q row at ``relative`` is a
+    child-checked directory with exactly the token's node and mode, the A5
+    shared-target proof holds, and every Q row, child-set rule and anchored
+    candidate of every protecting U holds (``revalidate``; V's names only
+    through witnessed records)."""
+    retention = retention_for(root)
+    protection = _protection_of(retention, token["protects"])
+    q_row = _rows(protection, "root").get(relative)
+    if (
+        q_row is None
+        or [int(value) for value in q_row["node"]] != list(token["node"])
+        or stat.S_IMODE(int(q_row["node"][2])) != token["mode"]
+    ):
+        hr._fail("retained_member_changed",
+                 f"retained-shared token is not its anchored Q row: {relative}")
+    found = effect_problems(retention, relative, share=True)
+    if found:
+        hr._fail("retained_target_conflict", "; ".join(found[:20]))
+    revalidate(retention)
+    live = hr._node_at(retention.root / relative)
+    if live is None or list(live)[:2] != list(token["node"])[:2]:
+        hr._fail("retained_member_changed",
+                 f"retained-shared directory is not its Q node: {relative}")
+
+
+def q_directories(retention: Retention) -> list[str]:
+    """Every child-checked Q directory (root-relative) of every protecting U:
+    the directories whose child sets the rule closes."""
+    found = set()
+    for protection in retention.protections:
+        found.update(path for path, row in _rows(protection, "root").items()
+                     if row["kind"] == "directory" and "children" in row)
+    return sorted(found)
+
+
+def names_in_q(retention: Retention, paths) -> dict:
+    """``{D: [names]}``: for each root-relative V path (a placed file, a
+    created directory, a journal), the component immediately below every
+    child-checked Q directory D that is a proper ancestor of it. The
+    caller passes ONLY paths from its own witnessed records."""
+    directories = q_directories(retention)
+    names: dict = {}
+    for path in paths:
+        hr.relative_parts(path)
+        for directory in directories:
+            if path.startswith(directory + "/"):
+                head = path[len(directory) + 1:].split("/", 1)[0]
+                names.setdefault(directory, set()).add(head)
+    return {key: sorted(value) for key, value in sorted(names.items())}
+
+
+def _root_relative(root: Path, path) -> str | None:
+    path = Path(path)
+    if not path.is_absolute():
+        return path.as_posix()
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return None
+
+
+def scoped_effect(root, paths, own=()) -> None:
+    """A successor owner's hook before ONE effect (§7.3 A5 + rev4 §4). Only
+    inside the composer's protecting scope for exactly this root; a constant
+    no-op on every other root. For every ``paths`` coordinate inside
+    ``litai`` (absolute, or root-relative): the A5 disjointness proof, then
+    the child-set rule with V's names admitted from ``own`` (the coordinates
+    THIS owner's witnessed records name: its journal, stage, placed and
+    created coordinates) plus V's completed steps' records."""
+    from literate_ai.adapters.project_layout_historical_scope import (
+        protecting_retention,
+    )
+
+    retention = protecting_retention()
+    if retention is None or Path(retention.root) != Path(root):
+        return
+    root = Path(retention.root)
+    names = [name for name in (_root_relative(root, item) for item in own)
+             if name is not None]
+    created = names_in_q(retention, names)
+    for path in paths:
+        relative = _root_relative(root, path)
+        if relative is not None and (relative == "litai"
+                                     or relative.startswith("litai/")):
+            require_effect(retention, relative, v_created=created)
+
+
+def scoped_names(root, own) -> dict:
+    """``names_in_q`` of an owner's witnessed coordinates (``own``) for the
+    retention protecting ``root`` (the active scope's, else the host
+    anchors')."""
+    retention = retention_for(Path(root))
+    names = [name for name in (_root_relative(Path(retention.root), item)
+                               for item in own) if name is not None]
+    return names_in_q(retention, names)
 
 
 # ---------------------------------------------------------------------------

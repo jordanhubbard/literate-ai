@@ -1357,6 +1357,56 @@ def _require_source(root: Path, effect: dict) -> None:
             _fail("foreign_state", f"{effect['path']} was replaced during review")
 
 
+def _own_paths(root: Path, journal: Path, plan: dict, *, issued: bool) -> list:
+    """Every coordinate THIS owner's witnessed records name: its journal,
+    its plan's move destinations and (``issued``) each node it ISSUED inside
+    ``litai`` (its ONE canonical residue decoder over its custody records)."""
+    own = [journal]
+    own += [root / row["to"] for row in plan["effects"] if row["kind"] == "move"]
+    if issued:
+        own += [
+            root / "litai" / name
+            for name in admit_output_config_residue(root, root / "litai")
+        ]
+    return own
+
+
+def _retained_effect(root, journal, plan, paths, *extra, issued=False) -> None:
+    """§7.3 A5 + rev4 §4 before ONE effect, inside the composer's protecting
+    scope for this root ONLY (a constant no-op elsewhere)."""
+    from literate_ai.adapters.project_layout_historical_scope import (
+        protecting_retention,
+    )
+
+    retention = protecting_retention()
+    if retention is None or Path(retention.root) != Path(root):
+        return
+    from literate_ai.adapters.project_layout_historical_retention import (
+        scoped_effect,
+    )
+
+    scoped_effect(
+        root,
+        paths,
+        [*_own_paths(Path(root), journal, plan, issued=issued), *extra],
+    )
+
+
+def protected_names(root: Path, expected: str) -> dict:
+    """§7.3 rev4 §4: THIS owner's names in protected directories, from its
+    OWN journal (intent plan, issued custody records) for ``expected``."""
+    from literate_ai.adapters.project_layout_historical_retention import (
+        scoped_names,
+    )
+
+    root = Path(root)
+    journal = journal_path(root, expected)
+    if not _exists(journal):
+        return {}
+    intent = _load_intent(journal, root, expected)
+    return scoped_names(root, _own_paths(root, journal, intent["plan"], issued=True))
+
+
 def _move(root: Path, effect: dict, namespace, *, back: bool = False) -> None:
     source = root / (effect["to"] if back else effect["path"])
     target = root / (effect["path"] if back else effect["to"])
@@ -1624,6 +1674,8 @@ def apply_output_config(
             _fail("recovery_pending", "an output/config journal already exists")
         parent = journal.parent
         require_safe_directory(parent)
+        # §7.3 A5 + rev4 §4 (protecting roots ONLY; a no-op elsewhere).
+        _retained_effect(root, journal, plan, (journal,))
         with _scope(namespace, parent / "x", parent / "x"):
             incoming = Path(tempfile.mkdtemp(prefix=".output-config-", dir=parent))
             for name in (_RETIRED, _LOCKS, _CUSTODY, _CREATED):
@@ -1648,6 +1700,7 @@ def apply_output_config(
         for name in (_RETIRED, _LOCKS, _CUSTODY, _CREATED):
             flush_migration_directory(incoming / name)
         flush_migration_directory(incoming)
+        _retained_effect(root, journal, plan, (journal,), incoming)
         with _scope(namespace, incoming, journal):
             publish_directory_between_owned_parents_exclusive(
                 incoming,
@@ -1682,6 +1735,13 @@ def apply_output_config(
         for effect in plan["effects"]:
             if effect["kind"] == "move":
                 _require_source(root, effect)
+                _retained_effect(
+                    root,
+                    journal,
+                    plan,
+                    (root / effect["path"], root / effect["to"]),
+                    issued=True,
+                )
                 _move(root, effect, namespace)
             elif effect["kind"] == "retire-directory":
                 # The directory moves WITH CodeGraph's writer gate still held
@@ -2222,6 +2282,9 @@ def recover_output_config(start: Path, expected: str) -> dict[str, Any]:
             if at_target:
                 if _exists(source):
                     _fail("recovery_conflict", f"{effect['path']} is occupied")
+                _retained_effect(
+                    root, journal, intent["plan"], (target, source), issued=True
+                )
                 _move(root, effect, namespace, back=True)
                 restored.append(effect["path"])
         if not _exists(journal / "rolled-back"):
@@ -2312,6 +2375,9 @@ def output_config_step():
 
         def applied(self, root: Path, plan_identity: str) -> bool:
             return applied_output_config(root, plan_identity)
+
+        def protected_names(self, root: Path, plan_identity: str) -> dict:
+            return protected_names(Path(root), plan_identity)
 
         def compensate(self, root: Path, plan_identity: str) -> dict:
             return recover_output_config(root, plan_identity)

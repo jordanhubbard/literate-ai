@@ -633,6 +633,11 @@ def _stage(
     for source, row in frame["entries"].items():
         if framework._state(root, frame_journal, source, row) != "published":
             _fail("framework publication changed before normal renewal intent")
+    # §7.3 A5 + rev4 §4 (protecting roots ONLY; a no-op elsewhere): the
+    # renewal journal is a V name in the shared ``litai/.literate``.
+    framework._retained_effect(
+        root, (journal,), journal=journal, intent=record, extra=(incoming,)
+    )
     with native._parent_scope(namespace, journal.parent):
         publish_directory_between_owned_parents_exclusive(
             incoming,

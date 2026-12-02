@@ -1531,6 +1531,18 @@ class MetadataStep(OwnerStep):
 
         return recover_legacy_layout_migration(root, plan_identity, acknowledge=True)
 
+    def protected_names(self, root: Path, plan_identity: str) -> dict:
+        """§7.3 rev4 §4: V's names in protected directories, decoded from
+        THIS plan's own member placement record (protecting roots only)."""
+        from literate_ai.adapters.project_layout_migration import (
+            layout_coordination,
+            protected_member_names,
+        )
+
+        return protected_member_names(
+            Path(root), layout_coordination(Path(root)), plan_identity
+        )
+
     def compensate_after(
         self, root: Path, plan_identity: str, successors: tuple
     ) -> dict:
@@ -2379,9 +2391,10 @@ def apply_update_layout(
             )
             retirement_owner = consumer_plans[0].owner
         coordination = layout_coordination(root)
+        protection = None
         if "historical_protects" in plan:
             # rev4 §4 (d): V apply start re-validates Q against U's anchors.
-            _historical_protection(root, plan["historical_protects"])
+            protection = _historical_protection(root, plan["historical_protects"])
         # PARTIAL continuation: the metadata step's ALREADY-APPLIED completed
         # journal is admitted beside the new envelope only by its own plan
         # identity through the completed-placement decoder.
@@ -2475,6 +2488,29 @@ def apply_update_layout(
         # re-acquires that coordinate itself); L1 still excludes every other
         # contained lifecycle operation meanwhile (§8.3).
         contained_lock = locks.enter_context(ExitStack())
+        completed: list = []
+        if protection is not None:
+            # §7.3 A4 + rev4 §4 for the WHOLE step chain on a protecting root:
+            # the owners' discovery scans exclude exactly U's Q, and the
+            # child-set rule admits the names V's COMPLETED steps placed,
+            # each decoded from that step's own witnessed journal records at
+            # the moment of the check (never observed). Every other root:
+            # no scope, exactly as before.
+            from literate_ai.adapters.project_layout_historical_scope import (
+                protecting,
+                v_applying,
+            )
+
+            locks.enter_context(protecting(protection))
+            locks.enter_context(
+                v_applying(
+                    lambda: _v_step_names(
+                        root,
+                        completed,
+                        {row["owner"]: row["plan_identity"] for row in plan["steps"]},
+                    )
+                )
+            )
         try:
             for step in selected:
                 if step.successor and step.name in preserved_owners:
@@ -2506,6 +2542,7 @@ def apply_update_layout(
                         ),
                     )
                     results.append({"owner": step.name, "status": "applied"})
+                    completed.append(step)
                     del outcome
                     if after_step is not None:
                         after_step(step.name)
@@ -2519,6 +2556,7 @@ def apply_update_layout(
                     )
                 outcome = step.apply(root, live, decisions)
                 results.append({"owner": step.name, "status": "applied"})
+                completed.append(step)
                 if step.contained_after():
                     contained_lock.enter_context(  # L2-contained
                         hold_lifecycle_lock_coordinate(
@@ -2590,6 +2628,24 @@ def apply_update_layout(
             results,
             after_step=after_step,
         )
+
+
+def _v_step_names(root, steps, identities) -> dict:
+    """rev4 §4 N(D) during V's apply (§7.3 protecting roots ONLY): the
+    names each COMPLETED step of V placed in a child-checked Q directory,
+    decoded at the moment of the check from that step's OWN witnessed
+    journal records (``protected_names``: the metadata member placement
+    record, a successor's journal intent). A step without a protected
+    names decoder contributes nothing (any name it left refuses as a
+    foreign child)."""
+    names: dict = {}
+    for step in steps:
+        decoder = getattr(step, "protected_names", None)
+        if decoder is None:
+            continue
+        for directory, found in decoder(root, identities[step.name]).items():
+            names.setdefault(directory, set()).update(found)
+    return {key: sorted(value) for key, value in sorted(names.items())}
 
 
 def _finalize_committed(
@@ -3193,6 +3249,17 @@ def _complete_archival(
             for directory, names in protected_member_names(
                 root, coordination, identities["metadata"]
             ).items():
+                members.setdefault(directory, set()).update(names)
+        # Item 5: every SUCCESSOR's names in protected directories, decoded
+        # from that step's OWN journal records (``protected_names``), before
+        # any owner archival moves a journal.
+        for step in selected:
+            if step.name == "metadata":
+                continue
+            decoder = getattr(step, "protected_names", None)
+            if decoder is None:
+                continue
+            for directory, names in decoder(root, identities[step.name]).items():
                 members.setdefault(directory, set()).update(names)
         record_v_members(
             _historical_protection_rows(root, protects),

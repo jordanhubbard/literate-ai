@@ -96,3 +96,34 @@ def retained_excluded(path) -> bool:
         if relative.parts and not (tree == "root" and relative.parts[0] == ".git"):
             return excluded(retention, tree, relative.as_posix())
     return False
+
+
+# ---------------------------------------------------------------------------
+# rev4 §4 (child-set rule) during V's apply: the names V's COMPLETED steps
+# placed in protected directories, each decoded from that step's OWN
+# witnessed journal records at the moment of the check (never observed)
+# ---------------------------------------------------------------------------
+
+_V_NAMES: ContextVar = ContextVar("litai_historical_v_names", default=None)
+
+
+def v_applying(names):
+    """Context manager: ``names()`` returns ``{directory: [names]}`` decoded
+    from the witnessed records of V's steps that completed so far."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def scope():
+        token = _V_NAMES.set(names)
+        try:
+            yield
+        finally:
+            _V_NAMES.reset(token)
+
+    return scope()
+
+
+def v_witnessed_names() -> dict:
+    """The admitted V names of the active scope; ``{}`` outside it."""
+    names = _V_NAMES.get()
+    return {} if names is None else dict(names())

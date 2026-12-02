@@ -120,7 +120,9 @@ def catalog_predecessor(public, selection, references, *, plan_again):
         public != plan
         or not plan["applicable"]
         or plan["blockers"]
-        or plan["framework_node"] != planned_directory_token(previous, "litai")
+        # §7.3 A5: or the RETAINED-SHARED Q node token (re-validated live).
+        or plan["framework_node"]
+        != planned_directory_token(previous, "litai", retained=True)
     ):
         _fail("P_cat requires the applicable prospective public plan it issues")
     root = Path(selection.context.root)
