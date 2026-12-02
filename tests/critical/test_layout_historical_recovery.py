@@ -1782,21 +1782,35 @@ class _ProtectedRootFixture(Base):
 
     def setUp(self):
         super().setUp()
-        from literate_ai.adapters import project_layout_migration as migration
+        self._make_root()
+        self._model_u()
+
+    def _make_root(self):
+        """The legacy root (the REAL initializer's LEGACY_ROOT_FIXTURE),
+        committed to a fresh Git repository."""
         from literate_ai.adapters.project_scaffold_placement import ScaffoldLayout
-        from literate_ai.contracts import canonical_identity
-        from tests.e2e import test_retained_harness_receipts as original
         from tests.support.fixtures_test_repository_initialization_e2e import (
             initialize_root,
         )
 
         self.root = self.base / "project"
         initialize_root(self.root, _layout=ScaffoldLayout.LEGACY_ROOT_FIXTURE)
+        self._commit_root()
+
+    def _commit_root(self):
+        from tests.e2e import test_retained_harness_receipts as original
+
         self.git = lambda *arguments: original._fixture_git(self.root, *arguments)
-        self.git("init", "-q", "-b", "main")
-        self.git("add", ".")
+        if not (self.root / ".git").exists():
+            self.git("init", "-q", "-b", "main")
+        self.git("add", "-A", ".")
         self.git("-c", "user.name=Fixture", "-c", "user.email=layout@example.invalid",
-                 "commit", "-qm", "Original")
+                 "commit", "-qm", "Original", "--allow-empty")
+
+    def _model_u(self):
+        from literate_ai.adapters import project_layout_migration as migration
+        from literate_ai.contracts import canonical_identity
+
         self.state = self.base / "state"
         self.state.mkdir(mode=0o700)
         os.chmod(self.state, 0o700)
@@ -2147,6 +2161,213 @@ class ProtectedSuccessorCompensationTests(_ProtectedRootFixture):
                          composer.RECOVERY_REQUIRED)
 
 
+class ResidueRecordWriteTests(Base):
+    """Item 1 (focused): ``_write_complete_or_absent`` under a modelled OS
+    whose ``os.write`` legally returns short counts and raises EINTR: the
+    final record is complete, or the call refuses typed and links nothing."""
+
+    def _record(self):
+        return {"schema": "x", "units": [{"path": "litai/a" * 40, "n": i}
+                                         for i in range(16)]}
+
+    def _patched(self, behaviour):
+        from unittest import mock
+
+        from literate_ai.adapters import project_layout_migration as migration
+
+        real = os.write
+        calls = []
+
+        def write(descriptor, data):
+            calls.append(len(data))
+            return behaviour(real, descriptor, bytes(data), len(calls))
+
+        return mock.patch.object(migration.os, "write", write), calls
+
+    def test_short_and_interrupted_writes_produce_the_complete_record(self):
+        from literate_ai.adapters import project_layout_migration as migration
+        from literate_ai.contracts import canonical_json_bytes
+
+        def behaviour(real, descriptor, data, n):
+            if n % 3 == 0:
+                raise InterruptedError(4, "EINTR")
+            return real(descriptor, data[:1])  # a legal short write
+
+        patcher, calls = self._patched(behaviour)
+        with patcher:
+            migration._write_complete_or_absent(self.base, "record.json", self._record())
+        expected = canonical_json_bytes(self._record()) + b"\n"
+        self.assertGreater(len(calls), len(expected))
+        self.assertEqual((self.base / "record.json").read_bytes(), expected)
+        self.assertEqual(sorted(os.listdir(self.base)), ["record.json"])
+
+    def test_zero_or_overlong_write_refuses_without_link(self):
+        from literate_ai.adapters import project_layout_migration as migration
+
+        for label, behaviour in (
+            ("zero", lambda real, d, data, n: real(d, data[:1]) if n == 1 else 0),
+            ("overlong", lambda real, d, data, n: len(data) + 1),
+        ):
+            with self.subTest(label):
+                patcher, _calls = self._patched(behaviour)
+                with patcher:
+                    with self.assertRaises(ProjectLayoutPlanError) as raised:
+                        migration._write_complete_or_absent(
+                            self.base, "record.json", self._record())
+                self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+                # Never linked; this call's own partial stage is gone.
+                self.assertEqual(os.listdir(self.base), [])
+        # A later run with an honest OS writes the complete record.
+        migration._write_complete_or_absent(self.base, "record.json", self._record())
+        self.assertEqual(os.listdir(self.base), ["record.json"])
+
+    def test_foreign_or_partial_stage_refuses_and_stays(self):
+        from literate_ai.adapters import project_layout_migration as migration
+
+        stage = self.base / "record.json.stage"
+        stage.write_bytes(b"{")
+        os.chmod(stage, 0o600)
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            migration._write_complete_or_absent(self.base, "record.json", self._record())
+        self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+        self.assertEqual(stage.read_bytes(), b"{")
+        self.assertFalse((self.base / "record.json").exists())
+
+
+class ResidueDriftTests(_ProtectedRootFixture):
+    """Item 1 (focused): a crash right after ``successor-residue.json`` (before
+    the first move), then drift IN PLACE in a recorded residue unit. Resume
+    re-proves the unit with its original owner's decoder before the move and
+    refuses typed: nothing moves, the record and the drifted node stay."""
+
+    _apply = ProtectedSuccessorCompensationTests._apply
+    _residue_record = ProtectedSuccessorCompensationTests._residue_record
+
+    def _crash_after_record(self):
+        from unittest import mock
+
+        from literate_ai.adapters import project_layout_migration as migration
+
+        plan = self.plan_only()
+        self.assertTrue(plan["applicable"], plan.get("blockers"))
+        original = migration._move_unit
+
+        def crashing(source, target, row, *, namespace=None):
+            if (Path(source).is_relative_to(self.root / "litai")
+                    and "/future/" in str(target)):
+                raise _Crash(row["path"])
+            return original(source, target, row, namespace=namespace)
+
+        def boom(owner):
+            if owner == "output/config":
+                raise ValueError("injected after the successors placed")
+
+        with mock.patch.object(migration, "_move_unit", crashing):
+            with self.assertRaises(_Crash):
+                self._apply(plan, boom)
+        record = self._residue_record(plan)
+        self.assertTrue(record.is_file())
+        units = json.loads(record.read_bytes())["units"]
+        self.assertTrue(units)
+        return plan, record, units
+
+    def _member(self, units, *, regular=True):
+        """A member of the FIRST unit in relocation order (non-journal units
+        first, then by path), so no unit may legitimately move before the
+        drifted one is reached: a regular file inside it, or (``regular``
+        False and no file) the unit itself."""
+        first = sorted(units, key=lambda row: (
+            (self.root / row["path"] / "intent.json").exists(), row["path"]))[0]
+        unit = self.root / first["path"]
+        if unit.is_file():
+            return unit
+        for current, _dirs, files in os.walk(unit):
+            for name in sorted(files):
+                return Path(current) / name
+        if regular:
+            self.fail(f"no regular member in the first residue unit {first}")
+        return unit
+
+    def _resume_refuses(self, plan, record, units, member):
+        from literate_ai.adapters import project_layout_update as composer
+        from tests.critical.test_update_layout_framework_predecessor import (
+            modeled_origin,
+        )
+
+        record_bytes = record.read_bytes()
+        litai = _nodes(self.root / "litai")
+        future = record.parent / "future"
+        moved = _nodes(future) if future.exists() else {}
+        with modeled_origin():
+            try:
+                result = composer.recover_update_layout(
+                    self.root, plan["update_plan_identity"], steps=self.default_steps())
+            except ProjectLayoutPlanError as exc:
+                code = exc.code
+            else:
+                self.assertNotEqual(result.get("status"), "compensated", result)
+                code = result.get("error", {}).get("code")
+        self.assertIn(code, {"project.layout.recovery_conflict",
+                             "project.layout.recovery_pending"}, code)
+        # No move: litai and future are exactly as the crash left them
+        # (plus the drift), and the record is unchanged.
+        self.assertEqual(_nodes(self.root / "litai"), litai)
+        self.assertEqual(_nodes(future) if future.exists() else {}, moved)
+        self.assertEqual(record.read_bytes(), record_bytes)
+        self.assertTrue(member.exists())
+        self.assertEqual(_census(self.journal), self.retained)
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_in_place_content_drift_refuses_with_no_move(self):
+        plan, record, units = self._crash_after_record()
+        member = self._member(units)
+        before = os.lstat(member)
+        with open(member, "r+b") as handle:  # same node, new bytes
+            content = handle.read()
+            handle.seek(0)
+            handle.write(bytes([content[0] ^ 1]) if content else b"x")
+        self.assertEqual(os.lstat(member).st_ino, before.st_ino)
+        self._resume_refuses(plan, record, units, member)
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_in_place_mode_drift_refuses_with_no_move(self):
+        plan, record, units = self._crash_after_record()
+        member = self._member(units, regular=False)
+        mode = stat.S_IMODE(os.lstat(member).st_mode)
+        os.chmod(member, mode ^ 0o004)
+        self._resume_refuses(plan, record, units, member)
+
+    @unittest.skipUnless(hasattr(os, "setxattr"), "POSIX ACL xattrs")
+    def test_in_place_acl_drift_refuses_with_no_move(self):
+        import errno
+        import struct
+
+        plan, record, units = self._crash_after_record()
+        member = self._member(units)
+        mode = stat.S_IMODE(os.lstat(member).st_mode)
+        # A POSIX ACL (version 2) granting a NAMED user read: USER_OBJ,
+        # USER(uid), GROUP_OBJ, MASK, OTHER.
+        entries = [(0x01, (mode >> 6) & 7, 0xFFFFFFFF), (0x02, 4, os.getuid()),
+                   (0x04, (mode >> 3) & 7, 0xFFFFFFFF), (0x10, 4, 0xFFFFFFFF),
+                   (0x20, mode & 7, 0xFFFFFFFF)]
+        raw = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
+        try:
+            os.setxattr(member, "system.posix_acl_access", raw)
+        except OSError as exc:
+            if exc.errno in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM):
+                self.skipTest(f"the volume does not model POSIX ACLs ({exc})")
+            raise
+        self._resume_refuses(plan, record, units, member)
+
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() == 0,
+                         "owner drift needs a second uid (root only)")
+    def test_in_place_owner_drift_refuses_with_no_move(self):
+        plan, record, units = self._crash_after_record()
+        member = self._member(units)
+        os.chown(member, 65534, -1)
+        self._resume_refuses(plan, record, units, member)
+
+
 class EndToEndProtectedUpdateTests(_ProtectedRootFixture):
     __doc__ = _ProtectedRootFixture.__doc__
 
@@ -2337,6 +2558,626 @@ class LaterAppliedVTests(_ProtectedRootFixture):
         state, plan, result = self.update()
         self.assertEqual(state.state, composer.CONTAINED, state)
         self.assertEqual((plan["blockers"], plan["steps"], result), ([], [], None))
+
+
+def _sid_bytes(text: str) -> bytes:
+    parts = [int(part) for part in text.split("-")[2:]]
+    authority, subs = parts[0], parts[1:]
+    return (bytes([1, len(subs)]) + authority.to_bytes(6, "big")
+            + b"".join(sub.to_bytes(4, "little") for sub in subs))
+
+
+def _nt_identity(owner, grants, *, null_dacl=False) -> dict:
+    """A modelled NT identity: ``grants`` is [(sid, mask[, type])]."""
+    import struct
+
+    aces = b""
+    for grant in grants:
+        sid, mask, kind = (*grant, 0)[:3]
+        body = _sid_bytes(sid)
+        aces += struct.pack("<BBHI", kind, 0x3, 8 + len(body), mask) + body
+    dacl = struct.pack("<BBHHH", 2, 0, 8 + len(aces), len(grants), 0) + aces
+    return {"kind": "nt", "owner": owner, "group": owner, "control": 0x1004,
+            "dacl": None if null_dacl else dacl.hex()}
+
+
+class _ModelledWindowsKernel:
+    """POSIX-backed model of the Win32 anchor kernel (the test seam of
+    ``project_layout_historical_native``): a handle is an ``O_NOFOLLOW``
+    descriptor; a symlink is opened AS ITSELF and reported as a reparse
+    point; identity is (st_dev, st_ino) as Python's Windows ``lstat``
+    reports (volume serial, file index); security is a modelled NT identity
+    per node, INHERITED from the parent at creation (``CreateDirectoryW`` /
+    ``CREATE_NEW`` with no explicit descriptor)."""
+
+    USER = "S-1-5-21-11-22-33-1001"
+    EVERYONE = "S-1-1-0"
+
+    def __init__(self, private_roots=()):
+        self.private = self.identity(self.USER)
+        self.foreign = _nt_identity(self.USER, [(self.USER, 0x1F01FF),
+                                                (self.EVERYONE, 0x1200A9)])
+        self.by_node, self.handles, self.next = {}, {}, 1
+        self.private_roots = {os.path.realpath(path) for path in private_roots}
+        self.write_behaviour, self.created_security = None, None
+        self.opened = 0
+        self.is_private_root = lambda path: False
+
+    @classmethod
+    def identity(cls, owner):
+        return _nt_identity(owner, [(cls.USER, 0x1F01FF), ("S-1-5-18", 0x1F01FF)])
+
+    def _node(self, path):
+        info = os.lstat(path)
+        return (info.st_dev, info.st_ino)
+
+    def set_security(self, path, value):
+        self.by_node[self._node(path)] = value
+
+    def _security_at(self, path):
+        node = self._node(path)
+        if node not in self.by_node:
+            private = (os.path.realpath(path) in self.private_roots
+                       or self.is_private_root(path))
+            return self.private if private else self.foreign
+        return self.by_node[node]
+
+    def _handle(self, value):
+        self.handles[self.next] = value
+        self.next += 1
+        return self.next - 1
+
+    def open(self, path, *, directory):
+        info = os.lstat(path)  # FileNotFoundError propagates
+        self.opened += 1
+        if stat.S_ISLNK(info.st_mode):
+            return self._handle(("link", path, info))
+        return self._handle(("fd", path, os.open(path, os.O_RDONLY | os.O_NOFOLLOW)))
+
+    def information(self, handle):
+        kind, _path, value = self.handles[handle]
+        info = value if kind == "link" else os.fstat(value)
+        attributes = (0x400 if kind == "link"
+                      else 0x10 if stat.S_ISDIR(info.st_mode) else 0x80)
+        return {"attributes": attributes, "volume": info.st_dev, "index": info.st_ino,
+                "links": info.st_nlink, "size": info.st_size,
+                "written": info.st_mtime_ns}
+
+    def read(self, handle, size):
+        return os.read(self.handles[handle][2], size)
+
+    def _inherit(self, path):
+        inherited = self._security_at(Path(path).parent)
+        self.by_node[self._node(path)] = (
+            self.created_security if self.created_security is not None else inherited)
+
+    def create_new(self, path):
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        self._inherit(path)
+        return self._handle(("fd", path, fd))
+
+    def create_directory(self, path):
+        os.mkdir(path, 0o700)
+        self._inherit(path)
+
+    def write(self, handle, data):
+        if self.write_behaviour is not None:
+            return self.write_behaviour(self.handles[handle][2], data)
+        return os.write(self.handles[handle][2], data)
+
+    def flush(self, handle):
+        os.fsync(self.handles[handle][2])
+
+    def security(self, handle):
+        return self._security_at(self.handles[handle][1])
+
+    def user_sid(self):
+        return self.USER
+
+    def close(self, handle):
+        kind, _path, value = self.handles.pop(handle)
+        if kind == "fd":
+            os.close(value)
+
+
+class WindowsAnchorPolicyTests(unittest.TestCase):
+    """Item 3 (pure): SID and DACL decoding and the NT privacy decision."""
+
+    def test_sid_and_ace_decoding(self):
+        from literate_ai.adapters import project_layout_historical_native as native
+
+        sid = "S-1-5-21-11-22-33-1001"
+        self.assertEqual(native.sid_string(_sid_bytes(sid)), sid)
+        self.assertIsNone(native.sid_string(b"\x01\x05"))
+        triples = native.ace_triples(_nt_identity(sid, [(sid, 7), ("S-1-1-0", 1, 1)])["dacl"])
+        self.assertEqual(triples, [(0, 7, sid), (1, 1, "S-1-1-0")])
+
+    def test_privacy_decision(self):
+        from literate_ai.adapters import project_layout_historical_native as native
+
+        kernel = _ModelledWindowsKernel()
+        user = kernel.USER
+        with native.modelled(kernel):
+            native.require_private(kernel.private, code="anchor_root_unsafe", label="x")
+            for label, value in (
+                ("other reader", kernel.foreign),
+                ("administrators owner", _ModelledWindowsKernel.identity("S-1-5-32-544")),
+                ("null dacl", _nt_identity(user, [], null_dacl=True)),
+                ("posix identity", {"kind": "posix", "mode": 0o700}),
+                ("undecodable allow", {**kernel.private, "dacl": (
+                    __import__("struct").pack("<BBHHH", 2, 0, 16, 1, 0)
+                    + __import__("struct").pack("<BBHI", 0, 0, 8, 1)).hex()}),
+            ):
+                with self.subTest(label):
+                    with self.assertRaises(hr.HistoricalRecoveryError) as raised:
+                        native.require_private(value, code="anchor_root_unsafe", label=label)
+                    self.assertEqual(raised.exception.code, "project.layout.anchor_root_unsafe")
+            # A DENY ACE for another principal narrows access: still private.
+            native.require_private(
+                _nt_identity(user, [(user, 0x1F01FF), ("S-1-1-0", 0x1F01FF, 1)]),
+                code="anchor_root_unsafe", label="deny")
+
+
+class WindowsAnchorCustodyTests(Base):
+    """Item 3 (focused, MODELLED on Linux through the native seam): the
+    Windows anchor chain, records and privacy run THROUGH
+    ``project_layout_historical_native`` (held handles, NT owner/DACL from
+    each node's own handle, inherited birth below a proven parent)."""
+
+    def setUp(self):
+        super().setUp()
+        from literate_ai.adapters import project_layout_historical_native as native
+
+        self.state = self.base / "state"
+        self.state.mkdir(mode=0o700)
+        self.kernel = _ModelledWindowsKernel(private_roots=[self.state])
+        context = native.modelled(self.kernel)
+        context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        self.target = self.state / "layout-recovery" / "key" / "u"
+
+    def test_chain_and_records_round_trip_through_native_custody(self):
+        hr.create_anchor_suffix(self.state, self.target)
+        self.assertEqual(hr.validate_anchor_chain(self.state, self.target), [])
+        record = hr._write_exclusive(self.target, "attempt-0.json", {"schema": "x", "n": 0})
+        self.assertEqual(hr.read_anchor(self.target, "attempt-0.json"), record)
+        self.assertGreater(self.kernel.opened, 0)
+        with hr.held_directory(self.target) as held:
+            facts = hr.read_held_file(held, "attempt-0.json")
+        self.assertEqual(facts.security["kind"], "nt")
+        self.assertEqual(self.code(lambda: hr._write_exclusive(
+            self.target, "attempt-0.json", {"schema": "x"})), "project.layout.anchor_conflict")
+        hr._write_planned(self.target, {"schema": hr.PLANNED_SCHEMA, "orphan": {}})
+        self.assertEqual(hr._read_planned(self.target)["schema"], hr.PLANNED_SCHEMA)
+
+    def test_foreign_or_unowned_state_root_refuses_without_any_write(self):
+        for label, value in (("readable", self.kernel.foreign),
+                             ("owner", _ModelledWindowsKernel.identity("S-1-5-32-544"))):
+            with self.subTest(label):
+                self.kernel.set_security(self.state, value)
+                self.assertEqual(self.code(lambda: hr.create_anchor_suffix(
+                    self.state, self.target)), "project.layout.anchor_root_unsafe")
+                self.assertEqual(os.listdir(self.state), [])
+
+    def test_existing_component_not_private_refuses_and_is_never_repaired(self):
+        hr.create_anchor_suffix(self.state, self.target)
+        middle = self.state / "layout-recovery" / "key"
+        self.kernel.set_security(middle, self.kernel.foreign)
+        self.assertEqual(self.code(lambda: hr.validate_anchor_chain(self.state, self.target)),
+                         "project.layout.anchor_root_unsafe")
+        self.assertEqual(self.kernel._security_at(middle), self.kernel.foreign)
+
+    def test_reparse_point_component_refuses(self):
+        hr.create_anchor_suffix(self.state, self.state / "layout-recovery")
+        elsewhere = self.state / "elsewhere"
+        elsewhere.mkdir(mode=0o700)
+        os.symlink(elsewhere, self.state / "layout-recovery" / "key")
+        self.assertEqual(self.code(lambda: hr.create_anchor_suffix(self.state, self.target)),
+                         "project.layout.anchor_root_unsafe")
+        self.assertEqual(os.listdir(elsewhere), [])
+
+    def test_record_not_private_at_birth_refuses_before_any_byte(self):
+        hr.create_anchor_suffix(self.state, self.target)
+        self.kernel.created_security = self.kernel.foreign
+        self.assertEqual(self.code(lambda: hr._write_exclusive(
+            self.target, "attempt-0.json", {"schema": "x"})), "project.layout.anchor_invalid")
+        self.assertEqual((self.target / "attempt-0.json").read_bytes(), b"")
+        self.assertEqual(self.code(lambda: hr.read_anchor(self.target, "attempt-0.json")),
+                         "project.layout.anchor_invalid")
+
+    def test_short_and_interrupted_writes_complete_or_refuse(self):
+        hr.create_anchor_suffix(self.state, self.target)
+        calls = []
+
+        def short(fd, data):
+            calls.append(len(data))
+            if len(calls) % 4 == 0:
+                raise InterruptedError(4, "EINTR")
+            return os.write(fd, data[:3])
+
+        self.kernel.write_behaviour = short
+        record = hr._write_exclusive(self.target, "a.json", {"schema": "x", "pad": "y" * 64})
+        self.assertEqual(hr.read_anchor(self.target, "a.json"), record)
+        self.kernel.write_behaviour = lambda fd, data: 0
+        self.assertEqual(self.code(lambda: hr._write_exclusive(
+            self.target, "b.json", {"schema": "x"})), "project.layout.anchor_invalid")
+
+    def test_held_node_renamed_under_the_model_refuses(self):
+        # Native Windows refuses the rename itself (no delete sharing); the
+        # model allows it, so the path re-binding check must refuse.
+        hr.create_anchor_suffix(self.state, self.target)
+        with self.assertRaises(hr.HistoricalRecoveryError):
+            with hr.held_directory(self.target, code="anchor_invalid") as held:
+                os.rename(self.target, self.target.with_name("moved"))
+                os.mkdir(self.target, 0o700)
+                hr.observe_held_directory(held, code="anchor_invalid")
+
+    def test_separation_and_key_use_native_identity(self):
+        project = self.base / "project"
+        (project / ".git").mkdir(parents=True)
+        hr.require_anchor_separation(self.state / "layout-recovery", project, project / ".git")
+        key = hr.project_key(project, project / ".git")
+        self.assertEqual(len(key), 64)
+        self.assertEqual(self.code(lambda: hr.require_anchor_separation(
+            project / "inside", project, project / ".git")), "project.layout.anchor_root_unsafe")
+
+
+class WindowsModelledProtectedUpdateTests(_ProtectedRootFixture):
+    """Item 3 + item 6 (focused, MODELLED Windows): the whole fixture (U's
+    anchors, attempt, transfers into H) and the FULL protected V run with
+    the anchors and every held primitive through the native Windows seam,
+    and the member-wise placement inside the Windows LOCK HANDOFF
+    (``_member_handoff``: native lock IDs recorded, framework + root L3/L4
+    released, units moved, the same lock files re-acquired level by level
+    and re-proved). Lock identity is modelled as (st_dev, st_ino)."""
+
+    def setUp(self):
+        from unittest import mock
+
+        from literate_ai.adapters import project_layout_historical_native as native
+        from literate_ai.adapters import project_layout_migration as migration
+
+        self.kernel = _ModelledWindowsKernel()
+        # The state root (created private by the fixture) is the one
+        # provably private parent; everything else is modelled foreign.
+        self.kernel.is_private_root = lambda path: hasattr(self, "base") and (
+            os.path.realpath(path) == os.path.realpath(self.base / "state"))
+        context = native.modelled(self.kernel)
+        context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        for name, value in (
+            ("_windows_lock_handoff", lambda: True),
+            ("_lock_file_identity",
+             lambda path: (os.lstat(path).st_dev, os.lstat(path).st_ino)),
+        ):
+            patcher = mock.patch.object(migration, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        super().setUp()
+
+    first_v = EndToEndProtectedUpdateTests.first_v
+
+    def test_protected_v_applies_through_native_custody_and_lock_handoff(self):
+        from unittest import mock
+
+        from literate_ai.adapters import project_layout_migration as migration
+
+        moves = []
+        original = migration._Reservation.moving
+
+        def moving(reservation, source, target):
+            moves.append((Path(source).name, Path(target).name))
+            return original(reservation, source, target)
+
+        opened = self.kernel.opened
+        with mock.patch.object(migration._Reservation, "moving", moving):
+            self.first_v()
+        self.assertIn(("future", "litai"), moves)
+        self.assertGreater(self.kernel.opened, opened)
+
+    def test_lock_replaced_during_the_handoff_refuses(self):
+        from unittest import mock
+
+        from literate_ai.adapters import project_layout_migration as migration
+
+        original = migration._move_unit
+        swapped = []
+
+        def move(source, target, row, *, namespace=None):
+            original(source, target, row, namespace=namespace)
+            if swapped or not Path(target).is_relative_to(self.root / "litai"):
+                return
+            for lock in migration._known_locks(self.root, self.root / "litai"):
+                if lock.exists() and lock.is_relative_to(target):
+                    # A peer replaces a released lock file (same bytes, new
+                    # node) inside the handoff window.
+                    content = lock.read_bytes()
+                    lock.unlink()
+                    lock.write_bytes(content)
+                    swapped.append(lock)
+                    return
+
+        with mock.patch.object(migration, "_move_unit", move):
+            _state, plan, result = self.update()
+        self.assertTrue(swapped, "no lock unit moved inside the handoff")
+        self.assertIsNotNone(result, plan)
+        self.assertNotEqual(result.get("status"), "applied", result)
+        self.assertEqual(_census(self.journal), self.retained)
+
+
+class LaterContainedAdditionTests(_ProtectedRootFixture):
+    """Item 4 (focused): a LATER public ``update --apply --adopt-added`` on
+    the contained protecting root ADDS an upstream file directly below the
+    child-checked Q directory ``litai``. The ORIGINAL contained owner's
+    targets are admitted only through the host members record written
+    before its first write (``contained_update_guard``); exit 0, Q intact,
+    the name witnessed; a FOREIGN name in the same directory still refuses;
+    the following update is a clean no-op. The journaled branch on the
+    protecting root refuses outside the composer's scope, and inside it a Q
+    tamper refuses the effect."""
+
+    first_v = EndToEndProtectedUpdateTests.first_v
+    invoke = LaterAppliedVTests.invoke
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_adopted_addition_below_q_is_witnessed_and_applies(self):
+        from unittest import mock
+
+        from literate_ai.adapters import project_layout_historical_retention as hp
+        from literate_ai.adapters import project_layout_update as composer
+        from literate_ai.adapters import project_update_apply as publication
+        from literate_ai.adapters import project_updates as updates
+        from literate_ai.cli import project
+        from tests.critical.test_update_layout_framework_predecessor import (
+            modeled_origin,
+        )
+        from tests.support.fixtures_test_repository_initialization_e2e import origin
+
+        self.first_v()
+        relative = "litai/ADDED-GUIDE.md"
+        added = b"# Added upstream guide\n"
+        render = updates._upstream_template
+
+        def upstream(*args, **kwargs):
+            content = dict(render(*args, **kwargs))
+            content[relative] = added
+            return content
+
+        with (
+            modeled_origin(),
+            mock.patch.object(updates, "_upstream_template", side_effect=upstream),
+            mock.patch.object(publication, "_upstream_template", side_effect=upstream),
+            mock.patch.object(
+                project, "FilesystemProjectUpdateAdapter",
+                side_effect=lambda: updates.FilesystemProjectUpdateAdapter(
+                    origin_provider=origin)),
+        ):
+            status, out, err = self.invoke("--apply", "--adopt-added")
+            self.assertEqual(status, 0, out + err)
+            result = json.loads(out)["result"]
+            self.assertEqual(result["mode"], "applied", result)
+            self.assertIn(relative, result["application"]["adopted"], result)
+            self.assertEqual((self.root / relative).read_bytes(), added)
+            self.assertEqual(_census(self.journal), self.retained)
+            self.assertEqual(
+                _census(self.root / "litai/.literate/framework-placement-x"),
+                self.placement)
+            retention = hp.load_retention(self.root, self.coordination)
+            self.assertIn("ADDED-GUIDE.md", hp.admitted_v_names(retention)["litai"])
+            hp.revalidate(retention)
+            status, out, err = self.invoke()
+            self.assertEqual(status, 0, out + err)
+        state, plan, result = self.update()
+        self.assertEqual(state.state, composer.CONTAINED, state)
+        self.assertEqual((plan["blockers"], plan["steps"], result), ([], [], None))
+        # A name no owner record witnesses is still foreign.
+        (self.root / "litai" / "FOREIGN.md").write_text("foreign\n")
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            hp.revalidate(hp.load_retention(self.root, self.coordination))
+        self.assertEqual(raised.exception.code, "project.layout.retained_member_changed")
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_journaled_branch_requires_scope_and_refuses_q_tamper(self):
+        from literate_ai.adapters import project_layout_historical_retention as hp
+        from literate_ai.adapters.project_layout_historical_scope import protecting
+
+        self.first_v()
+        target = self.root / "litai/SKILL.md"
+        before = target.read_bytes()
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            hp.journaled_update_guard(self.root)
+        self.assertEqual(raised.exception.code, "project.layout.retained_target_conflict")
+        retention = hp.load_retention(self.root, self.coordination)
+        with protecting(retention):
+            hp.journaled_update_guard(self.root)  # in scope: admitted
+            hp.scoped_effect(self.root, [target], ())
+            member = self.root / "litai/.literate/framework-placement-x/intent.json"
+            member.write_text('{"tampered": true}\n')
+            with self.assertRaises(ProjectLayoutPlanError) as raised:
+                hp.scoped_effect(self.root, [target], ())
+            self.assertEqual(raised.exception.code,
+                             "project.layout.retained_member_changed")
+        self.assertEqual(target.read_bytes(), before)
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_journaled_apply_outside_scope_refuses_before_the_journal(self):
+        from unittest import mock
+
+        from literate_ai.adapters import project_update_apply as publication
+
+        self.first_v()
+        guard = mock.Mock(side_effect=ProjectLayoutPlanError(
+            "retained_target_conflict", "outside scope"))
+        with (
+            mock.patch("literate_ai.adapters.project_layout_historical_retention"
+                       ".journaled_update_guard", guard),
+            mock.patch.object(publication, "_apply_journaled") as journaled,
+        ):
+            plan = self._fresh_plan()
+            with self.assertRaises(ProjectLayoutPlanError):
+                publication.apply_project_update(plan, self.root, _journal=object())
+        guard.assert_called_once()
+        journaled.assert_not_called()
+
+    def _fresh_plan(self):
+        from literate_ai.adapters import project_updates as updates
+        from tests.critical.test_update_layout_framework_predecessor import (
+            modeled_origin,
+        )
+        from tests.support.fixtures_test_repository_initialization_e2e import origin
+
+        with modeled_origin():
+            return updates.FilesystemProjectUpdateAdapter(origin_provider=origin).plan(
+                self.root)
+
+
+class _CatalogProtectedRootFixture(_ProtectedRootFixture):
+    """Item 2: the MODELLED U on a GENUINE catalog-import and Component
+    ladder root: ``_initialize_component_catalog_project`` (the REAL
+    initializer with an inherited imported Flavor and an inherited imported
+    Component ``components/peer``, its lock/audit pair produced by the
+    NORMAL producer; no hand-written records), then U modelled exactly as
+    ``_ProtectedRootFixture`` models it. V runs with the full default steps
+    and the content owner's modelled parent snapshot source (as
+    ``ComponentCatalogPrefixTests.modeled``)."""
+
+    DECISIONS = {"rewrite_reference": ("docs/user/project-layout.md",)}
+
+    def _make_root(self):
+        from tests.critical.test_update_layout_renewal_step import (
+            _initialize_component_catalog_project,
+        )
+
+        # ``stale="flavor"``: the Component's lock was produced against an
+        # earlier Flavor revision, so the renewal owner has a REAL renewal.
+        _initialize_component_catalog_project(self, stale="flavor")
+        self._commit_root()
+
+    def modeled(self):
+        from tests.critical.test_update_layout_catalog_pcat import (
+            ComponentCatalogPrefixTests,
+        )
+
+        return ComponentCatalogPrefixTests.modeled(self)
+
+    def default_steps(self):
+        from literate_ai.adapters import project_layout_update as composer
+        from literate_ai.adapters.project_layout_content_step import content_step
+        from tests.critical.test_update_layout_content import _origin
+
+        registered = composer.default_steps()
+        origin = _origin(self.root)
+        return (*registered[:-1], content_step(origin_provider=lambda: origin))
+
+    def plan_only(self, steps=None):
+        from literate_ai.adapters import project_layout_update as composer
+
+        with self.modeled():
+            return composer.plan_update_layout(
+                self.root, self.DECISIONS, steps=steps or self.default_steps(),
+                content=composer.content_decisions())
+
+    def _apply(self, plan, after_step=None):
+        from literate_ai.adapters import project_layout_update as composer
+
+        with self.modeled():
+            return composer.apply_update_layout(
+                self.root, plan["update_plan_identity"], self.DECISIONS,
+                steps=self.default_steps(), after_step=after_step,
+                content=composer.content_decisions())
+
+    def update(self, steps=None):
+        from literate_ai.adapters import project_layout_update as composer
+
+        state = composer.detect_layout_state(self.root)
+        plan = self.plan_only(steps)
+        if not plan.get("applicable"):
+            return state, plan, None
+        return state, plan, self._apply(plan)
+
+    _outside = ProtectedSuccessorCompensationTests._outside
+    _assert_clean = ProtectedSuccessorCompensationTests._assert_clean
+
+
+class ProtectedCatalogComponentTests(_CatalogProtectedRootFixture):
+    """Item 2 (focused): the catalog (with its Component transition),
+    framework, renewal and finalization owners carry NON-EMPTY effects into
+    the retained-shared ``litai`` of a protecting root; the full V commits
+    clean, and a failure injected AFTER each of those owners runs every
+    applied owner's rollback hook (member-wise residue relocation) back to
+    the legacy root with Q untouched."""
+
+    SUCCESSORS = ("catalog", "framework", "renewal", "finalization")
+
+    def _effects(self, plan):
+        return {row["owner"]: row.get("effects") or [] for row in plan["steps"]}
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_successors_carry_real_effects_and_v_commits_clean(self):
+        plan = self.plan_only()
+        self.assertTrue(plan["applicable"], json.dumps(
+            {"blockers": plan.get("blockers"),
+             "steps": [{k: row.get(k) for k in ("owner", "applicable", "blockers")}
+                       for row in plan["steps"]]}, indent=1, default=str))
+        effects = self._effects(plan)
+        for owner in self.SUCCESSORS:
+            self.assertTrue(effects.get(owner), (owner, sorted(effects)))
+        catalog = json.dumps(effects["catalog"], default=str)
+        self.assertIn("components/peer", catalog)
+        result = self._apply(plan)
+        self.assertEqual((result["status"], result["exit_status"]), ("applied", 0), result)
+        self.assertNotIn("unresolved", result)
+        statuses = {row.get("owner"): row.get("status") for row in result.get("steps", ())}
+        for owner in self.SUCCESSORS:
+            self.assertNotEqual(statuses.get(owner), "refused_before_write", result)
+        self.assertTrue((self.root / "litai/components/peer").is_dir())
+        self.assertTrue((self.root / "litai/flavors/lang-python").is_dir())
+        self.assertFalse((self.root / "components/peer").exists())
+        self.assertEqual(_census(self.journal), self.retained)
+        self.assertEqual(_census(self.root / "litai/.literate/framework-placement-x"),
+                         self.placement)
+
+    def _fail_after(self, owner):
+        plan = self.plan_only()
+        self.assertTrue(plan["applicable"], plan.get("blockers"))
+        manifest = (self.root / "literate.project.json").read_bytes()
+        litai = _nodes(self.root / "litai")
+        before = self._outside({})
+        legacy = {path: _nodes(self.root / path) for path in ("components", "flavors")}
+        seen = {}
+
+        def boom(name):
+            if name == owner:
+                seen["litai"] = sorted(set(_nodes(self.root / "litai")) - set(litai))
+                raise ValueError(f"injected after {owner}")
+
+        result = self._apply(plan, boom)
+        self.assertTrue(seen.get("litai"), f"no effect of {owner} reached the shared litai")
+        self.assertEqual((result["status"], result["exit_status"]), ("compensated", 1),
+                         result)
+        statuses = {row["owner"]: row["status"] for row in result["compensation"]}
+        applied = self.SUCCESSORS[: self.SUCCESSORS.index(owner) + 1]
+        for name in ("metadata", *applied):
+            self.assertEqual(statuses.get(name), "compensated", (name, result))
+        self._assert_clean(before, litai, manifest, result)
+        for path, nodes in legacy.items():
+            self.assertEqual(_nodes(self.root / path), nodes, path)
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_failure_after_catalog_compensates(self):
+        self._fail_after("catalog")
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_failure_after_framework_compensates(self):
+        self._fail_after("framework")
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_failure_after_renewal_compensates(self):
+        self._fail_after("renewal")
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_failure_after_finalization_compensates(self):
+        self._fail_after("finalization")
 
 
 if __name__ == "__main__":

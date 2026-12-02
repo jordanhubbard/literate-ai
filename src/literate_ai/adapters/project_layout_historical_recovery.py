@@ -84,6 +84,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Mapping
 
+from literate_ai.adapters import project_layout_historical_native as _native
 from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
 from literate_ai.contracts import canonical_identity, canonical_json_bytes
 
@@ -136,12 +137,13 @@ UNRESOLVED = {
     ),
     "historical_platform_native": (
         "the historical anchors, their custody and their privacy proofs are "
-        "POSIX-only: held directory descriptors (dir_fd, O_DIRECTORY, "
-        "O_NOFOLLOW), the owner check by effective uid, mode 0700 and the "
-        "POSIX ACL read from the held descriptor. No native Windows "
-        "equivalent (owner SID, DACL, handle-relative custody) is "
-        "implemented, so a Windows host neither creates nor reads anchors; "
-        "refused before any write"
+        "implemented for POSIX (held directory descriptors, owner euid, mode "
+        "0700/0600, no POSIX ACL entries) and native Windows "
+        "(project_layout_historical_native: held handles without delete "
+        "sharing, owner SID and DACL from the node's own handle, birth below "
+        "a privacy-proven parent re-proved through the child's handle). Any "
+        "OTHER platform neither creates nor reads anchors; refused before any "
+        "write"
     ),
 }
 
@@ -235,7 +237,9 @@ def _stamp(info) -> list:
     return list(owner_stamp(info))
 
 
-def _security(descriptor: int) -> dict:
+def _security(descriptor) -> dict:
+    if isinstance(descriptor, _native.Held):
+        return _native.security(descriptor)
     from literate_ai.adapters.project_layout_native_security import (
         native_security_identity_of_handle,
     )
@@ -243,7 +247,90 @@ def _security(descriptor: int) -> dict:
     return native_security_identity_of_handle(descriptor)
 
 
-def _open_directory(name: str, parent: int | None, code: str) -> int:
+# Platform dispatch of the held primitives: a POSIX directory DESCRIPTOR
+# (int), or a held Windows node (``project_layout_historical_native.Held``:
+# a handle without delete sharing, so no held component can be renamed,
+# deleted or substituted). The POSIX branches are the original code.
+
+
+def _close(descriptor) -> None:
+    if isinstance(descriptor, _native.Held):
+        _native.close(descriptor)
+    else:
+        os.close(descriptor)
+
+
+def _fstat(descriptor, code: str = "anchor_invalid"):
+    if isinstance(descriptor, _native.Held):
+        return _native.stat_of(descriptor, code=code)
+    return os.fstat(descriptor)
+
+
+def _mkdir_at(directory, name: str) -> None:
+    """Exclusive child directory relative to the HELD parent (``FileExistsError``
+    propagates). POSIX: ``mkdirat`` mode 0700 (umask is checked by the
+    caller's privacy proof, never corrected). Windows: created below the
+    held, privacy-proven parent (inherited DACL), proven by the caller."""
+    if isinstance(directory, _native.Held):
+        _native.make_directory(directory, leaf_name(name))
+    else:
+        os.mkdir(name, 0o700, dir_fd=directory)
+
+
+def _sync_directory(directory) -> None:
+    if not isinstance(directory, _native.Held):
+        os.fsync(directory)
+
+
+def _create_at(directory, name: str, data: bytes, *, code: str,
+               private: bool = True) -> None:
+    """Exclusive private leaf relative to the HELD parent holding EVERY byte
+    of ``data`` (short writes continue, EINTR retries, a 0-byte write
+    refuses), fsynced; ``FileExistsError`` propagates. Windows: an anchor
+    record's (``private``) privacy is proven through the new leaf's own
+    handle before any byte is written; a project-side control leaf (POSIX:
+    created 0600, never privacy-checked) is identity-anchored instead."""
+    leaf_name(name, code=code)
+    if isinstance(directory, _native.Held):
+        _native.create_file(directory, name, data, code=code, private=private)
+        return
+    handle = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW
+                     | _O_CLOEXEC, 0o600, dir_fd=directory)
+    try:
+        view, written = memoryview(data), 0
+        while written < len(data):
+            try:
+                count = os.write(handle, view[written:])
+            except InterruptedError:
+                continue
+            if type(count) is not int or count <= 0 or count > len(data) - written:
+                _fail(code, f"short write of {name}")
+            written += count
+        if os.fstat(handle).st_size != len(data):
+            _fail(code, f"incomplete write of {name}")
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+
+
+def _require_private_leaf(security: dict, name: str) -> None:
+    """An anchor file's privacy: POSIX owner euid and mode 0600; Windows the
+    NT owner/DACL decision (``project_layout_historical_native``)."""
+    if security.get("kind") == "nt" and _native.windows():
+        _native.require_private(security, code="anchor_invalid", label=name)
+        return
+    if (
+        security.get("kind") != "posix"
+        or security.get("uid") != os.geteuid()
+        or security.get("mode") != 0o600
+    ):
+        _fail("anchor_invalid", f"unsafe anchor file: {name}")
+
+
+def _open_directory(name: str, parent, code: str):
+    if _native.windows():
+        path = Path(name) if parent is None else parent.path / leaf_name(name, code=code)
+        return _native.open_node(path, directory=True, code=code)
     try:
         if parent is None:
             return os.open(name, _DIRECTORY_FLAGS)
@@ -266,10 +353,10 @@ def held_directory(base, parts=(), *, code: str = "coordinate_invalid") -> Itera
         _fail(code, f"coordinate base is not absolute: {base!r}")
     with ExitStack() as stack:
         descriptor = _open_directory(base, None, code)
-        stack.callback(os.close, descriptor)
+        stack.callback(_close, descriptor)
         for part in parts:
             descriptor = _open_directory(part, descriptor, code)
-            stack.callback(os.close, descriptor)
+            stack.callback(_close, descriptor)
         yield descriptor
 
 
@@ -290,8 +377,21 @@ def read_held_file(directory: int, name: str, *, maximum: int = MAX_FILE_BYTES,
     """Read ONE regular single-link leaf through ONE no-follow descriptor
     opened relative to the held ``directory``: ``fstat`` before, exact
     bounded reads plus a one-byte growth probe, security from the same
-    descriptor, ``fstat`` after, and the name re-bound to the same node."""
+    descriptor, ``fstat`` after, and the name re-bound to the same node.
+    Windows: the same discipline through one READ-shared handle
+    (``project_layout_historical_native.read_file``)."""
     leaf_name(name, code=code)
+    if isinstance(directory, _native.Held):
+        named, content, security = _native.read_file(
+            directory, name, maximum=maximum, code=code
+        )
+        return HeldFile(
+            [named.st_dev, named.st_ino, named.st_mode],
+            _stamp(named),
+            security,
+            hashlib.sha256(content).hexdigest(),
+            content,
+        )
     try:
         descriptor = os.open(name, _FILE_FLAGS, dir_fd=directory)
     except OSError as exc:
@@ -335,17 +435,23 @@ def read_held_file(directory: int, name: str, *, maximum: int = MAX_FILE_BYTES,
 def observe_held_directory(descriptor: int, *, code: str = "retained_member_changed",
                            maximum: int = MAX_DIRECTORY_ENTRIES) -> dict:
     """Node, security and the bounded child list of a HELD directory."""
-    before = os.fstat(descriptor)
+    before = _fstat(descriptor, code)
     if not stat.S_ISDIR(before.st_mode):
         _fail(code, "not a directory")
     children = []
-    with os.scandir(descriptor) as entries:
-        for entry in entries:
-            children.append(entry.name)
+    if isinstance(descriptor, _native.Held):
+        for name in _native.children(descriptor, code=code):
+            children.append(name)
             if len(children) > maximum:
                 _fail(code, "directory exceeds its entry budget")
+    else:
+        with os.scandir(descriptor) as entries:
+            for entry in entries:
+                children.append(entry.name)
+                if len(children) > maximum:
+                    _fail(code, "directory exceeds its entry budget")
     security = _security(descriptor)
-    after = os.fstat(descriptor)
+    after = _fstat(descriptor, code)
     if _stamp(before) != _stamp(after):
         _fail(code, "directory changed during observation")
     return {
@@ -360,7 +466,9 @@ def _split(path) -> tuple[Path, str]:
     return path.parent, leaf_name(path.name)
 
 
-def _entry(directory: int, name: str):
+def _entry(directory, name: str):
+    if isinstance(directory, _native.Held):
+        return _native.entry(directory, name)
     try:
         return os.stat(name, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
@@ -403,17 +511,19 @@ def node_chain(path: Path) -> list[tuple[int, int]]:
     real = Path(os.path.realpath(path))
     chain = []
     with ExitStack() as stack:
-        descriptor = _open_directory("/", None, "anchor_root_unsafe")
-        stack.callback(os.close, descriptor)
-        info = os.fstat(descriptor)
+        # Windows: the walk starts at the drive or share root (``anchor``).
+        start = real.anchor if _native.windows() else "/"
+        descriptor = _open_directory(start, None, "anchor_root_unsafe")
+        stack.callback(_close, descriptor)
+        info = _fstat(descriptor, "anchor_root_unsafe")
         chain.append((info.st_dev, info.st_ino))
         for part in real.parts[1:]:
             try:
                 descriptor = _open_directory(part, descriptor, "anchor_root_unsafe")
             except FileNotFoundError:
                 break
-            stack.callback(os.close, descriptor)
-            info = os.fstat(descriptor)
+            stack.callback(_close, descriptor)
+            info = _fstat(descriptor, "anchor_root_unsafe")
             chain.append((info.st_dev, info.st_ino))
     return chain
 
@@ -451,7 +561,18 @@ def require_anchor_separation(anchor_root, project_root, git_admin) -> None:
         _fail("anchor_root_unsafe", "; ".join(problems))
 
 
-def _require_private_directory(descriptor: int, label) -> None:
+def _require_private_directory(descriptor, label) -> None:
+    if isinstance(descriptor, _native.Held):
+        # Windows: owner SID is this user's and the DACL grants no other
+        # principal (SYSTEM/Administrators aside), read from the held
+        # handle; never repaired.
+        info = _fstat(descriptor, "anchor_root_unsafe")
+        if not stat.S_ISDIR(info.st_mode):
+            _fail("anchor_root_unsafe", f"unsafe anchor directory {label}")
+        _native.require_private(
+            _security(descriptor), code="anchor_root_unsafe", label=label
+        )
+        return
     info = os.fstat(descriptor)
     if (
         not stat.S_ISDIR(info.st_mode)
@@ -486,7 +607,7 @@ def _anchor_walk(state_root: Path, target: Path, *, create: bool):
                 _fail("anchor_root_unsafe", "the state root does not exist")
             stack.close()
             return None, None, every
-        stack.callback(os.close, descriptor)
+        stack.callback(_close, descriptor)
         _require_private_directory(descriptor, state_root)
         for index, part in enumerate(parts, start=1):
             try:
@@ -496,11 +617,11 @@ def _anchor_walk(state_root: Path, target: Path, *, create: bool):
                     stack.close()
                     return None, None, every[index:]
                 try:
-                    os.mkdir(part, 0o700, dir_fd=descriptor)
+                    _mkdir_at(descriptor, part)
                 except FileExistsError:
                     pass  # a race: re-validated below, never repaired
                 child = _open_directory(part, descriptor, "anchor_root_unsafe")
-            stack.callback(os.close, child)
+            stack.callback(_close, child)
             descriptor = child
             _require_private_directory(descriptor, every[index])
         return stack, descriptor, []
@@ -533,8 +654,10 @@ def anchor_directory(state_root: Path, target: Path) -> Iterator[int]:
 
 
 def require_posix_anchors(detail: str) -> None:
-    """The platform gate of every anchor read or write (rev10 §2.3)."""
-    if os.name != "posix":
+    """The platform gate of every anchor read or write (rev10 §2.3): POSIX
+    held descriptors, or the native Windows custody
+    (``project_layout_historical_native``); any other platform refuses."""
+    if os.name != "posix" and not _native.windows():
         refuse_unresolved("historical_platform_native", detail)
 
 
@@ -547,7 +670,7 @@ def create_anchor_suffix(state_root: Path, target: Path) -> None:
 def project_key(project_root: Path, git_admin: Path | None) -> str:
     def node(path):
         with held_directory(Path(os.path.realpath(path))) as descriptor:
-            info = os.fstat(descriptor)
+            info = _fstat(descriptor)
             return [info.st_dev, info.st_ino]
 
     value = {
@@ -578,22 +701,10 @@ def _write_exclusive(directory, name: str, value: dict) -> dict:
         _fail("anchor_invalid", "anchor record exceeds its bound")
     with held_directory(Path(directory), code="anchor_invalid") as directory_fd:
         try:
-            fd = os.open(
-                name,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC,
-                0o600,
-                dir_fd=directory_fd,
-            )
+            _create_at(directory_fd, name, data, code="anchor_invalid")
         except FileExistsError:
             _fail("anchor_conflict", f"anchor already exists: {name}")
-        try:
-            view = memoryview(data)
-            while view:
-                view = view[os.write(fd, view):]
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.fsync(directory_fd)
+        _sync_directory(directory_fd)
     return record
 
 
@@ -608,13 +719,7 @@ def read_anchor(directory, name: str) -> dict:
         held = read_held_file(
             directory_fd, name, maximum=MAX_ANCHOR_BYTES, code="anchor_invalid"
         )
-    security = held.security
-    if (
-        security.get("kind") != "posix"
-        or security.get("uid") != os.geteuid()
-        or security.get("mode") != 0o600
-    ):
-        _fail("anchor_invalid", f"unsafe anchor file: {name}")
+    _require_private_leaf(held.security, name)
     try:
         record = json.loads(held.content)
         identity = record.pop("identity")
@@ -832,7 +937,7 @@ def _observe_in(directory: int, name: str, relative: str) -> RetainedRow:
         try:
             observed = observe_held_directory(child)
         finally:
-            os.close(child)
+            _close(child)
         if observed["node"][:2] != [info.st_dev, info.st_ino]:
             _fail("retained_member_changed", f"retained directory changed: {relative}")
         return RetainedRow(relative, "directory", tuple(observed["node"]),
@@ -908,7 +1013,7 @@ def retained_census(base: Path, prefix: str, *, excluded=frozenset(),
                 try:
                     walk(child, path)
                 finally:
-                    os.close(child)
+                    _close(child)
 
     with held_directory(Path(base), code="retained_member_changed") as descriptor:
         walk(descriptor, prefix)
@@ -1589,9 +1694,7 @@ def _read_planned(directory: Path, name: str = PLANNED_NAME) -> dict:
         if _entry(fd, name) is None:
             _fail("recovery_unanchored", f"anchor missing: {name}")
         held = read_held_file(fd, name, maximum=MAX_FILE_BYTES, code="anchor_invalid")
-    if (held.security.get("kind") != "posix" or held.security.get("uid") != os.geteuid()
-            or held.security.get("mode") != 0o600):
-        _fail("anchor_invalid", f"unsafe anchor file: {name}")
+    _require_private_leaf(held.security, name)
     try:
         record = json.loads(held.content)
         identity = record.pop("identity")
@@ -1615,18 +1718,10 @@ def _write_planned(directory: Path, value: dict) -> dict:
         _fail("anchor_invalid", "the planned record exceeds its bound")
     with held_directory(Path(directory), code="anchor_invalid") as fd:
         try:
-            handle = os.open(PLANNED_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL
-                             | _O_NOFOLLOW | _O_CLOEXEC, 0o600, dir_fd=fd)
+            _create_at(fd, PLANNED_NAME, data, code="anchor_invalid")
         except FileExistsError:
             _fail("anchor_conflict", "planned record already exists")
-        try:
-            view = memoryview(data)
-            while view:
-                view = view[os.write(handle, view):]
-            os.fsync(handle)
-        finally:
-            os.close(handle)
-        os.fsync(fd)
+        _sync_directory(fd)
     return record
 
 
@@ -1659,7 +1754,7 @@ def historical_anchor_state(root: Path, coordination, environment=None) -> dict 
     ``anchor_conflict``."""
     if getattr(coordination, "scope", None) != "git-toplevel":
         return None  # no Git-administration anchor binding (see _key_directory)
-    if os.name != "posix":
+    if os.name != "posix" and not _native.windows():
         # A host that never held an anchor root has nothing anchored (every
         # other root unchanged); an anchor root this platform cannot prove
         # refuses typed rather than being ignored.
@@ -1732,21 +1827,16 @@ def _prepare_progress(attempt: _Attempt, owner: str) -> None:
         "n": attempt.number,
     }) + b"\n"
     with held_directory(parent, code="anchor_invalid") as fd:
-        os.mkdir(leaf, 0o700, dir_fd=fd)  # exclusive: EEXIST propagates
+        _mkdir_at(fd, leaf)  # exclusive: EEXIST propagates
         child = _open_directory(leaf, fd, "anchor_invalid")
         try:
-            os.mkdir("staging", 0o700, dir_fd=child)
-            handle = os.open("intent.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL
-                             | _O_NOFOLLOW | _O_CLOEXEC, 0o600, dir_fd=child)
-            try:
-                os.write(handle, intent)
-                os.fsync(handle)
-            finally:
-                os.close(handle)
-            os.fsync(child)
+            _mkdir_at(child, "staging")
+            _create_at(child, "intent.json", intent, code="anchor_invalid",
+                       private=False)
+            _sync_directory(child)
         finally:
-            os.close(child)
-        os.fsync(fd)
+            _close(child)
+        _sync_directory(fd)
     anchor_object(attempt.directory, name, binding=attempt.binding,
                   kind=f"progress-{owner}", coordinates=_legal(attempt, owner),
                   path=path, controls=("intent.json",))
@@ -1771,8 +1861,8 @@ def _prepare_held(attempt: _Attempt) -> None:
         return
     parent, leaf = _split(path)
     with held_directory(parent, code="anchor_invalid") as fd:
-        os.mkdir(leaf, 0o700, dir_fd=fd)
-        os.fsync(fd)
+        _mkdir_at(fd, leaf)
+        _sync_directory(fd)
     anchor_object(attempt.directory, name, binding=attempt.binding, kind="held",
                   coordinates=[path, attempt.coordinates.archived("held")],
                   path=path, controls=())
@@ -1796,14 +1886,8 @@ def record_terminal(attempt: _Attempt, owner: str, journal: Path) -> None:
         }) + b"\n"
         staged = name + "." + os.urandom(8).hex()
         with held_directory(progress, ("staging",), code="anchor_invalid") as fd:
-            handle = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW
-                             | _O_CLOEXEC, 0o600, dir_fd=fd)
-            try:
-                os.write(handle, content)
-                os.fsync(handle)
-            finally:
-                os.close(handle)
-            os.fsync(fd)
+            _create_at(fd, staged, content, code="anchor_invalid", private=False)
+            _sync_directory(fd)
             held = read_held_file(fd, staged, code="anchor_invalid")
         _write_exclusive(attempt.directory, anchor, {
             "schema": ANCHOR_SCHEMA, **attempt.binding, "kind": "leaf", "staged": staged,
@@ -1829,7 +1913,7 @@ def record_terminal(attempt: _Attempt, owner: str, journal: Path) -> None:
                 expected_destination_parent=directory_node(progress),
             )
             with held_directory(progress, code="anchor_invalid") as fd:
-                os.fsync(fd)
+                _sync_directory(fd)
         with held_directory(progress, code="anchor_object_changed") as fd:
             held = read_held_file(fd, name, code="anchor_object_changed")
         # The publish is a declared rename: every fact but ctime is strict.
@@ -1896,15 +1980,15 @@ def _attempt_for(udir: Path, binding: dict, coordinates_for) -> tuple[_Attempt, 
     attempt = _Attempt(udir, number, coordinates_for(number), binding)
     with held_directory(udir, code="anchor_invalid") as fd:
         try:
-            os.mkdir(attempt.directory.name, 0o700, dir_fd=fd)
-            os.fsync(fd)
+            _mkdir_at(fd, attempt.directory.name)
+            _sync_directory(fd)
         except FileExistsError:
             pass  # re-validated below, never repaired
         child = _open_directory(attempt.directory.name, fd, "anchor_root_unsafe")
         try:
             _require_private_directory(child, attempt.directory)
         finally:
-            os.close(child)
+            _close(child)
     return attempt, preserved
 
 
@@ -2049,14 +2133,14 @@ def _transfer(attempt: _Attempt, index: int, source: Path, target: Path,
             try:
                 for part in parts[:-1]:
                     try:
-                        os.mkdir(leaf_name(part), 0o700, dir_fd=descriptor)
+                        _mkdir_at(descriptor, leaf_name(part))
                     except FileExistsError:
                         pass  # created by an earlier declared row of THIS H
                     descriptor = _open_directory(part, descriptor, "anchor_invalid")
                     opened.append(descriptor)
             finally:
                 for item in opened:
-                    os.close(item)
+                    _close(item)
         prepare_move(attempt.directory, kind, index, source=source, target=target,
                      node=fresh["node"], legal=[source, target])
         state = "redo"
@@ -2072,9 +2156,9 @@ def _transfer(attempt: _Attempt, index: int, source: Path, target: Path,
             expected_destination_parent=directory_node(target.parent),
         )
         with held_directory(target.parent, code="anchor_invalid") as fd:
-            os.fsync(fd)
+            _sync_directory(fd)
         with held_directory(source.parent, code="anchor_invalid") as fd:
-            os.fsync(fd)
+            _sync_directory(fd)
     # ``state == "done"``: a crash after the DURABLE done record and before
     # the facts record. ``resume_move`` has validated the EXISTING prepare and
     # done (binding, node exactly at the target and not at the source); the

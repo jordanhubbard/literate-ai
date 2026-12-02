@@ -1027,8 +1027,8 @@ def _protected_apply(root: Path, plan: dict):
     ``historical_protects``): the live host anchors must bind exactly what
     the plan bound, and Q is re-validated (rev3 I3, rev4 §4) BEFORE any
     write. Returns the verified ``Retention``; None on every other root (no
-    read beyond the plan key). The Windows lock handoff around a member-wise
-    placement is not designed: refused typed before any write."""
+    read beyond the plan key). On Windows the member-wise placement runs
+    inside the reservation's lock handoff (``_member_handoff``)."""
     if "historical_protects" not in plan:
         return None
     from literate_ai.adapters.project_layout_historical_retention import (
@@ -1043,17 +1043,25 @@ def _protected_apply(root: Path, plan: dict):
     retention = retention_for(root)
     if retention.binding() != plan["historical_protects"]:
         _historical_fail("anchor_invalid", "the protecting anchors are not the plan's")
-    if _windows_lock_handoff():
-        from literate_ai.adapters.project_layout_historical_recovery import (
-            refuse_unresolved,
-        )
-
-        refuse_unresolved(
-            "historical_retained_update_owners",
-            "member-wise placement with the Windows lock handoff is not designed",
-        )
     revalidate(retention)
     return retention
+
+
+def _member_handoff(reservation, source: Path, target: Path):
+    """The Windows lock handoff around a WHOLE member-wise placement (or its
+    member-wise inverse). The lock units are moved LAST and kept whole at ONE
+    place (``_member_units``), so the framework lock set moves from
+    ``source`` to ``target`` exactly as in the whole-directory rename: the
+    reservation's ``moving`` records each lock's native file ID, releases the
+    framework set and the root L3/L4 set (L1 and the root L2-legacy lock stay
+    held), the units move, and the SAME native files are re-acquired at
+    ``target`` level by level (S7) and re-proved before any further effect;
+    a peer that took a lock in the window makes the timeout-0 re-acquisition
+    refuse (journal retained). POSIX keeps the held descriptors across each
+    unit's rename (``_rebase`` per unit): unchanged, no handoff."""
+    if reservation is None or not _windows_lock_handoff():
+        return nullcontext()
+    return reservation.moving(source, target)
 
 
 def protected_coordination(
@@ -1338,24 +1346,18 @@ def _place_members(
     # Complete-or-absent: a staged record is fsynced, then linked to its
     # final name with no replacement (``os.link`` refuses an existing name),
     # so a crash never leaves a partial record (absent: no unit moved).
-    staged = journal / (MEMBER_PLACEMENT + ".stage")
-    descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        os.write(descriptor, canonical_json_bytes(record) + b"\n")
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-    os.link(staged, journal / MEMBER_PLACEMENT)
-    os.unlink(staged)
-    _flush(journal)
-    for index, row in enumerate(units):
-        require_effect(
-            retention, row["path"], v_created=placed_member_names(units, index)
-        )
-        source = future / Path(row["path"]).relative_to("litai")
-        target = root / row["path"]
-        _move_unit(source, target, row, namespace=namespace)
-        reservation._rebase(source, target)
+    # Every byte or a typed refusal (short writes, EINTR), never a partial
+    # record linked (``_write_complete_or_absent``).
+    _write_complete_or_absent(journal, MEMBER_PLACEMENT, record)
+    with _member_handoff(reservation, future, root / "litai"):
+        for index, row in enumerate(units):
+            require_effect(
+                retention, row["path"], v_created=placed_member_names(units, index)
+            )
+            source = future / Path(row["path"]).relative_to("litai")
+            target = root / row["path"]
+            _move_unit(source, target, row, namespace=namespace)
+            reservation._rebase(source, target)
     _require_shared_unchanged(root, intent)
 
 
@@ -1384,26 +1386,30 @@ def _unplace_members(
 
     future = journal / "future"
     units = record["units"]
-    for index in range(len(units) - 1, -1, -1):
-        row = units[index]
-        source = future / Path(row["path"]).relative_to("litai")
-        target = root / row["path"]
-        at_future, at_target = _unit_node(source), _unit_node(target)
-        if at_target is None and at_future == row["node"]:
-            continue
-        if at_future is not None or at_target != row["node"]:
-            _fail("recovery_conflict", f"placement unit has foreign custody: {row['path']}")
-        require_effect(
-            retention, row["path"], v_created=placed_member_names(units, index + 1)
-        )
-        _move_unit(target, source, row, namespace=namespace)
-        if reservation is not None:
-            reservation._rebase(target, source)
+    with _member_handoff(reservation, root / "litai", future):
+        for index in range(len(units) - 1, -1, -1):
+            row = units[index]
+            source = future / Path(row["path"]).relative_to("litai")
+            target = root / row["path"]
+            at_future, at_target = _unit_node(source), _unit_node(target)
+            if at_target is None and at_future == row["node"]:
+                continue
+            if at_future is not None or at_target != row["node"]:
+                _fail(
+                    "recovery_conflict",
+                    f"placement unit has foreign custody: {row['path']}",
+                )
+            require_effect(
+                retention, row["path"], v_created=placed_member_names(units, index + 1)
+            )
+            _move_unit(target, source, row, namespace=namespace)
+            if reservation is not None:
+                reservation._rebase(target, source)
     _require_shared_unchanged(root, intent)
 
 
 SUCCESSOR_RESIDUE = "successor-residue.json"
-SUCCESSOR_RESIDUE_SCHEMA = "literate-ai/layout-successor-residue@1"
+SUCCESSOR_RESIDUE_SCHEMA = "literate-ai/layout-successor-residue@2"
 
 
 def _write_complete_or_absent(journal: Path, name: str, record: dict) -> None:
@@ -1429,18 +1435,39 @@ def _write_complete_or_absent(journal: Path, name: str, record: dict) -> None:
             _fail("recovery_conflict", f"an unproven stage occupies {staged.name}")
     else:
         descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        created = os.fstat(descriptor)
         try:
-            view = memoryview(data)
-            while view:
-                count = os.write(descriptor, view)
-                if count <= 0:
+            # Every byte, or a typed refusal with NO link: a short write
+            # continues from the first unwritten byte, an interrupted write
+            # (EINTR) retries, a 0-byte write refuses, and the WRITTEN total
+            # and the descriptor's size must both equal the record before the
+            # fsync (fsync is durability, never proof of completeness).
+            view, written = memoryview(data), 0
+            while written < len(data):
+                try:
+                    count = os.write(descriptor, view[written:])
+                except InterruptedError:
+                    continue
+                if type(count) is not int or count <= 0 or count > len(data) - written:
                     _fail("recovery_conflict", f"short write of {staged.name}")
-                view = view[count:]
-            if os.fstat(descriptor).st_size != len(data):
+                written += count
+            if written != len(data) or os.fstat(descriptor).st_size != len(data):
                 _fail("recovery_conflict", f"incomplete stage {staged.name}")
             os.fsync(descriptor)
+        except BaseException:
+            # This call's OWN exclusive stage (same node as the creating
+            # descriptor) is removed, so the refusal leaves no partial bytes
+            # and a later run writes afresh; any other node stays.
+            live = os.lstat(staged) if os.path.lexists(staged) else None
+            if live is not None and (live.st_dev, live.st_ino) == (
+                created.st_dev, created.st_ino
+            ):
+                os.unlink(staged)
+            raise
         finally:
             os.close(descriptor)
+    if _file(staged)[1] != data:
+        _fail("recovery_conflict", f"stage {staged.name} does not hold the record")
     os.link(staged, journal / name)
     os.unlink(staged)
     _flush(journal)
@@ -1469,7 +1496,9 @@ def _read_successor_residue(journal: Path, root: Path, intent: dict) -> dict | N
             or not units
             or any(
                 type(row) is not dict
-                or set(row) != {"path", "kind", "node"}
+                or set(row) != {"path", "kind", "node", "members"}
+                or type(row["members"]) is not dict
+                or not row["members"]
                 or row["kind"] not in {"file", "directory"}
                 or row["path"].rpartition("/")[0] not in shared
                 or row["path"] in shared
@@ -1597,6 +1626,10 @@ def _successor_residue_plan(
     units = _residue_units(root, intent, names, placed, retention)
     if not units:
         return []
+    # Every member's facts as the owners' decoders proved them, bound in the
+    # record: resume refuses in-place drift of bytes, mode, owner or ACL
+    # (whatever each decoder's own depth) before any move.
+    units = [{**row, "members": _member_facts(root, row["path"])} for row in units]
     # The child-set rule BEFORE the record: a foreign child no decoder
     # proved refuses here with nothing written.
     from literate_ai.adapters.project_layout_historical_retention import revalidate
@@ -1640,6 +1673,33 @@ def _proven_residue(root: Path, journals: tuple) -> set[str]:
     names = set(_successor_residue(root, root / "litai", journals))
     names |= set(admit_output_config_residue(root, root / "litai"))
     return names
+
+
+def _member_facts(root: Path, unit: str) -> dict:
+    """Every member of one residue unit's subtree (``litai``-relative): its
+    node (dev, ino, st_mode), the sha256 of a regular file's bytes (bounded
+    read) and its complete native security identity (POSIX mode, owner,
+    group and ACL xattrs; NT owner, group, control and raw DACL). A link or
+    special file refuses. Directory timestamps are not facts."""
+    from literate_ai.adapters.project_layout_native_security import (
+        native_security_identity,
+    )
+
+    facts = {}
+    for relative in sorted(_subtree(root, unit)):
+        path = root / "litai" / relative
+        info = os.lstat(path)
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+            _fail("recovery_conflict", f"unsafe successor residue member: {relative}")
+        digest = None
+        if stat.S_ISREG(info.st_mode):
+            digest = hashlib.sha256(_file(path)[1]).hexdigest()
+        facts[relative] = {
+            "node": [info.st_dev, info.st_ino, info.st_mode],
+            "sha256": digest,
+            "security": native_security_identity(path),
+        }
+    return facts
 
 
 def _subtree(root: Path, unit: str) -> set[str]:
@@ -1716,6 +1776,11 @@ def _relocate_residue(
             )
         if _unit_node(source) != row["node"]:
             _fail("recovery_conflict", f"successor residue unit changed: {row['path']}")
+        if _member_facts(root, row["path"]) != row["members"]:
+            _fail(
+                "recovery_conflict",
+                f"successor residue unit changed in place: {row['path']}",
+            )
         require_effect(retention, row["path"], v_created=admitted)
         _move_unit(source, target, row, namespace=namespace)
     _require_shared_unchanged(root, intent)

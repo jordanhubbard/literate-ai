@@ -388,6 +388,14 @@ def apply_project_update(
         raise ProjectUpdateError(exc.code, exc.message) from exc
     native = profile == "native"
     if _journal is not None:
+        # §7.3: on a protecting root the journaled branch's per-effect Q
+        # checks require the composer's protecting scope (a constant no-op
+        # on every other root).
+        from literate_ai.adapters.project_layout_historical_retention import (
+            journaled_update_guard,
+        )
+
+        journaled_update_guard(root)
         # G7: the same owner, with durable before/after custody.
         return _apply_journaled(
             _journal,

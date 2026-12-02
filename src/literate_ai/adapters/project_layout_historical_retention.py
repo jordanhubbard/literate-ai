@@ -469,32 +469,61 @@ def classify(retention: Retention) -> dict:
             "protects": retention.binding()}
 
 
+def _protecting(root):
+    """The verified retention protecting ``root``, or None (no singleton
+    journal: one ``lexists``, nothing else read)."""
+    from literate_ai.adapters.project_layout_migration import layout_coordination
+    from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+    try:
+        coordination = layout_coordination(Path(root))
+    except ProjectLayoutPlanError:
+        return None
+    if not os.path.lexists(coordination.journal):
+        return None
+    return load_retention(Path(root), coordination)
+
+
+CONTAINED_KIND = "contained-update"
+
+
+def contained_identity(retention: Retention, members: Mapping) -> str:
+    """The identity of one contained update's ADDED names on this protection
+    (deterministic: a re-run of the same update records the same names)."""
+    from literate_ai.contracts import canonical_identity
+
+    return canonical_identity({
+        "kind": CONTAINED_KIND, "protects": retention.binding(),
+        "members": {key: sorted(set(names)) for key, names in sorted(members.items())},
+    }).uri
+
+
 def contained_update_guard(root, targets) -> None:
     """§7.3 (DESIGN-AMENDMENT-7.5 §3.4) for the ORIGINAL contained template
     owner (``apply_project_update``) BEFORE its first write. A constant
     no-op unless a completed historical recovery U protects ``root`` (no
     singleton journal: one ``lexists``, nothing else read). Otherwise:
-    every Q row, the child-set rule (a committed V's names admitted only
-    through its witnessed members record) and U's anchors re-validate; each
-    write target passes the A5 proof (never a Q row, below one or an
-    anchored candidate); and a target that would ADD a name directly below
-    a child-checked Q directory refuses typed (no witnessed record would
-    ever admit it), all before any write."""
-    from literate_ai.adapters.project_layout_migration import layout_coordination
-    from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+    every Q row, the child-set rule (names admitted only through witnessed
+    host records) and U's anchors re-validate, and each write target passes
+    the A5 proof (never a Q row, below one or an anchored candidate).
 
+    A target that ADDS a name directly below a child-checked Q directory
+    (an upstream-added file the owner adopts) is admitted ONLY through a
+    host record written BEFORE the write: the exclusive, identity-checked
+    members record of this contained update in its own anchor directory
+    ``S/<key>/<d(C)>/`` beside a protects record (``record_v_members``,
+    the record every later child-set check reads through
+    ``admitted_v_names``). It lists exactly the names the ORIGINAL owner is
+    about to write (its ``write_content`` targets), never an observed name;
+    a rolled-back write leaves an admitted ABSENT name, which the child-set
+    rule allows (``live`` is only bounded above)."""
     root = Path(root)
-    try:
-        coordination = layout_coordination(root)
-    except ProjectLayoutPlanError:
-        return
-    if not os.path.lexists(coordination.journal):
-        return
-    retention = load_retention(root, coordination)
+    retention = _protecting(root)
     if retention is None:
         return
     revalidate(retention)
     directories = q_directories(retention)
+    added: dict[str, set] = {}
     for target in targets:
         relative = _root_relative(root, target)
         if relative is None or relative.startswith("../"):
@@ -506,11 +535,39 @@ def contained_update_guard(root, targets) -> None:
             if relative.startswith(directory + "/"):
                 head = relative[len(directory) + 1:].split("/", 1)[0]
                 if not os.path.lexists(root / directory / head):
-                    hr._fail(
-                        "retained_target_conflict",
-                        "a contained update would add an unrecorded name to a "
-                        f"protected directory: {directory}/{head}",
-                    )
+                    hr.leaf_name(head, code="retained_target_conflict")
+                    added.setdefault(directory, set()).add(head)
+    if added:
+        admitted = admitted_v_names(retention)
+        pending = {key: sorted(names - set(admitted.get(key, ())))
+                   for key, names in added.items()}
+        pending = {key: names for key, names in pending.items() if names}
+        if pending:
+            record_v_members(retention, contained_identity(retention, pending),
+                             pending)
+        revalidate(retention, {key: sorted(names) for key, names in added.items()})
+
+
+def journaled_update_guard(root) -> None:
+    """The contained owner's JOURNALED branch (``_journal``) on a protecting
+    root: its per-effect A5 proof and child-set rule (``_retained_effect`` ->
+    ``scoped_effect``) run only inside the composer's protecting scope for
+    exactly this root, so a journaled apply on a protecting root OUTSIDE
+    that scope refuses typed before any write (never a silent no-op check).
+    A constant no-op on every other root (one ``lexists``)."""
+    from literate_ai.adapters.project_layout_historical_scope import (
+        protecting_retention,
+    )
+
+    root = Path(root)
+    retention = _protecting(root)
+    if retention is None:
+        return
+    scope = protecting_retention()
+    if scope is None or Path(scope.root) != Path(retention.root):
+        hr._fail("retained_target_conflict",
+                 "a journaled content update on a protecting root runs only "
+                 "inside the composer's protecting scope")
 
 
 # ---------------------------------------------------------------------------
@@ -574,8 +631,8 @@ def prepare_v_history(retention: Retention, v_identity: str) -> list:
             hr._fail("anchor_coordinate_lost", f"unwitnessed V history stage: {stage}")
         rows_unchanged(retention)  # post-commit: I3 (V's members exist by now)
         with hr.held_directory(literate, code="anchor_invalid") as fd:
-            os.mkdir(stage.name, 0o700, dir_fd=fd)  # exclusive
-            os.fsync(fd)
+            hr._mkdir_at(fd, stage.name)  # exclusive
+            hr._sync_directory(fd)
         node = hr._node_at(stage)
         hr.prepare_move(directory, V_HISTORY_KIND, 0, source=stage, target=history,
                         node=[*node], legal=[stage, history])
@@ -594,7 +651,7 @@ def prepare_v_history(retention: Retention, v_identity: str) -> list:
             expected_destination_parent=directory_node(literate),
         )
         with hr.held_directory(literate, code="anchor_invalid") as fd:
-            os.fsync(fd)
+            hr._sync_directory(fd)
         state = "record-done"
     if state == "record-done":
         hr.complete_move(directory, V_HISTORY_KIND, 0, observed_node=record["node"])
