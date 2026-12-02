@@ -3519,7 +3519,9 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
         changed = [
             old["owner"]
             for old, new in zip(
-                reviewed["layout"]["steps"], value["result"]["layout"]["steps"]
+                reviewed["layout"]["steps"],
+                value["result"]["layout"]["steps"],
+                strict=True,
             )
             if old["owner"] == new["owner"] and old["closure"] != new["closure"]
         ]
@@ -3554,6 +3556,107 @@ class LegacyCompositeUpdateJourneyTests(_Parent):
         local = (self.root / "litai" / self.EDITED).read_bytes()
         self.assertTrue(local.endswith(_NOTE))
         self.assertFalse(os.path.lexists(self.root / self.EDITED))
+
+
+class CompositeProducerPairWiringTests(unittest.TestCase):
+    """Codex #12b (gap d control): the composite (parented) content owner
+    binds the SAME producer pairs as the contained owner: its bound native
+    apply hands ``plan_composite_content`` exactly the pairs
+    ``renewed_producer_records`` proves from the bound framework producer
+    placement and renewal rows (current and renew alike), and its identity
+    binds them (a different binding is a different identity)."""
+
+    LOCK = "litai/samples/c/component.lock.json"
+    AUDIT = "litai/samples/c/component.resolution-audit.host.json"
+
+    def steps(self, action):
+        before = {self.LOCK: "sha256:" + "a" * 64, self.AUDIT: "sha256:" + "b" * 64}
+        after = (
+            dict(before)
+            if action == "current"
+            else {self.LOCK: "sha256:" + "c" * 64, self.AUDIT: "sha256:" + "d" * 64}
+        )
+        producer = [
+            {
+                "kind": "placements",
+                "row": {"owner": "original-component-producer", "destination": path},
+            }
+            for path in (self.LOCK, self.AUDIT)
+        ]
+        renewal = {
+            "kind": "producer-renewal",
+            "path": "litai/samples/c",
+            "placed_by": "framework",
+            "action": action,
+            "outputs": [self.LOCK, self.AUDIT],
+            "before": before,
+            "after": after,
+        }
+        return [
+            {"owner": "framework", "effects": producer},
+            {"owner": "renewal", "effects": [renewal]},
+        ]
+
+    def test_bound_composite_apply_plans_with_the_bound_pairs(self):
+        from unittest import mock
+
+        from literate_ai.adapters import project_layout_composite_content as composite
+        from literate_ai.adapters import project_layout_content_step as module
+
+        class Planned(Exception):
+            pass
+
+        for action in ("current", "renew"):
+            with self.subTest(action):
+                steps = self.steps(action)
+                expected = module.renewed_producer_records(steps)
+                self.assertEqual(set(expected), {self.LOCK, self.AUDIT})
+                seen = []
+
+                def plan(*_args, seen=seen, **kwargs):
+                    seen.append(kwargs.get("producer_renewals"))
+                    raise Planned()
+
+                step = module.content_step(origin_provider=lambda: None)
+                with (
+                    mock.patch.object(composite, "plan_composite_content", plan),
+                    mock.patch.object(module, "_provider", lambda: object()),
+                    self.assertRaises(Planned),
+                ):
+                    step._apply_composite(
+                        Path("/nonexistent-root"),
+                        {"effects": [], "plan_identity": "sha256:" + "0" * 64},
+                        dict(module._DEFAULT_CHOICES),
+                        None,
+                        {"steps": steps},
+                    )
+                self.assertEqual(seen, [expected])
+
+    def test_composite_identity_binds_the_pairs(self):
+        from types import SimpleNamespace
+
+        from literate_ai.adapters import project_layout_content_step as module
+
+        composite = SimpleNamespace(record=lambda: {"schema": "x"})
+        choices = dict(module._DEFAULT_CHOICES)
+        unbound = module._composite_identity(composite, choices, [])
+        current = module._composite_identity(
+            composite,
+            choices,
+            [],
+            renewals=module.renewed_producer_records(self.steps("current")),
+        )
+        renewed = module._composite_identity(
+            composite,
+            choices,
+            [],
+            renewals=module.renewed_producer_records(self.steps("renew")),
+        )
+        self.assertEqual(len({unbound, current, renewed}), 3)
+        # No pairs bind nothing: the identity bytes are unchanged.
+        self.assertEqual(
+            module._composite_identity(composite, choices, [], renewals={}), unbound
+        )
 
 
 if __name__ == "__main__":

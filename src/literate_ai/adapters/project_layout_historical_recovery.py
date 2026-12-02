@@ -80,10 +80,10 @@ import hashlib
 import json
 import os
 import stat
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Mapping
 
 from literate_ai.adapters import project_layout_historical_native as _native
 from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
@@ -103,9 +103,14 @@ _CTIME = 5  # index of the cross-API ctime in project_layout_planning._stamp
 
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
-_DIRECTORY_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _O_NOFOLLOW | _O_CLOEXEC
+_DIRECTORY_FLAGS = (
+    os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _O_NOFOLLOW | _O_CLOEXEC
+)
 _FILE_FLAGS = (
-    os.O_RDONLY | _O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | _O_CLOEXEC
+    os.O_RDONLY
+    | _O_NOFOLLOW
+    | getattr(os, "O_NONBLOCK", 0)
+    | _O_CLOEXEC
     | getattr(os, "O_BINARY", 0)
 )
 
@@ -283,8 +288,15 @@ def _sync_directory(directory) -> None:
         os.fsync(directory)
 
 
-def _create_at(directory, name: str, data: bytes, *, code: str,
-               private: bool = True, on_created=None) -> None:
+def _create_at(
+    directory,
+    name: str,
+    data: bytes,
+    *,
+    code: str,
+    private: bool = True,
+    on_created=None,
+) -> None:
     """Exclusive private leaf relative to the HELD parent holding EVERY byte
     of ``data`` (short writes continue, EINTR retries, a 0-byte write
     refuses), fsynced; ``FileExistsError`` propagates. Windows: an anchor
@@ -302,11 +314,16 @@ def _create_at(directory, name: str, data: bytes, *, code: str,
         # The witness comes from the ORIGINAL new native handle, before any
         # byte, flush or close (``create_file``), as POSIX reads it from the
         # new descriptor.
-        _native.create_file(directory, name, data, code=code, private=private,
-                            on_created=on_created)
+        _native.create_file(
+            directory, name, data, code=code, private=private, on_created=on_created
+        )
         return
-    handle = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW
-                     | _O_CLOEXEC, 0o600, dir_fd=directory)
+    handle = os.open(
+        name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC,
+        0o600,
+        dir_fd=directory,
+    )
     try:
         if on_created is not None:
             info = os.fstat(handle)
@@ -343,7 +360,9 @@ def _require_private_leaf(security: dict, name: str) -> None:
 
 def _open_directory(name: str, parent, code: str):
     if _native.windows():
-        path = Path(name) if parent is None else parent.path / leaf_name(name, code=code)
+        path = (
+            Path(name) if parent is None else parent.path / leaf_name(name, code=code)
+        )
         return _native.open_node(path, directory=True, code=code)
     try:
         if parent is None:
@@ -358,7 +377,9 @@ def _open_directory(name: str, parent, code: str):
 
 
 @contextmanager
-def held_directory(base, parts=(), *, code: str = "coordinate_invalid") -> Iterator[int]:
+def held_directory(
+    base, parts=(), *, code: str = "coordinate_invalid"
+) -> Iterator[int]:
     """Hold ``base`` (its terminal opened no-follow) and each ``part`` below it
     opened no-follow relative to its HELD parent; yield the last descriptor.
     Every descriptor stays open for the duration (ancestor custody)."""
@@ -386,8 +407,13 @@ class HeldFile:
         return {"stamp": self.stamp, "security": self.security, "sha256": self.sha256}
 
 
-def read_held_file(directory: int, name: str, *, maximum: int = MAX_FILE_BYTES,
-                   code: str = "source_changed") -> HeldFile:
+def read_held_file(
+    directory: int,
+    name: str,
+    *,
+    maximum: int = MAX_FILE_BYTES,
+    code: str = "source_changed",
+) -> HeldFile:
     """Read ONE regular single-link leaf through ONE no-follow descriptor
     opened relative to the held ``directory``: ``fstat`` before, exact
     bounded reads plus a one-byte growth probe, security from the same
@@ -446,8 +472,12 @@ def read_held_file(directory: int, name: str, *, maximum: int = MAX_FILE_BYTES,
     )
 
 
-def observe_held_directory(descriptor: int, *, code: str = "retained_member_changed",
-                           maximum: int = MAX_DIRECTORY_ENTRIES) -> dict:
+def observe_held_directory(
+    descriptor: int,
+    *,
+    code: str = "retained_member_changed",
+    maximum: int = MAX_DIRECTORY_ENTRIES,
+) -> dict:
     """Node, security and the bounded child list of a HELD directory."""
     before = _fstat(descriptor, code)
     if not stat.S_ISDIR(before.st_mode):
@@ -561,7 +591,10 @@ def separation_problems(anchor_root: Path, project_root: Path, git_admin: Path |
     problems = []
     s_chain = node_chain(anchor_root)
     s_terminal = _terminal(anchor_root)
-    for label, other in (("project root", project_root), ("git administration", git_admin)):
+    for label, other in (
+        ("project root", project_root),
+        ("git administration", git_admin),
+    ):
         if other is None:
             continue
         terminal = _terminal(other)
@@ -617,11 +650,16 @@ def _anchor_walk(state_root: Path, target: Path, *, create: bool):
     except ValueError:
         _fail("anchor_root_unsafe", "anchor directory escapes the state root")
     parts = tuple(leaf_name(part, code="anchor_root_unsafe") for part in relative.parts)
-    every = [state_root, *(state_root / Path(*parts[: i + 1]) for i in range(len(parts)))]
+    every = [
+        state_root,
+        *(state_root / Path(*parts[: i + 1]) for i in range(len(parts))),
+    ]
     stack = ExitStack()
     try:
         try:
-            descriptor = _open_directory(os.fspath(state_root), None, "anchor_root_unsafe")
+            descriptor = _open_directory(
+                os.fspath(state_root), None, "anchor_root_unsafe"
+            )
         except FileNotFoundError:
             if create:
                 _fail("anchor_root_unsafe", "the state root does not exist")
@@ -745,17 +783,20 @@ def _write_exclusive(directory, name: str, value: dict) -> dict:
 
     def witness(node):
         if collector is not None:
-            collector.append({
-                "directory": str(directory),
-                "name": name,
-                "identity": record["identity"],
-                "node": [node[0], node[1]],
-            })
+            collector.append(
+                {
+                    "directory": str(directory),
+                    "name": name,
+                    "identity": record["identity"],
+                    "node": [node[0], node[1]],
+                }
+            )
 
     with held_directory(Path(directory), code="anchor_invalid") as directory_fd:
         try:
-            _create_at(directory_fd, name, data, code="anchor_invalid",
-                       on_created=witness)
+            _create_at(
+                directory_fd, name, data, code="anchor_invalid", on_created=witness
+            )
         except FileExistsError:
             _fail("anchor_conflict", f"anchor already exists: {name}")
         _sync_directory(directory_fd)
@@ -778,7 +819,9 @@ def read_anchor(directory, name: str) -> dict:
         record = json.loads(held.content)
         identity = record.pop("identity")
     except (ValueError, KeyError, AttributeError, TypeError) as exc:
-        raise HistoricalRecoveryError("anchor_invalid", f"unreadable anchor: {name}") from exc
+        raise HistoricalRecoveryError(
+            "anchor_invalid", f"unreadable anchor: {name}"
+        ) from exc
     if canonical_identity(record).uri != identity:
         _fail("anchor_invalid", f"anchor identity differs: {name}")
     record["identity"] = identity
@@ -794,7 +837,9 @@ def allocate_attempt(directory: Path, binding: dict) -> int:
         if present:
             read_anchor(directory, name)  # an existing attempt must be valid
             continue
-        _write_exclusive(directory, name, {"schema": ATTEMPT_SCHEMA, **binding, "n": number})
+        _write_exclusive(
+            directory, name, {"schema": ATTEMPT_SCHEMA, **binding, "n": number}
+        )
         return number
     _fail("recovery_attempts_exhausted", f"{MAX_ATTEMPTS} attempts recorded")
 
@@ -803,7 +848,9 @@ def observe_object(path: Path, controls: tuple[str, ...]) -> dict:
     """Full identity through the HELD directory: its node and security, and
     each control child's node, security and sha256 read from ONE descriptor
     per child (rev10 §3.3)."""
-    with held_directory(Path(os.path.abspath(path)), code="anchor_object_changed") as fd:
+    with held_directory(
+        Path(os.path.abspath(path)), code="anchor_object_changed"
+    ) as fd:
         directory = observe_held_directory(fd, code="anchor_object_changed")
         result = {
             "directory": {"node": directory["node"], "security": directory["security"]},
@@ -814,8 +861,10 @@ def observe_object(path: Path, controls: tuple[str, ...]) -> dict:
             # The ctime joins the node: a same-bytes replacement can reuse a
             # freed inode number, which node identity alone cannot see.
             result["controls"][name] = {
-                "node": held.node, "ctime": held.stamp[_CTIME],
-                "security": held.security, "sha256": held.sha256,
+                "node": held.node,
+                "ctime": held.stamp[_CTIME],
+                "security": held.security,
+                "sha256": held.sha256,
             }
     return result
 
@@ -831,7 +880,10 @@ def anchor_object(directory, name, *, binding, kind, coordinates, path, controls
             "schema": ANCHOR_SCHEMA,
             **binding,
             "kind": kind,
-            "coordinates": {"initial": str(path), "legal": [str(c) for c in coordinates]},
+            "coordinates": {
+                "initial": str(path),
+                "legal": [str(c) for c in coordinates],
+            },
             **observe_object(path, controls),
         },
     )
@@ -877,13 +929,25 @@ def _node_at(path) -> tuple[int, int] | None:
 
 def prepare_move(directory, kind, index, *, source, target, node, legal):
     prepare, _done = _move_names(kind, index)
-    if [str(source), str(target)] not in [[str(a), str(b)] for a, b in zip(legal, legal[1:])]:
-        _fail("anchor_coordinate_lost", f"{kind}: {source} -> {target} is not a legal transition")
+    if [str(source), str(target)] not in [
+        [str(a), str(b)] for a, b in zip(legal, legal[1:], strict=False)
+    ]:
+        _fail(
+            "anchor_coordinate_lost",
+            f"{kind}: {source} -> {target} is not a legal transition",
+        )
     return _write_exclusive(
         directory,
         prepare,
-        {"schema": MOVE_SCHEMA, "kind": kind, "index": index, "from": str(source),
-         "to": str(target), "node": list(node), "legal": [str(c) for c in legal]},
+        {
+            "schema": MOVE_SCHEMA,
+            "kind": kind,
+            "index": index,
+            "from": str(source),
+            "to": str(target),
+            "node": list(node),
+            "legal": [str(c) for c in legal],
+        },
     )
 
 
@@ -897,7 +961,7 @@ def _prepared(directory, kind, index) -> dict:
         or record.get("index") != index
         or type(legal) is not list
         or [record.get("from"), record.get("to")]
-        not in [[a, b] for a, b in zip(legal, legal[1:])]
+        not in [[a, b] for a, b in zip(legal, legal[1:], strict=False)]
         or type(record.get("node")) is not list
         or len(record["node"]) < 2
     ):
@@ -918,13 +982,20 @@ def complete_move(directory, kind, index, *, observed_node):
     prepared = _prepared(directory, kind, index)
     _prepare, done = _move_names(kind, index)
     if list(observed_node)[:2] != prepared["node"][:2]:
-        _fail("anchor_coordinate_lost", f"{kind}: observed node is not the prepared node")
+        _fail(
+            "anchor_coordinate_lost", f"{kind}: observed node is not the prepared node"
+        )
     _require_at_target(prepared)
     return _write_exclusive(
         directory,
         done,
-        {"schema": MOVE_SCHEMA, "kind": kind, "index": index,
-         "prepare": prepared["identity"], "node": list(prepared["node"])},
+        {
+            "schema": MOVE_SCHEMA,
+            "kind": kind,
+            "index": index,
+            "prepare": prepared["identity"],
+            "node": list(prepared["node"]),
+        },
     )
 
 
@@ -957,7 +1028,10 @@ def resume_move(directory, kind, index) -> str:
         return "redo"
     if at_to and not at_from:
         return "record-done"
-    _fail("anchor_coordinate_lost", f"{kind}: anchored node is not at exactly one legal coordinate")
+    _fail(
+        "anchor_coordinate_lost",
+        f"{kind}: anchored node is not at exactly one legal coordinate",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -978,8 +1052,14 @@ class RetainedRow:
     ctime: int | None = None
 
     def to_dict(self) -> dict:
-        return {"path": self.path, "kind": self.kind, "node": list(self.node),
-                "digest": self.digest, "security": self.security, "ctime": self.ctime}
+        return {
+            "path": self.path,
+            "kind": self.kind,
+            "node": list(self.node),
+            "digest": self.digest,
+            "security": self.security,
+            "ctime": self.ctime,
+        }
 
 
 def _observe_in(directory: int, name: str, relative: str) -> RetainedRow:
@@ -994,13 +1074,27 @@ def _observe_in(directory: int, name: str, relative: str) -> RetainedRow:
             _close(child)
         if observed["node"][:2] != [info.st_dev, info.st_ino]:
             _fail("retained_member_changed", f"retained directory changed: {relative}")
-        return RetainedRow(relative, "directory", tuple(observed["node"]),
-                           plan_digest(observed["children"]), observed["security"])
+        return RetainedRow(
+            relative,
+            "directory",
+            tuple(observed["node"]),
+            plan_digest(observed["children"]),
+            observed["security"],
+        )
     if stat.S_ISREG(info.st_mode):
         held = read_held_file(directory, name, code="retained_member_changed")
-        return RetainedRow(relative, "file", tuple(held.node), held.sha256, held.security,
-                           held.stamp[_CTIME])
-    _fail("retained_member_changed", f"retained member is not a file or directory: {relative}")
+        return RetainedRow(
+            relative,
+            "file",
+            tuple(held.node),
+            held.sha256,
+            held.security,
+            held.stamp[_CTIME],
+        )
+    _fail(
+        "retained_member_changed",
+        f"retained member is not a file or directory: {relative}",
+    )
 
 
 def observe_retained(root: Path, relative: str) -> RetainedRow:
@@ -1034,7 +1128,9 @@ def require_retained_unchanged(root, rows, *, child_checked=frozenset()) -> None
         _fail("retained_member_changed", "; ".join(problems))
 
 
-def child_set_problems(live_children, *, protected, moved_out, returned, created) -> list[str]:
+def child_set_problems(
+    live_children, *, protected, moved_out, returned, created
+) -> list[str]:
     """rev4 §4: children(D) == (P - X) ∪ R ∪ N exactly."""
     expected = (set(protected) - set(moved_out)) | set(returned) | set(created)
     live = set(live_children)
@@ -1043,8 +1139,9 @@ def child_set_problems(live_children, *, protected, moved_out, returned, created
     return problems
 
 
-def retained_census(base: Path, prefix: str, *, excluded=frozenset(),
-                    budget: list | None = None) -> list[RetainedRow]:
+def retained_census(
+    base: Path, prefix: str, *, excluded=frozenset(), budget: list | None = None
+) -> list[RetainedRow]:
     """Every member below the HELD directory ``base`` (reported under
     ``prefix``) except the ``excluded`` relative paths, walked through held
     descriptors; bounded by ``MAX_RETAINED_ROWS``."""
@@ -1111,9 +1208,14 @@ def transfer_state(source: Path, target: Path, fresh: dict, done: dict | None) -
                 _fail("source_changed", f"transferred member changed: {target}")
             return "done"
         if not renamed_equal(fresh, live):
-            _fail("source_changed", f"transferred member differs beyond ctime: {target}")
+            _fail(
+                "source_changed", f"transferred member differs beyond ctime: {target}"
+            )
         return "record-done"
-    _fail("anchor_coordinate_lost", f"transfer row is not at exactly one coordinate: {source}")
+    _fail(
+        "anchor_coordinate_lost",
+        f"transfer row is not at exactly one coordinate: {source}",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1162,8 +1264,16 @@ _CATALOG_RENEWAL_V2 = "literate-ai/catalog-producer-renewal@2"
 # journal_node (e525 :1428-1440; b887 = 0d6fc :1546-1558).
 _DDBD_INTENT_KEYS = frozenset({"schema", "edits", "plan", "files", "future_node"})
 _PLACED_INTENT_KEYS = frozenset(
-    {"schema", "edits", "plan", "files", "future_node", "future_nodes",
-     "container_node", "journal_node"}
+    {
+        "schema",
+        "edits",
+        "plan",
+        "files",
+        "future_node",
+        "future_nodes",
+        "container_node",
+        "journal_node",
+    }
 )
 
 # The four authentic cases (W tests/critical/test_update_layout_owner_recovery
@@ -1172,14 +1282,34 @@ _PLACED_INTENT_KEYS = frozenset(
 # ``_JOURNAL_V4``; catalog @2 when unbound, 0d6fc continuation.py:1288), the
 # exact renewal journals, and the metadata journal shape.
 HISTORICAL_SHAPES = {
-    "L3": {"producer": "0d6fc7b4b", "framework": _FRAMEWORK_V4, "catalog": _CATALOG_V2,
-           "renewals": (("catalog", _CATALOG_RENEWAL_V2),), "metadata": "placed"},
-    "L4": {"producer": "b887c3aec", "framework": _FRAMEWORK_V4, "catalog": None,
-           "renewals": (("framework", _FRAMEWORK_RENEWAL_V1),), "metadata": "placed"},
-    "L5a": {"producer": "ddbd8640f", "framework": _FRAMEWORK_V2, "catalog": None,
-            "renewals": (), "metadata": "ddbd"},
-    "L5b": {"producer": "e525a0b14", "framework": _FRAMEWORK_V3, "catalog": None,
-            "renewals": (), "metadata": "placed"},
+    "L3": {
+        "producer": "0d6fc7b4b",
+        "framework": _FRAMEWORK_V4,
+        "catalog": _CATALOG_V2,
+        "renewals": (("catalog", _CATALOG_RENEWAL_V2),),
+        "metadata": "placed",
+    },
+    "L4": {
+        "producer": "b887c3aec",
+        "framework": _FRAMEWORK_V4,
+        "catalog": None,
+        "renewals": (("framework", _FRAMEWORK_RENEWAL_V1),),
+        "metadata": "placed",
+    },
+    "L5a": {
+        "producer": "ddbd8640f",
+        "framework": _FRAMEWORK_V2,
+        "catalog": None,
+        "renewals": (),
+        "metadata": "ddbd",
+    },
+    "L5b": {
+        "producer": "e525a0b14",
+        "framework": _FRAMEWORK_V3,
+        "catalog": None,
+        "renewals": (),
+        "metadata": "placed",
+    },
 }
 
 
@@ -1193,8 +1323,9 @@ def _metadata_shape(intent: dict) -> str | None:
     return None
 
 
-def classify_historical_shape(intent: dict, framework: dict | None,
-                              catalog: dict | None, renewals) -> str | None:
+def classify_historical_shape(
+    intent: dict, framework: dict | None, catalog: dict | None, renewals
+) -> str | None:
     """The authentic case whose closed shape matches EXACTLY, else None.
     ``renewals`` lists (owner, schema) for every renewal journal present."""
     observed = {
@@ -1203,8 +1334,10 @@ def classify_historical_shape(intent: dict, framework: dict | None,
         "renewals": tuple(sorted(renewals)),
         "metadata": _metadata_shape(intent),
     }
-    if any(custody is not None and (custody["bound"] or custody["rolled_back"])
-           for custody in (framework, catalog)):
+    if any(
+        custody is not None and (custody["bound"] or custody["rolled_back"])
+        for custody in (framework, catalog)
+    ):
         return None  # the producers wrote unbound journals, never rolled back
     for case, expected in HISTORICAL_SHAPES.items():
         wanted = {**expected, "renewals": tuple(sorted(expected["renewals"]))}
@@ -1226,8 +1359,9 @@ def _metadata_owner():
 
 def _slot(journal: Path, area: str, path: str) -> HeldFile:
     parts = relative_parts(path, code="source_projection_refused")
-    with held_directory(journal, (area, *parts[:-1]),
-                        code="source_projection_refused") as directory:
+    with held_directory(
+        journal, (area, *parts[:-1]), code="source_projection_refused"
+    ) as directory:
         return read_held_file(directory, parts[-1], code="source_projection_refused")
 
 
@@ -1268,13 +1402,19 @@ def _project_root_view(root: Path, journal: Path, intent: dict, refused: list) -
             or content_identity(held.content) != row["from"]
             or stat.S_IMODE(held.node[2]) != row["mode"]
         ):
-            refused.append(f"{path}: original slot differs from its recorded node/from/mode")
+            refused.append(
+                f"{path}: original slot differs from its recorded node/from/mode"
+            )
             continue
         if _occupied(root, path):
             refused.append(f"{path}: the root coordinate M4 restores is occupied")
             continue
-        view[path] = {"slot_node": held.node, "identity": row["from"], "mode": row["mode"],
-                      "facts": held.facts()}
+        view[path] = {
+            "slot_node": held.node,
+            "identity": row["from"],
+            "mode": row["mode"],
+            "facts": held.facts(),
+        }
         slots[path] = held
     for path, row in sorted(intent.get("edits", {}).items()):
         try:
@@ -1297,8 +1437,13 @@ def _project_root_view(root: Path, journal: Path, intent: dict, refused: list) -
         ):
             refused.append(f"{path}: the live edited document is not the recorded one")
             continue
-        view[path] = {"slot_node": held.node, "identity": row["from"], "mode": row["mode"],
-                      "edited_node": live.node, "facts": held.facts()}
+        view[path] = {
+            "slot_node": held.node,
+            "identity": row["from"],
+            "mode": row["mode"],
+            "edited_node": live.node,
+            "facts": held.facts(),
+        }
         slots[path] = held
     return {"view": view, "slots": slots}
 
@@ -1392,17 +1537,24 @@ def _l5a_selection(root: Path, intent: dict, slots: dict, refused: list) -> dict
     def manifest(content):
         copy = parse_project_configuration(content)
         original = parse_project_configuration(slots[PROJECT_FILENAME].content)
-        return copy.project_id == original.project_id and copy.framework_directory == "litai"
+        return (
+            copy.project_id == original.project_id
+            and copy.framework_directory == "litai"
+        )
 
     origin_path = ".literate/initialization-origin.json"
     baseline_path = ".literate/initialization-baseline.json"
 
     def origin_baseline(_content):
         origin = ProjectInitializationOrigin.from_dict(
-            _decode_json(copies[origin_path].content))
+            _decode_json(copies[origin_path].content)
+        )
         baseline = ProjectInitializationBaseline.from_dict(
-            _decode_json(copies[baseline_path].content))
-        return baseline.origin_identity == origin.identity and baseline.profile != "native"
+            _decode_json(copies[baseline_path].content)
+        )
+        return (
+            baseline.origin_identity == origin.identity and baseline.profile != "native"
+        )
 
     parent_path = ".literate/repository-parent.json"
     lineage_path = ".literate/repository-lineage.json"
@@ -1411,8 +1563,11 @@ def _l5a_selection(root: Path, intent: dict, slots: dict, refused: list) -> dict
         # FilesystemRepositoryLineageStore.load: each contract decoded by its
         # own type, and the resolved lineage binds the authored selection.
         selection = RepositoryParentSelection.from_dict(
-            _decode_json(copies[parent_path].content))
-        resolved = RepositoryLineage.from_dict(_decode_json(copies[lineage_path].content))
+            _decode_json(copies[parent_path].content)
+        )
+        resolved = RepositoryLineage.from_dict(
+            _decode_json(copies[lineage_path].content)
+        )
         return resolved.selection == selection
 
     present = {path for path in (parent_path, lineage_path) if path in copies}
@@ -1424,12 +1579,17 @@ def _l5a_selection(root: Path, intent: dict, slots: dict, refused: list) -> dict
         baseline_path: ("origin_baseline", origin_baseline),
         ".literate/imports.json": (
             "catalog_imports",
-            lambda content: _contained_catalog_records(_decode_json(content)) is not None,
+            lambda content: (
+                _contained_catalog_records(_decode_json(content)) is not None
+            ),
         ),
         ".literate/update-bases.json": (
             "update_bases",
-            lambda content: require_fact("ddbd_update_bases_not_rewritten") is not None
-            and UpdateBases.from_observed(root, content, observe_once=True) is not None,
+            lambda content: (
+                require_fact("ddbd_update_bases_not_rewritten") is not None
+                and UpdateBases.from_observed(root, content, observe_once=True)
+                is not None
+            ),
         ),
         parent_path: ("repository_lineage", lineage),
         lineage_path: ("repository_lineage", lineage),
@@ -1441,7 +1601,11 @@ def _l5a_selection(root: Path, intent: dict, slots: dict, refused: list) -> dict
     if unjoined_copies:
         refused.append("copies without an owner join: " + ", ".join(unjoined_copies))
     return {
-        "litai/" + path: {**held.facts(), "node": held.node, "join": sorted(joins[path])}
+        "litai/" + path: {
+            **held.facts(),
+            "node": held.node,
+            "join": sorted(joins[path]),
+        }
         for path, held in copies.items()
     }
 
@@ -1463,8 +1627,15 @@ def _governed(effects) -> dict:
     return {key: sorted(value) for key, value in governed.items()}
 
 
-def _q_rows(base: Path, prefix: str, effects, extra_checked=(), budget=None,
-            *, include_base: bool = False):
+def _q_rows(
+    base: Path,
+    prefix: str,
+    effects,
+    extra_checked=(),
+    budget=None,
+    *,
+    include_base: bool = False,
+):
     """Q for one custody tree (paths reported under ``prefix``): the census
     minus every effect coordinate (and its subtree). Each directory on an
     effect's path, and each directory in ``extra_checked``, is CHILD-CHECKED:
@@ -1478,10 +1649,18 @@ def _q_rows(base: Path, prefix: str, effects, extra_checked=(), budget=None,
         observed.insert(0, observe_retained(base.parent, base.name))
     for row in observed:
         value = row.to_dict()
-        if row.kind == "directory" and (row.path in governed or row.path in extra_checked):
+        if row.kind == "directory" and (
+            row.path in governed or row.path in extra_checked
+        ):
             relative = row.path[len(prefix) :].lstrip("/") if prefix else row.path
-            parts = relative_parts(relative, code="retained_member_changed") if relative else ()
-            with held_directory(base, parts, code="retained_member_changed") as descriptor:
+            parts = (
+                relative_parts(relative, code="retained_member_changed")
+                if relative
+                else ()
+            )
+            with held_directory(
+                base, parts, code="retained_member_changed"
+            ) as descriptor:
                 value["children"] = observe_held_directory(descriptor)["children"]
             value["governed"] = governed.get(row.path, [])
         rows.append(value)
@@ -1502,7 +1681,7 @@ def _a1_effects(root: Path, framework_identity, catalog_identity) -> list[str]:
 
     def placing(journal: Path, intent: dict):
         j = rel(journal)
-        for source, row in intent["entries"].items():
+        for _source, row in intent["entries"].items():
             effects.add(row["destination"])
             effects.add(f"{j}/before/{row['slot']}")
             effects.add(f"{j}/after/{row['slot']}")
@@ -1515,10 +1694,12 @@ def _a1_effects(root: Path, framework_identity, catalog_identity) -> list[str]:
             "schema", ""
         ).endswith(("@2", "@3", "@4")):
             for component in intent.get("components", ()):
-                slot = canonical_identity({
-                    "source_root": component["source_root"],
-                    "plan_identity": intent["plan"]["plan_identity"],
-                }).digest
+                slot = canonical_identity(
+                    {
+                        "source_root": component["source_root"],
+                        "plan_identity": intent["plan"]["plan_identity"],
+                    }
+                ).digest
                 effects.add(f"{j}/retired-source/{slot}")
 
     def renewal(journal: Path, record: dict):
@@ -1535,11 +1716,13 @@ def _a1_effects(root: Path, framework_identity, catalog_identity) -> list[str]:
         journal, intent = owner._decode(root, framework_identity)
         placing(journal, intent)
         for component, target in renewals._expected_pairs(intent):
-            path = renewals._path(root, framework_identity, component["source_root"],
-                                  target)
+            path = renewals._path(
+                root, framework_identity, component["source_root"], target
+            )
             if os.path.lexists(path):
-                found, record = renewals._decode(root, framework_identity, component,
-                                                 target, intent)
+                found, record = renewals._decode(
+                    root, framework_identity, component, target, intent
+                )
                 renewal(found, record)
     if catalog_identity is not None:
         from literate_ai.adapters import project_layout_catalog_renewal as renewals
@@ -1557,8 +1740,9 @@ def _a1_effects(root: Path, framework_identity, catalog_identity) -> list[str]:
     return sorted(effects)
 
 
-def historical_projection(root: Path, journal: Path, intent: dict, case: str,
-                          chain: Mapping | None = None) -> dict:
+def historical_projection(
+    root: Path, journal: Path, intent: dict, case: str, chain: Mapping | None = None
+) -> dict:
     """The owner-issued, READ-ONLY projection U binds (§6.7). Refuses
     ``source_projection_refused`` naming every failing file before any
     anchor, attempt record or effect exists.
@@ -1592,14 +1776,20 @@ def historical_projection(root: Path, journal: Path, intent: dict, case: str,
     # slots (M3/M4) and the A1 effect coordinates are owner-governed.
     outside = sorted(path for path in a1 if not path.startswith("litai/"))
     litai_effects = sorted({*selection, *(p for p in a1 if p.startswith("litai/"))})
-    retained = _q_rows(root / "litai", "litai", litai_effects,
-                       extra_checked=("litai", "litai/.literate"), include_base=True)
+    retained = _q_rows(
+        root / "litai",
+        "litai",
+        litai_effects,
+        extra_checked=("litai", "litai/.literate"),
+        include_base=True,
+    )
     journal_effects = sorted(
         {"original/" + path for path in projected["view"]}
         | {"edited/" + path for path in intent.get("edits", {})}
     )
-    retained_journal = _q_rows(journal, "", journal_effects,
-                               budget=[MAX_RETAINED_ROWS - len(retained)])
+    retained_journal = _q_rows(
+        journal, "", journal_effects, budget=[MAX_RETAINED_ROWS - len(retained)]
+    )
     view = projected["view"]
     binding = {
         "schema": PROJECTION_SCHEMA,
@@ -1608,20 +1798,33 @@ def historical_projection(root: Path, journal: Path, intent: dict, case: str,
         "projection_identity": canonical_identity(view).uri,
         "selection": dict(sorted(selection.items())),
         "joins_identity": canonical_identity(
-            {path: row["join"] for path, row in selection.items()}).uri,
+            {path: row["join"] for path, row in selection.items()}
+        ).uri,
         "a1_effects_identity": canonical_identity(a1).uri,
         "a1_root_effects": outside,
         "retained_identity": canonical_identity(
-            {"litai": retained, "journal": retained_journal}).uri,
+            {"litai": retained, "journal": retained_journal}
+        ).uri,
         "retained_count": len(retained) + len(retained_journal),
     }
-    return {"binding": binding, "view": view, "retained": retained,
-            "retained_journal": retained_journal, "a1_effects": a1}
+    return {
+        "binding": binding,
+        "view": view,
+        "retained": retained,
+        "retained_journal": retained_journal,
+        "a1_effects": a1,
+    }
 
 
-def historical_route(root: Path, coordination, metadata_identity: str,
-                     framework: dict | None, catalog: dict | None, renewals,
-                     refusal: Exception) -> dict:
+def historical_route(
+    root: Path,
+    coordination,
+    metadata_identity: str,
+    framework: dict | None,
+    catalog: dict | None,
+    renewals,
+    refusal: Exception,
+) -> dict:
     """Composer hook (handoff step 2). Classify the envelope-less chain
     against the CLOSED historical shapes. Anything unclassified, or any
     classification read that fails, re-raises the ORIGINAL typed refusal
@@ -1648,8 +1851,14 @@ def historical_route(root: Path, coordination, metadata_identity: str,
 # ---------------------------------------------------------------------------
 
 
-def q_problems(root: Path, journal: Path, planned: Mapping, created: Mapping = None,
-               *, left: frozenset = frozenset()) -> list[str]:
+def q_problems(
+    root: Path,
+    journal: Path,
+    planned: Mapping,
+    created: Mapping = None,
+    *,
+    left: frozenset = frozenset(),
+) -> list[str]:
     """Every planned Q row against the live member. A child-checked directory
     D must satisfy ``live ⊆ P ∪ E ∪ N`` and ``P − E − left ⊆ live`` where P is
     its protected child list at U, E the governed names fixed at U, N the
@@ -1657,8 +1866,10 @@ def q_problems(root: Path, journal: Path, planned: Mapping, created: Mapping = N
     only through U's own transfer set. Nothing is adopted or rebaselined."""
     created = dict(created or {})
     problems = []
-    for base, rows in ((Path(root), planned["retained"]),
-                       (Path(journal), planned["retained_journal"])):
+    for base, rows in (
+        (Path(root), planned["retained"]),
+        (Path(journal), planned["retained_journal"]),
+    ):
         for row in rows:
             path = row["path"]
             try:
@@ -1707,9 +1918,13 @@ COMPLETE_SCHEMA = "literate-ai/layout-historical-recovery-complete@1"
 OPENED_SCHEMA = "literate-ai/layout-historical-opened@1"
 PLANNED_NAME = "planned.json"
 COMPLETE_NAME = "recovery-complete.json"
-_PROGRESS_OWNERS = {"framework": "framework", "framework-renewal": "framework",
-                    "catalog": "catalog", "catalog-renewal": "catalog",
-                    "metadata": "metadata"}
+_PROGRESS_OWNERS = {
+    "framework": "framework",
+    "framework-renewal": "framework",
+    "catalog": "catalog",
+    "catalog-renewal": "catalog",
+    "metadata": "metadata",
+}
 
 
 def attempt_digest(update_plan_identity: str, number: int) -> str:
@@ -1753,7 +1968,9 @@ def _read_planned(directory: Path, name: str = PLANNED_NAME) -> dict:
         record = json.loads(held.content)
         identity = record.pop("identity")
     except (ValueError, KeyError, AttributeError, TypeError) as exc:
-        raise HistoricalRecoveryError("anchor_invalid", f"unreadable anchor: {name}") from exc
+        raise HistoricalRecoveryError(
+            "anchor_invalid", f"unreadable anchor: {name}"
+        ) from exc
     if canonical_identity(record).uri != identity:
         _fail("anchor_invalid", f"anchor identity differs: {name}")
     record["identity"] = identity
@@ -1839,26 +2056,36 @@ def historical_anchor_state(root: Path, coordination, environment=None) -> dict 
             continue  # a crash before the planned record: nothing anchored
         planned = _read_planned(directory)
         if plan_digest(planned["orphan"]["update_plan_identity"]) != name:
-            _fail("anchor_invalid", f"planned record is not at its U coordinate: {name}")
+            _fail(
+                "anchor_invalid", f"planned record is not at its U coordinate: {name}"
+            )
         if _exists_in(directory, COMPLETE_NAME):
             complete = read_anchor(directory, COMPLETE_NAME)
             if complete.get("U") != planned["orphan"]["update_plan_identity"]:
                 _fail("anchor_invalid", "recovery-complete does not bind its U")
-            protecting.append({"planned": planned, "complete": complete,
-                               "directory": str(directory)})
+            protecting.append(
+                {"planned": planned, "complete": complete, "directory": str(directory)}
+            )
         else:
             active.append({"planned": planned, "directory": str(directory)})
     if len(active) > 1:
         _fail("anchor_conflict", "more than one historical recovery is active")
-    return {"active": active[0] if active else None, "protecting": protecting,
-            "key": str(key), "anchor_root": str(anchor_root), "git_admin": str(git_admin)}
+    return {
+        "active": active[0] if active else None,
+        "protecting": protecting,
+        "key": str(key),
+        "anchor_root": str(anchor_root),
+        "git_admin": str(git_admin),
+    }
 
 
 class _Attempt:
     """Attempt n of U: its anchor directory ``S/<key>/<d(U)>/a<n>/`` and its
     candidate coordinates."""
 
-    def __init__(self, udir: Path, number: int, coordinates: Coordinates, binding: dict):
+    def __init__(
+        self, udir: Path, number: int, coordinates: Coordinates, binding: dict
+    ):
         self.udir, self.number, self.coordinates = udir, number, coordinates
         self.directory = udir / f"a{number}"
         self.binding = binding
@@ -1876,24 +2103,38 @@ def _prepare_progress(attempt: _Attempt, owner: str) -> None:
         verify_object(read_anchor(attempt.directory, name), path)
         return
     parent, leaf = _split(path)
-    intent = canonical_json_bytes({
-        "schema": PROGRESS_SCHEMA, "owner": owner, **attempt.binding,
-        "n": attempt.number,
-    }) + b"\n"
+    intent = (
+        canonical_json_bytes(
+            {
+                "schema": PROGRESS_SCHEMA,
+                "owner": owner,
+                **attempt.binding,
+                "n": attempt.number,
+            }
+        )
+        + b"\n"
+    )
     with held_directory(parent, code="anchor_invalid") as fd:
         _mkdir_at(fd, leaf)  # exclusive: EEXIST propagates
         child = _open_directory(leaf, fd, "anchor_invalid")
         try:
             _mkdir_at(child, "staging")
-            _create_at(child, "intent.json", intent, code="anchor_invalid",
-                       private=False)
+            _create_at(
+                child, "intent.json", intent, code="anchor_invalid", private=False
+            )
             _sync_directory(child)
         finally:
             _close(child)
         _sync_directory(fd)
-    anchor_object(attempt.directory, name, binding=attempt.binding,
-                  kind=f"progress-{owner}", coordinates=_legal(attempt, owner),
-                  path=path, controls=("intent.json",))
+    anchor_object(
+        attempt.directory,
+        name,
+        binding=attempt.binding,
+        kind=f"progress-{owner}",
+        coordinates=_legal(attempt, owner),
+        path=path,
+        controls=("intent.json",),
+    )
 
 
 def _legal(attempt: _Attempt, owner: str) -> list:
@@ -1917,9 +2158,15 @@ def _prepare_held(attempt: _Attempt) -> None:
     with held_directory(parent, code="anchor_invalid") as fd:
         _mkdir_at(fd, leaf)
         _sync_directory(fd)
-    anchor_object(attempt.directory, name, binding=attempt.binding, kind="held",
-                  coordinates=[path, attempt.coordinates.archived("held")],
-                  path=path, controls=())
+    anchor_object(
+        attempt.directory,
+        name,
+        binding=attempt.binding,
+        kind="held",
+        coordinates=[path, attempt.coordinates.archived("held")],
+        path=path,
+        controls=(),
+    )
 
 
 def _terminal_name(owner: str, journal: Path) -> str:
@@ -1934,20 +2181,38 @@ def record_terminal(attempt: _Attempt, owner: str, journal: Path) -> None:
     name = _terminal_name(owner, journal)
     anchor = attempt.anchor_name("leaf-" + name[:-5])
     if not _exists_in(attempt.directory, anchor):
-        content = canonical_json_bytes({
-            "schema": TERMINAL_SCHEMA, "owner": owner, "journal": Path(journal).name,
-            **attempt.binding, "n": attempt.number,
-        }) + b"\n"
+        content = (
+            canonical_json_bytes(
+                {
+                    "schema": TERMINAL_SCHEMA,
+                    "owner": owner,
+                    "journal": Path(journal).name,
+                    **attempt.binding,
+                    "n": attempt.number,
+                }
+            )
+            + b"\n"
+        )
         staged = name + "." + os.urandom(8).hex()
         with held_directory(progress, ("staging",), code="anchor_invalid") as fd:
             _create_at(fd, staged, content, code="anchor_invalid", private=False)
             _sync_directory(fd)
             held = read_held_file(fd, staged, code="anchor_invalid")
-        _write_exclusive(attempt.directory, anchor, {
-            "schema": ANCHOR_SCHEMA, **attempt.binding, "kind": "leaf", "staged": staged,
-            "name": name, "node": held.node, "ctime": held.stamp[_CTIME],
-            "security": held.security, "sha256": held.sha256,
-        })
+        _write_exclusive(
+            attempt.directory,
+            anchor,
+            {
+                "schema": ANCHOR_SCHEMA,
+                **attempt.binding,
+                "kind": "leaf",
+                "staged": staged,
+                "name": name,
+                "node": held.node,
+                "ctime": held.stamp[_CTIME],
+                "security": held.security,
+                "sha256": held.sha256,
+            },
+        )
     record = read_anchor(attempt.directory, anchor)
     staged_path = progress / "staging" / record["staged"]
     final = progress / record["name"]
@@ -1962,7 +2227,9 @@ def record_terminal(attempt: _Attempt, owner: str, journal: Path) -> None:
             if _node_at(staged_path) != tuple(record["node"][:2]):
                 _fail("anchor_coordinate_lost", f"terminal leaf lost: {name}")
             move_file_between_owned_parents_exclusive(
-                staged_path, final, expected_source=tuple(record["node"]),
+                staged_path,
+                final,
+                expected_source=tuple(record["node"]),
                 expected_source_parent=directory_node(staged_path.parent),
                 expected_destination_parent=directory_node(progress),
             )
@@ -1972,15 +2239,25 @@ def record_terminal(attempt: _Attempt, owner: str, journal: Path) -> None:
             held = read_held_file(fd, name, code="anchor_object_changed")
         # The publish is a declared rename: every fact but ctime is strict.
         if [held.node, held.security, held.sha256] != [
-            record["node"], record["security"], record["sha256"]
+            record["node"],
+            record["security"],
+            record["sha256"],
         ] or _node_at(staged_path) is not None:
             _fail("anchor_object_changed", f"published terminal record differs: {name}")
-        _write_exclusive(attempt.directory, done, {
-            "schema": ANCHOR_SCHEMA, **attempt.binding, "kind": "leafdone",
-            "prepare": record["identity"], "node": held.node,
-            "ctime": held.stamp[_CTIME], "security": held.security,
-            "sha256": held.sha256,
-        })
+        _write_exclusive(
+            attempt.directory,
+            done,
+            {
+                "schema": ANCHOR_SCHEMA,
+                **attempt.binding,
+                "kind": "leafdone",
+                "prepare": record["identity"],
+                "node": held.node,
+                "ctime": held.stamp[_CTIME],
+                "security": held.security,
+                "sha256": held.sha256,
+            },
+        )
     if not verify_terminal(attempt, owner, journal):
         _fail("anchor_object_changed", f"terminal record not verified: {name}")
 
@@ -2000,7 +2277,10 @@ def verify_terminal(attempt: _Attempt, owner: str, journal: Path) -> bool:
             _fail("anchor_coordinate_lost", f"anchored terminal record missing: {name}")
         held = read_held_file(fd, name, code="anchor_object_changed")
     if [held.node, held.stamp[_CTIME], held.security, held.sha256] != [
-        record["node"], record["ctime"], record["security"], record["sha256"]
+        record["node"],
+        record["ctime"],
+        record["security"],
+        record["sha256"],
     ]:
         _fail("anchor_object_changed", f"terminal record changed: {name}")
     return True
@@ -2051,16 +2331,26 @@ def _open_attempt(attempt: _Attempt, owners: list[str]) -> None:
     effect (rev10 §3.2 step 4), then record the attempt as opened."""
     if _exists_in(attempt.udir, f"opened-{attempt.number}.json"):
         for owner in owners:
-            verify_object(read_anchor(attempt.directory, attempt.anchor_name(
-                f"progress-{owner}")), attempt.coordinates.progress(owner))
+            verify_object(
+                read_anchor(
+                    attempt.directory, attempt.anchor_name(f"progress-{owner}")
+                ),
+                attempt.coordinates.progress(owner),
+            )
         return
     for owner in owners:
         _prepare_progress(attempt, owner)
     _prepare_held(attempt)
-    _write_exclusive(attempt.udir, f"opened-{attempt.number}.json", {
-        "schema": OPENED_SCHEMA, **attempt.binding, "n": attempt.number,
-        "owners": owners,
-    })
+    _write_exclusive(
+        attempt.udir,
+        f"opened-{attempt.number}.json",
+        {
+            "schema": OPENED_SCHEMA,
+            **attempt.binding,
+            "n": attempt.number,
+            "owners": owners,
+        },
+    )
 
 
 def _created_names(root: Path, udir: Path, binding: dict, owners) -> dict:
@@ -2071,7 +2361,9 @@ def _created_names(root: Path, udir: Path, binding: dict, owners) -> dict:
         if not _exists_in(udir, f"attempt-{number}.json"):
             break
         digest = attempt_digest(binding["U"], number)
-        names += [f"{owner}-recovery-{digest}" for owner in owners if owner != "metadata"]
+        names += [
+            f"{owner}-recovery-{digest}" for owner in owners if owner != "metadata"
+        ]
     history = []
     return {"litai/.literate": [*names, *history]}
 
@@ -2095,21 +2387,39 @@ def _metadata_m1a(root: Path, journal: Path, intent: dict, check) -> None:
         if os.path.lexists(old) == os.path.lexists(backup):
             _fail("recovery_conflict", f"cannot select one original at {path}")
         node, data, mode = owner._file(old if os.path.lexists(old) else backup)
-        if (node, owner._identity(data), mode) != (item["node"], item["from"], item["mode"]):
+        if (node, owner._identity(data), mode) != (
+            item["node"],
+            item["from"],
+            item["mode"],
+        ):
             _fail("recovery_conflict", f"original producer record changed: {path}")
     for path, item in edits.items():
-        live, backup, edited = root / path, journal / "original" / path, journal / "edited" / path
+        live, backup, edited = (
+            root / path,
+            journal / "original" / path,
+            journal / "edited" / path,
+        )
         original = backup if os.path.lexists(backup) else live
         node, data, mode = owner._file(original)
-        if (node, owner._identity(data), mode) != (item["node"], item["from"], item["mode"]):
+        if (node, owner._identity(data), mode) != (
+            item["node"],
+            item["from"],
+            item["mode"],
+        ):
             _fail("recovery_conflict", f"original reference changed: {path}")
         node, data, mode = owner._file(edited if os.path.lexists(edited) else live)
         if (node, owner._identity(data), mode) != (
-            item["edited_node"], item["to"], item["mode"]
+            item["edited_node"],
+            item["to"],
+            item["mode"],
         ):
             _fail("recovery_conflict", f"edited reference changed: {path}")
     for path, item in edits.items():  # M3
-        live, backup, edited = root / path, journal / "original" / path, journal / "edited" / path
+        live, backup, edited = (
+            root / path,
+            journal / "original" / path,
+            journal / "edited" / path,
+        )
         if os.path.lexists(backup):
             if os.path.lexists(live):
                 check()
@@ -2136,16 +2446,21 @@ def _fresh_selection(root: Path, intent: dict, planned: dict) -> dict:
     problems, slots = [], {}
     for path, row in sorted(planned["view"].items()):
         live = _live(root, path)
-        if live is None or not renamed_equal(row["facts"], live.facts()) or (
-            live.node != row["slot_node"]
+        if (
+            live is None
+            or not renamed_equal(row["facts"], live.facts())
+            or (live.node != row["slot_node"])
         ):
             problems.append(f"{path}: restored original differs from its projection")
             continue
         slots[path] = live
     refused: list[str] = []
     if not problems:
-        fresh = (_l5a_selection(root, intent, slots, refused) if case == "L5a"
-                 else _transfer_selection(root, intent, refused))
+        fresh = (
+            _l5a_selection(root, intent, slots, refused)
+            if case == "L5a"
+            else _transfer_selection(root, intent, refused)
+        )
         problems += refused
     if not problems and dict(sorted(fresh.items())) != planned["binding"]["selection"]:
         problems.append("the fresh selection is not closure-equal to U's projection")
@@ -2156,8 +2471,9 @@ def _fresh_selection(root: Path, intent: dict, planned: dict) -> dict:
     return dict(sorted(fresh.items()))
 
 
-def _transfer(attempt: _Attempt, index: int, source: Path, target: Path,
-              fresh: dict, check) -> dict:
+def _transfer(
+    attempt: _Attempt, index: int, source: Path, target: Path, fresh: dict, check
+) -> dict:
     """One declared rename ``litai/<p>`` -> ``H/<area>/<p>`` (rev7 §2 / §6.3),
     witnessed in S (prepare -> exclusive rename -> facts -> done). Resume per
     row by §6.3's table."""
@@ -2195,8 +2511,15 @@ def _transfer(attempt: _Attempt, index: int, source: Path, target: Path,
             finally:
                 for item in opened:
                     _close(item)
-        prepare_move(attempt.directory, kind, index, source=source, target=target,
-                     node=fresh["node"], legal=[source, target])
+        prepare_move(
+            attempt.directory,
+            kind,
+            index,
+            source=source,
+            target=target,
+            node=fresh["node"],
+            legal=[source, target],
+        )
         state = "redo"
     else:
         state = resume_move(attempt.directory, kind, index)
@@ -2205,7 +2528,9 @@ def _transfer(attempt: _Attempt, index: int, source: Path, target: Path,
         if transfer_state(source, target, facts, None) != "pending":
             _fail("source_changed", f"selected source changed: {source}")
         move_file_between_owned_parents_exclusive(
-            source, target, expected_source=tuple(fresh["node"]),
+            source,
+            target,
+            expected_source=tuple(fresh["node"]),
             expected_source_parent=directory_node(source.parent),
             expected_destination_parent=directory_node(target.parent),
         )
@@ -2225,16 +2550,27 @@ def _transfer(attempt: _Attempt, index: int, source: Path, target: Path,
     post = file_facts(target)
     if state != "done":
         complete_move(attempt.directory, kind, index, observed_node=fresh["node"])
-    _write_exclusive(attempt.directory, facts_name, {
-        "schema": FACTS_SCHEMA, **attempt.binding, "index": index, "from": str(source),
-        "to": str(target), "node": fresh["node"], "post": post,
-        "creation_custody": "not-claimed", "security_attested": False,
-    })
+    _write_exclusive(
+        attempt.directory,
+        facts_name,
+        {
+            "schema": FACTS_SCHEMA,
+            **attempt.binding,
+            "index": index,
+            "from": str(source),
+            "to": str(target),
+            "node": fresh["node"],
+            "post": post,
+            "creation_custody": "not-claimed",
+            "security_attested": False,
+        },
+    )
     return post
 
 
-def recover_historical(root: Path, orphan: dict, coordination, *,
-                       environment=None) -> dict:
+def recover_historical(
+    root: Path, orphan: dict, coordination, *, environment=None
+) -> dict:
     """``--recover`` on a historical U (handoff steps 3-4): the A1 scoped
     owner recoveries in reverse chain order with candidate progress journals
     and private anchors, M1-a, the fresh selection and the transfers into H,
@@ -2248,24 +2584,40 @@ def recover_historical(root: Path, orphan: dict, coordination, *,
     udir = key / plan_digest(expected)
     if state is not None:
         active = state["active"]
-        if active is not None and active["planned"]["orphan"]["update_plan_identity"] != expected:
-            _fail("anchor_conflict", "another historical recovery is active for this project")
+        if (
+            active is not None
+            and active["planned"]["orphan"]["update_plan_identity"] != expected
+        ):
+            _fail(
+                "anchor_conflict",
+                "another historical recovery is active for this project",
+            )
         for row in state["protecting"]:
             if row["planned"]["orphan"]["update_plan_identity"] == expected:
-                return {"status": "recovered", "already": True,
-                        "recovery_complete": row["complete"]["identity"]}
+                return {
+                    "status": "recovered",
+                    "already": True,
+                    "recovery_complete": row["complete"]["identity"],
+                }
         if state["protecting"]:
-            _fail("anchor_conflict", "a completed historical recovery protects this project")
+            _fail(
+                "anchor_conflict",
+                "a completed historical recovery protects this project",
+            )
     with anchor_directory(anchor_root.parent, udir):
         pass
     if not _exists_in(udir, PLANNED_NAME):
         projection = orphan.get("historical")
         if projection is None:
             _fail("recovery_unanchored", "no planned record and no live projection")
-        body = {key_: value for key_, value in orphan.items()
-                if key_ not in ("historical", "observed")}
-        _write_planned(udir, {"schema": PLANNED_SCHEMA, "orphan": body,
-                              "projection": projection})
+        body = {
+            key_: value
+            for key_, value in orphan.items()
+            if key_ not in ("historical", "observed")
+        }
+        _write_planned(
+            udir, {"schema": PLANNED_SCHEMA, "orphan": body, "projection": projection}
+        )
     planned = _read_planned(udir)
     body = dict(planned["orphan"])
     identity = body.pop("update_plan_identity")
@@ -2274,14 +2626,19 @@ def recover_historical(root: Path, orphan: dict, coordination, *,
     projection = planned["projection"]
     if projection["binding"] != body.get("compatibility"):
         _fail("anchor_invalid", "the planned projection is not U's")
-    binding = {"project_key": key.name, "U": expected,
-               "root_node": list(_node_at(root) or ()),
-               "git_admin_node": list(_node_at(git_admin) or ())}
+    binding = {
+        "project_key": key.name,
+        "U": expected,
+        "root_node": list(_node_at(root) or ()),
+        "git_admin_node": list(_node_at(git_admin) or ()),
+    }
     chain = {owner: value for owner, value in body["chain"]}
     owners = [row["owner"] for row in body["recoveries"] if row["owner"] != "metadata"]
     attempt, preserved = _attempt_for(
-        udir, binding,
-        lambda number: Coordinates(root, git_admin, attempt_digest(expected, number)))
+        udir,
+        binding,
+        lambda number: Coordinates(root, git_admin, attempt_digest(expected, number)),
+    )
     _open_attempt(attempt, [*owners, "metadata"])
     journal = Path(coordination.journal)
     created = _created_names(root, udir, binding, owners)
@@ -2322,22 +2679,36 @@ def recover_historical(root: Path, orphan: dict, coordination, *,
             _fail("recovery_conflict", f"the {owner} owner did not record completion")
         check()
         steps.append({"owner": owner, "status": "recovered", "scope": "historical-A1"})
-    _owner_journal, intent = _metadata_owner()._load_journal(coordination, chain["metadata"])
+    _owner_journal, intent = _metadata_owner()._load_journal(
+        coordination, chain["metadata"]
+    )
     if not verify_terminal(attempt, "metadata", journal):
         _metadata_m1a(root, journal, intent, check)
         record_terminal(attempt, "metadata", journal)
     check()
-    steps.append({"owner": "metadata", "status": "recovered", "scope": "historical-M1-a",
-                  "departures": ["M2 not performed", "M6 not performed"]})
+    steps.append(
+        {
+            "owner": "metadata",
+            "status": "recovered",
+            "scope": "historical-M1-a",
+            "departures": ["M2 not performed", "M6 not performed"],
+        }
+    )
     if _exists_in(attempt.directory, "selection.json"):
         recorded = read_anchor(attempt.directory, "selection.json")
         selection = recorded["selection"]
     else:
         selection = _fresh_selection(root, intent, projection)
-        _write_exclusive(attempt.directory, "selection.json", {
-            "schema": SELECTION_SCHEMA, **binding, "n": attempt.number,
-            "selection": selection,
-        })
+        _write_exclusive(
+            attempt.directory,
+            "selection.json",
+            {
+                "schema": SELECTION_SCHEMA,
+                **binding,
+                "n": attempt.number,
+                "selection": selection,
+            },
+        )
     if selection != projection["binding"]["selection"]:
         _fail("anchor_invalid", "the anchored selection is not U's")
     area = "sources" if projection["binding"]["case"] == "L5a" else "copies"
@@ -2346,18 +2717,30 @@ def recover_historical(root: Path, orphan: dict, coordination, *,
         source = root / path
         target = attempt.coordinates.held / area / Path(path).relative_to("litai")
         post = _transfer(attempt, index, source, target, row, check)
-        transfers.append({"from": path, "to": str(target), "node": row["node"],
-                          "post": post})
+        transfers.append(
+            {"from": path, "to": str(target), "node": row["node"], "post": post}
+        )
     check()
-    complete = _write_exclusive(udir, COMPLETE_NAME, {
-        "schema": COMPLETE_SCHEMA, **binding, "n": attempt.number,
-        "transfers": canonical_identity(transfers).uri,
-        "held": str(attempt.coordinates.held),
-        "metadata_progress": str(attempt.coordinates.progress("metadata")),
-    })
-    return {"status": "recovered", "steps": steps, "transfers": transfers,
-            "attempt": attempt.number, "preserved_attempts": preserved,
-            "recovery_complete": complete["identity"]}
+    complete = _write_exclusive(
+        udir,
+        COMPLETE_NAME,
+        {
+            "schema": COMPLETE_SCHEMA,
+            **binding,
+            "n": attempt.number,
+            "transfers": canonical_identity(transfers).uri,
+            "held": str(attempt.coordinates.held),
+            "metadata_progress": str(attempt.coordinates.progress("metadata")),
+        },
+    )
+    return {
+        "status": "recovered",
+        "steps": steps,
+        "transfers": transfers,
+        "attempt": attempt.number,
+        "preserved_attempts": preserved,
+        "recovery_complete": complete["identity"],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -2369,13 +2752,16 @@ def _held_membership(held: Path, transfers: list) -> list[str]:
     """H2: H's COMPLETE membership is exactly the recorded transfer rows (and
     their candidate-created parents), each equal to its recorded post-move
     facts. Returns the problems."""
-    expected_files = {Path(row["to"]).relative_to(held).as_posix(): row for row in transfers}
+    expected_files = {
+        Path(row["to"]).relative_to(held).as_posix(): row for row in transfers
+    }
     expected_dirs = {
         ancestor for path in expected_files for ancestor in _ancestors(path)
     }
     problems = []
-    observed = retained_census(held, "", budget=[len(expected_files)
-                                                   + len(expected_dirs) + 1])
+    observed = retained_census(
+        held, "", budget=[len(expected_files) + len(expected_dirs) + 1]
+    )
     seen = set()
     for row in observed:
         seen.add(row.path)
@@ -2392,13 +2778,16 @@ def _held_membership(held: Path, transfers: list) -> list[str]:
             live = read_held_file(fd, name, code="anchor_object_changed").facts()
         if live != record["post"]:
             problems.append(f"H member changed: {row.path}")
-    problems += [f"H member missing: {path}"
-                 for path in sorted((set(expected_files) | expected_dirs) - seen)]
+    problems += [
+        f"H member missing: {path}"
+        for path in sorted((set(expected_files) | expected_dirs) - seen)
+    ]
     return problems
 
 
-def archive_historical(root: Path, coordination, *, v_committed: bool,
-                       v_history_node, environment=None) -> dict:
+def archive_historical(
+    root: Path, coordination, *, v_committed: bool, v_history_node, environment=None
+) -> dict:
     """§7.2-§7.4: inside V's committed boundary, the candidate METADATA owner
     moves H and its metadata-recovery journal, whole, to their declared
     history coordinates (two-phase, witnessed in S), after H1-H4. The private
@@ -2422,34 +2811,54 @@ def archive_historical(root: Path, coordination, *, v_committed: bool,
         complete, udir = row["complete"], Path(row["directory"])
         number = complete["n"]
         git_admin = Path(state["git_admin"])
-        coordinates = Coordinates(root, git_admin,
-                                  attempt_digest(complete["U"], number))
-        attempt = _Attempt(udir, number, coordinates, {
-            key: complete[key] for key in ("project_key", "U", "root_node",
-                                           "git_admin_node")})
+        coordinates = Coordinates(
+            root, git_admin, attempt_digest(complete["U"], number)
+        )
+        attempt = _Attempt(
+            udir,
+            number,
+            coordinates,
+            {
+                key: complete[key]
+                for key in ("project_key", "U", "root_node", "git_admin_node")
+            },
+        )
         projection = row["planned"]["projection"]
         # H4 (§7.3): no Q ROW changed (I3): every row strict, every protected
         # child present, and the retained singleton's complete top level. V's
         # own members are present by now, so foreign-child admission belongs
         # to V's closing child-set check, not to this archival.
-        from literate_ai.adapters import project_layout_historical_retention as retention_
+        from literate_ai.adapters import (
+            project_layout_historical_retention as retention_,
+        )
 
-        retention_.rows_unchanged(retention_.load_retention(root, coordination, environment))
+        retention_.rows_unchanged(
+            retention_.load_retention(root, coordination, environment)
+        )
         transfers = []
         for index in range(len(projection["binding"]["selection"])):
-            transfers.append(read_anchor(attempt.directory, f"transfer-{index}.facts.json"))
+            transfers.append(
+                read_anchor(attempt.directory, f"transfer-{index}.facts.json")
+            )
         history = coordinates.history
-        if v_history_node is None or list(_node_at(history) or ())[:2] != list(
-            v_history_node
-        )[:2]:
-            _fail("historical_archival_refused", "history/ is not V's created directory")
-        for index, (kind, source) in enumerate((
-            ("held", coordinates.held),
-            ("metadata", coordinates.progress("metadata")),
-        )):
+        if (
+            v_history_node is None
+            or list(_node_at(history) or ())[:2] != list(v_history_node)[:2]
+        ):
+            _fail(
+                "historical_archival_refused", "history/ is not V's created directory"
+            )
+        for _index, (kind, source) in enumerate(
+            (
+                ("held", coordinates.held),
+                ("metadata", coordinates.progress("metadata")),
+            )
+        ):
             target = coordinates.archived(kind)
-            anchor = read_anchor(attempt.directory, attempt.anchor_name(
-                "held" if kind == "held" else "progress-metadata"))
+            anchor = read_anchor(
+                attempt.directory,
+                attempt.anchor_name("held" if kind == "held" else "progress-metadata"),
+            )
             legal = anchor["coordinates"]["legal"]
             move_kind = f"archive-{kind}"
             prepare, _done = _move_names(move_kind, 0)
@@ -2468,18 +2877,31 @@ def archive_historical(root: Path, coordination, *, v_committed: bool,
                         _fail("historical_archival_refused", "; ".join(problems))
                 if _node_at(target) is not None:  # H3
                     _fail("historical_archival_refused", f"target occupied: {target}")
-                prepare_move(attempt.directory, move_kind, 0, source=source,
-                             target=target, node=anchor["directory"]["node"], legal=legal)
+                prepare_move(
+                    attempt.directory,
+                    move_kind,
+                    0,
+                    source=source,
+                    target=target,
+                    node=anchor["directory"]["node"],
+                    legal=legal,
+                )
                 state_ = "redo"
             if state_ == "redo":
                 publish_directory_between_owned_parents_exclusive(
-                    source, target, expected_source=tuple(anchor["directory"]["node"]),
+                    source,
+                    target,
+                    expected_source=tuple(anchor["directory"]["node"]),
                     expected_source_parent=directory_node(source.parent),
                     expected_destination_parent=directory_node(target.parent),
                 )
             verify_object(anchor, target)
-            complete_move(attempt.directory, move_kind, 0,
-                          observed_node=anchor["directory"]["node"])
+            complete_move(
+                attempt.directory,
+                move_kind,
+                0,
+                observed_node=anchor["directory"]["node"],
+            )
             results.append({"archived": str(target), "kind": kind})
     # §7.5 as clarified (DESIGN-AMENDMENT-7.5-historical-git-admin-retention):
     # the PREEXISTING historical metadata journal is U's protected Q, never a
@@ -2487,5 +2909,6 @@ def archive_historical(root: Path, coordination, *, v_committed: bool,
     # administration directory, exactly its anchored Q; a root-visible or
     # changed one refuses typed (nonzero), never a clean result.
     retained = retention_.require_git_admin_retention(
-        retention_.load_retention(root, coordination, environment))
+        retention_.load_retention(root, coordination, environment)
+    )
     return {"archived": results, "retained": retained}

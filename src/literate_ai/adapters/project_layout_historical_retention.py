@@ -63,9 +63,9 @@ from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping
 
 from literate_ai.adapters import project_layout_historical_recovery as hr
 from literate_ai.contracts import canonical_identity
@@ -91,13 +91,18 @@ class Protection:
 
     @property
     def owners(self) -> list[str]:
-        return [row["owner"] for row in self.planned["orphan"]["recoveries"]
-                if row["owner"] != "metadata"]
+        return [
+            row["owner"]
+            for row in self.planned["orphan"]["recoveries"]
+            if row["owner"] != "metadata"
+        ]
 
     @property
     def binding(self) -> dict:
-        return {key: self.complete[key]
-                for key in ("project_key", "U", "root_node", "git_admin_node")}
+        return {
+            key: self.complete[key]
+            for key in ("project_key", "U", "root_node", "git_admin_node")
+        }
 
     def coordinates(self, git_admin: Path, root: Path, number: int) -> hr.Coordinates:
         return hr.Coordinates(root, git_admin, hr.attempt_digest(self.U, number))
@@ -134,7 +139,9 @@ def load_retention(root: Path, coordination, environment=None) -> Retention | No
     if state is None or not state["protecting"]:
         return None
     if state["active"] is not None:
-        hr._fail("anchor_conflict", "a historical recovery is active beside a protecting one")
+        hr._fail(
+            "anchor_conflict", "a historical recovery is active beside a protecting one"
+        )
     key = Path(state["key"])
     rows = []
     for row in state["protecting"]:
@@ -150,8 +157,14 @@ def load_retention(root: Path, coordination, environment=None) -> Retention | No
         if planned["projection"]["binding"] != planned["orphan"].get("compatibility"):
             hr._fail("anchor_invalid", "the planned projection is not U's")
         rows.append(Protection(identity, Path(row["directory"]), planned, complete))
-    return Retention(Path(root), Path(coordination.journal), Path(state["git_admin"]),
-                     key, Path(state["anchor_root"]), tuple(rows))
+    return Retention(
+        Path(root),
+        Path(coordination.journal),
+        Path(state["git_admin"]),
+        key,
+        Path(state["anchor_root"]),
+        tuple(rows),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -173,7 +186,9 @@ def _attempt_numbers(protection: Protection) -> list[int]:
     return numbers
 
 
-def _objects(retention: Retention, protection: Protection) -> list[tuple[str, dict, Path]]:
+def _objects(
+    retention: Retention, protection: Protection
+) -> list[tuple[str, dict, Path]]:
     """(kind, anchor, live coordinate) of every anchored candidate object of
     the COMPLETING attempt, at its CURRENT legal coordinate (archived objects
     are looked up only through their witnessed transition records)."""
@@ -205,7 +220,9 @@ def _objects(retention: Retention, protection: Protection) -> list[tuple[str, di
 # (``_current`` -> ``_guard_journal`` -> ``_guard_directories`` -> the catalog
 # successor link) into the read-only projection's seal, where the successor's
 # one-shot install (after the seal, in the same import) breaks it.
-def _live_coordinate(directory: Path, move_kind: str, source: Path, target: Path) -> Path:
+def _live_coordinate(
+    directory: Path, move_kind: str, source: Path, target: Path
+) -> Path:
     prepare, _done = hr._move_names(move_kind, 0)
     if not hr._exists_in(directory, prepare):
         return source
@@ -216,8 +233,9 @@ def _live_coordinate(directory: Path, move_kind: str, source: Path, target: Path
 def candidate_names(retention: Retention, protection: Protection) -> dict:
     """N(D) of U: the exact candidate coordinates in Q directories derived
     from the VALID attempt records (``_created_names``)."""
-    return hr._created_names(retention.root, protection.directory,
-                             protection.binding, protection.owners)
+    return hr._created_names(
+        retention.root, protection.directory, protection.binding, protection.owners
+    )
 
 
 def _merge(*mappings) -> dict:
@@ -237,17 +255,24 @@ def singleton_problems(retention: Retention, protection: Protection) -> list[str
     """A3 "singleton occupied => exactly a verified Q row": the retained
     journal's COMPLETE top-level child set equals the top-level names of U's
     journal rows (each row is checked by ``q_problems``)."""
-    expected = {row["path"] for row in protection.projection["retained_journal"]
-                if "/" not in row["path"]}
+    expected = {
+        row["path"]
+        for row in protection.projection["retained_journal"]
+        if "/" not in row["path"]
+    }
     try:
         with hr.held_directory(retention.journal, code="retained_member_changed") as fd:
             live = set(hr.observe_held_directory(fd)["children"])
     except FileNotFoundError:
         return [f"retained historical journal missing: {retention.journal}"]
-    problems = [f"foreign child {retention.journal.name}/{name}"
-                for name in sorted(live - expected)]
-    problems += [f"missing protected child {retention.journal.name}/{name}"
-                 for name in sorted(expected - live)]
+    problems = [
+        f"foreign child {retention.journal.name}/{name}"
+        for name in sorted(live - expected)
+    ]
+    problems += [
+        f"missing protected child {retention.journal.name}/{name}"
+        for name in sorted(expected - live)
+    ]
     return problems
 
 
@@ -267,10 +292,16 @@ def problems(retention: Retention, v_created: Mapping | None = None) -> list[str
     # witnessed journal records (``v_applying``; empty outside V's apply).
     applying = v_witnessed_names()
     for protection in retention.protections:
-        created = _merge(candidate_names(retention, protection), prior, applying,
-                         v_created)
-        found += hr.q_problems(retention.root, retention.journal, protection.projection,
-                               created, left=_left(protection))
+        created = _merge(
+            candidate_names(retention, protection), prior, applying, v_created
+        )
+        found += hr.q_problems(
+            retention.root,
+            retention.journal,
+            protection.projection,
+            created,
+            left=_left(protection),
+        )
         found += singleton_problems(retention, protection)
         for kind, anchor, live in _objects(retention, protection):
             try:
@@ -298,12 +329,20 @@ def rows_unchanged(retention: Retention) -> None:
         hr._fail("recovery_unanchored", "the protecting historical anchors are gone")
     found = []
     for protection in retention.protections:
-        for line in hr.q_problems(retention.root, retention.journal,
-                                  protection.projection, None, left=_left(protection)):
+        for line in hr.q_problems(
+            retention.root,
+            retention.journal,
+            protection.projection,
+            None,
+            left=_left(protection),
+        ):
             if not line.startswith("foreign child "):
                 found.append(line)
-        found += [line for line in singleton_problems(retention, protection)
-                  if not line.startswith("foreign child ")]
+        found += [
+            line
+            for line in singleton_problems(retention, protection)
+            if not line.startswith("foreign child ")
+        ]
     if found:
         hr._fail("retained_member_changed", "; ".join(found[:20]))
 
@@ -323,8 +362,12 @@ def _row_matches(base: Path, row: dict, created=()) -> bool:
         live = hr.observe_retained(base, row["path"])
     except (FileNotFoundError, NotADirectoryError, hr.HistoricalRecoveryError):
         return False
-    if (live.kind != row["kind"] or list(live.node) != list(row["node"])
-            or live.security != row["security"] or live.ctime != row["ctime"]):
+    if (
+        live.kind != row["kind"]
+        or list(live.node) != list(row["node"])
+        or live.security != row["security"]
+        or live.ctime != row["ctime"]
+    ):
         return False
     if "children" not in row:
         return live.digest == row["digest"]
@@ -332,7 +375,9 @@ def _row_matches(base: Path, row: dict, created=()) -> bool:
     with hr.held_directory(base, parts, code="retained_member_changed") as fd:
         names = set(hr.observe_held_directory(fd)["children"])
     protected, governed = set(row["children"]), set(row["governed"])
-    return names <= protected | governed | set(created) and protected - governed <= names
+    return (
+        names <= protected | governed | set(created) and protected - governed <= names
+    )
 
 
 def excluded(retention: Retention | None, tree: str, relative: str) -> bool:
@@ -355,7 +400,7 @@ def excluded(retention: Retention | None, tree: str, relative: str) -> bool:
         else:
             journal = retention.journal.name
             if relative.startswith(journal + "/"):
-                row = _rows(protection, "journal").get(relative[len(journal) + 1:])
+                row = _rows(protection, "journal").get(relative[len(journal) + 1 :])
                 if row is not None and _row_matches(retention.journal, row):
                     return True
             if relative == journal:
@@ -383,14 +428,18 @@ def excluded(retention: Retention | None, tree: str, relative: str) -> bool:
 def _candidate_paths(retention: Retention, protection: Protection) -> list[str]:
     paths = []
     for number in _attempt_numbers(protection):
-        coordinates = protection.coordinates(retention.git_admin, retention.root, number)
+        coordinates = protection.coordinates(
+            retention.git_admin, retention.root, number
+        )
         for owner in protection.owners:
             path = coordinates.progress(owner)
             paths.append(path.relative_to(retention.root).as_posix())
     return paths
 
 
-def effect_problems(retention: Retention, relative: str, *, share: bool = False) -> list[str]:
+def effect_problems(
+    retention: Retention, relative: str, *, share: bool = False
+) -> list[str]:
     """A5 obligations for ONE V effect at the root-relative ``relative``.
     ``share`` declares a DIRECTORY target that is a Q-ancestor and is shared
     (recorded ``retained_ancestor``), never replaced or claimed."""
@@ -404,9 +453,13 @@ def effect_problems(retention: Retention, relative: str, *, share: bool = False)
             if not share:
                 found.append(f"target is a retained member: {relative}")
             elif row["kind"] != "directory":
-                found.append(f"shared target is a retained file, not a directory: {relative}")
+                found.append(
+                    f"shared target is a retained file, not a directory: {relative}"
+                )
             elif "children" not in row:
-                found.append(f"shared target is not a child-checked Q-ancestor: {relative}")
+                found.append(
+                    f"shared target is not a child-checked Q-ancestor: {relative}"
+                )
         elif share:
             found.append(f"shared target is not a retained directory: {relative}")
         if below and not share:
@@ -416,17 +469,26 @@ def effect_problems(retention: Retention, relative: str, *, share: bool = False)
             if parent is not None and parent["kind"] != "directory":
                 found.append(f"target passes through a retained file: {ancestor}")
             elif parent is not None and "children" not in parent:
-                found.append(f"target is inside a strictly retained directory: {ancestor}")
+                found.append(
+                    f"target is inside a strictly retained directory: {ancestor}"
+                )
         for path in _candidate_paths(retention, protection):
-            if relative == path or relative.startswith(path + "/") or path.startswith(
-                relative + "/"
+            if (
+                relative == path
+                or relative.startswith(path + "/")
+                or path.startswith(relative + "/")
             ):
                 found.append(f"target meets a candidate object of U: {path}")
     return found
 
 
-def require_effect(retention: Retention, relative: str, *, share: bool = False,
-                   v_created: Mapping | None = None) -> None:
+def require_effect(
+    retention: Retention,
+    relative: str,
+    *,
+    share: bool = False,
+    v_created: Mapping | None = None,
+) -> None:
     """Before EACH V effect: the A5 disjointness proof, then the child-set
     rule (rev4 §4 (a)) for every protected directory, then U's anchored
     candidates. Refuses typed before the effect; never writes."""
@@ -446,15 +508,20 @@ def v_journal_coordinate(retention: Retention, v_identity: str) -> Path:
     disjoint from the singleton and from every candidate coordinate of U."""
     if type(v_identity) is not str or not v_identity:
         hr._fail("coordinate_invalid", "V has no plan identity")
-    path = retention.git_admin / (V_JOURNAL_PREFIX + hr.plan_digest("layout-v-metadata",
-                                                                    v_identity))
+    path = retention.git_admin / (
+        V_JOURNAL_PREFIX + hr.plan_digest("layout-v-metadata", v_identity)
+    )
     taken = {retention.journal}
     for protection in retention.protections:
         for number in _attempt_numbers(protection):
-            coordinates = protection.coordinates(retention.git_admin, retention.root, number)
+            coordinates = protection.coordinates(
+                retention.git_admin, retention.root, number
+            )
             taken |= {coordinates.held, coordinates.progress("metadata")}
     if path in taken:
-        hr._fail("coordinate_invalid", "V's journal coordinate meets a retained coordinate")
+        hr._fail(
+            "coordinate_invalid", "V's journal coordinate meets a retained coordinate"
+        )
     return path
 
 
@@ -471,12 +538,18 @@ def classify(retention: Retention) -> dict:
     revalidate(retention)
     if hr._node_at(retention.root / "litai" / "literate.project.json") is not None:
         if "literate.project.json" not in admitted_v_names(retention).get("litai", ()):
-            hr._fail("retained_member_changed",
-                     "a contained manifest sits in the retained litai/")
-        return {"classification": "contained-protected-retention",
-                "protects": retention.binding()}
-    return {"classification": "legacy-protected-retention",
-            "protects": retention.binding()}
+            hr._fail(
+                "retained_member_changed",
+                "a contained manifest sits in the retained litai/",
+            )
+        return {
+            "classification": "contained-protected-retention",
+            "protects": retention.binding(),
+        }
+    return {
+        "classification": "legacy-protected-retention",
+        "protects": retention.binding(),
+    }
 
 
 def _protecting(root):
@@ -566,7 +639,7 @@ def contained_update_guard(root, targets, removals=()) -> ContainedUpdate | None
             retired.append(relative)
         for directory in directories:
             if relative.startswith(directory + "/"):
-                head = relative[len(directory) + 1:].split("/", 1)[0]
+                head = relative[len(directory) + 1 :].split("/", 1)[0]
                 present = os.path.lexists(root / directory / head)
                 if retiring and relative == f"{directory}/{head}" and present:
                     hr.leaf_name(head, code="retained_target_conflict")
@@ -598,16 +671,17 @@ def contained_update_guard(root, targets, removals=()) -> ContainedUpdate | None
 
 def _contained_intent(directory: Path, identity: str, binding) -> dict:
     record = hr.read_anchor(directory, CONTAINED_INTENT)
-    body = {key: value for key, value in record.items()
-            if key not in ("C", "identity")}
-    if (record.get("schema") != CONTAINED_INTENT_SCHEMA
-            or record.get("kind") != CONTAINED_KIND
-            or record.get("C") != identity
-            or canonical_identity(body).uri != identity
-            or record.get("protects") != binding
-            or type(record.get("added")) is not dict
-            or type(record.get("removed")) is not dict
-            or type(record.get("retired")) is not list):
+    body = {key: value for key, value in record.items() if key not in ("C", "identity")}
+    if (
+        record.get("schema") != CONTAINED_INTENT_SCHEMA
+        or record.get("kind") != CONTAINED_KIND
+        or record.get("C") != identity
+        or canonical_identity(body).uri != identity
+        or record.get("protects") != binding
+        or type(record.get("added")) is not dict
+        or type(record.get("removed")) is not dict
+        or type(record.get("retired")) is not list
+    ):
         hr._fail("anchor_invalid", "contained intent record does not bind its C")
     return record
 
@@ -628,7 +702,9 @@ def _publication_record(identity: str, intent: dict, sequence: int) -> dict:
     """The exact published record body C's owner writes (identity added by
     ``hr._write_exclusive``)."""
     return {
-        "schema": CONTAINED_PUBLISHED_SCHEMA, "C": identity, "sequence": sequence,
+        "schema": CONTAINED_PUBLISHED_SCHEMA,
+        "C": identity,
+        "sequence": sequence,
         **{key: intent[key] for key in ("protects", "added", "removed", "retired")},
     }
 
@@ -644,26 +720,36 @@ def _withdrawal(directory: Path, identity: str) -> dict | None:
     if not hr._exists_in(directory, CONTAINED_ROLLED_BACK):
         return None
     record = hr.read_anchor(directory, CONTAINED_ROLLED_BACK)
-    if record.get("schema") != CONTAINED_ROLLED_BACK_SCHEMA or record.get("C") != identity:
+    if (
+        record.get("schema") != CONTAINED_ROLLED_BACK_SCHEMA
+        or record.get("C") != identity
+    ):
         hr._fail("anchor_invalid", "contained rolled-back record does not bind its C")
     supersedes = record.get("supersedes")
     if supersedes is None:
         return None
-    if (type(supersedes) is not dict
-            or set(supersedes) != {"identity", "sequence", "node"}
-            or type(supersedes["identity"]) is not str
-            or type(supersedes["sequence"]) is not int or supersedes["sequence"] < 1
-            or type(supersedes["node"]) is not list or len(supersedes["node"]) != 2):
+    if (
+        type(supersedes) is not dict
+        or set(supersedes) != {"identity", "sequence", "node"}
+        or type(supersedes["identity"]) is not str
+        or type(supersedes["sequence"]) is not int
+        or supersedes["sequence"] < 1
+        or type(supersedes["node"]) is not list
+        or len(supersedes["node"]) != 2
+    ):
         hr._fail("anchor_invalid", "contained withdrawal record is malformed")
     live = hr._node_at(directory / CONTAINED_PUBLISHED)
     if live is None or list(live) != supersedes["node"]:
-        hr._fail("anchor_invalid",
-                 "the withdrawn contained publication is not the owner's node")
+        hr._fail(
+            "anchor_invalid",
+            "the withdrawn contained publication is not the owner's node",
+        )
     return supersedes
 
 
-def _contained_published(directory: Path, identity: str,
-                         retention: Retention) -> dict | None:
+def _contained_published(
+    directory: Path, identity: str, retention: Retention
+) -> dict | None:
     """C's AUTHORITATIVE published record, or None when C's own rolled-back
     terminal supersedes exactly that publication node (``_withdrawal``): a
     withdrawn publication admits and revokes nothing."""
@@ -671,14 +757,23 @@ def _contained_published(directory: Path, identity: str,
     if _withdrawal(directory, identity) is not None:
         return None
     record = hr.read_anchor(directory, CONTAINED_PUBLISHED)
-    if (record.get("schema") != CONTAINED_PUBLISHED_SCHEMA
-            or record.get("C") != identity
-            or any(record.get(key) != intent[key]
-                   for key in ("protects", "added", "removed", "retired"))
-            or type(record.get("sequence")) is not int or record["sequence"] < 1):
-        hr._fail("anchor_invalid", "contained published record does not bind its intent")
+    if (
+        record.get("schema") != CONTAINED_PUBLISHED_SCHEMA
+        or record.get("C") != identity
+        or any(
+            record.get(key) != intent[key]
+            for key in ("protects", "added", "removed", "retired")
+        )
+        or type(record.get("sequence")) is not int
+        or record["sequence"] < 1
+    ):
+        hr._fail(
+            "anchor_invalid", "contained published record does not bind its intent"
+        )
     if hr._exists_in(directory, CONTAINED_ROLLED_BACK):
-        hr._fail("anchor_invalid", "a contained update is both published and rolled back")
+        hr._fail(
+            "anchor_invalid", "a contained update is both published and rolled back"
+        )
     return record
 
 
@@ -710,12 +805,16 @@ def contained_update_published(pending: ContainedUpdate | None) -> None:
     for key, names in intent["added"].items():
         for name in names:
             if not os.path.lexists(retention.root / key / name):
-                hr._fail("retained_target_conflict",
-                         f"the published addition is absent: {key}/{name}")
+                hr._fail(
+                    "retained_target_conflict",
+                    f"the published addition is absent: {key}/{name}",
+                )
     for relative in intent["retired"]:
         if os.path.lexists(retention.root / relative):
-            hr._fail("retained_target_conflict",
-                     f"the published retirement is still present: {relative}")
+            hr._fail(
+                "retained_target_conflict",
+                f"the published retirement is still present: {relative}",
+            )
     sequence = max(_published_sequences(retention), default=0) + 1
     # The owner witnesses its OWN create (node + record identity) before any
     # byte or flush: if the record's flush (or anything after the create)
@@ -723,13 +822,18 @@ def contained_update_published(pending: ContainedUpdate | None) -> None:
     # (``contained_update_withdrawn``) instead of leaving it authoritative.
     with hr.creation_witness() as created:
         try:
-            hr._write_exclusive(directory, CONTAINED_PUBLISHED,
-                                _publication_record(pending.identity, intent, sequence))
+            hr._write_exclusive(
+                directory,
+                CONTAINED_PUBLISHED,
+                _publication_record(pending.identity, intent, sequence),
+            )
         finally:
             pending.created.extend(
-                {**row, "sequence": sequence} for row in created
+                {**row, "sequence": sequence}
+                for row in created
                 if row["name"] == CONTAINED_PUBLISHED
-                and Path(row["directory"]) == Path(directory))
+                and Path(row["directory"]) == Path(directory)
+            )
 
 
 def contained_update_withdrawn(pending: ContainedUpdate | None) -> bool:
@@ -757,19 +861,32 @@ def contained_update_withdrawn(pending: ContainedUpdate | None) -> bool:
     (own,) = pending.created
     live = hr._node_at(directory / CONTAINED_PUBLISHED)
     if live is None or list(live) != own["node"]:
-        hr._fail("anchor_invalid",
-                 "the contained published record is not this owner's creation")
+        hr._fail(
+            "anchor_invalid",
+            "the contained published record is not this owner's creation",
+        )
     try:
         record = hr.read_anchor(directory, CONTAINED_PUBLISHED)
     except hr.HistoricalRecoveryError:
         record = None  # this owner's own incomplete create (witnessed node)
     if record is not None and record.get("identity") != own["identity"]:
-        hr._fail("anchor_invalid",
-                 "the contained published record is not this owner's record")
-    hr._write_exclusive(directory, CONTAINED_ROLLED_BACK, {
-        "schema": CONTAINED_ROLLED_BACK_SCHEMA, "C": pending.identity,
-        "supersedes": {"identity": own["identity"], "sequence": own["sequence"],
-                       "node": list(own["node"])}})
+        hr._fail(
+            "anchor_invalid",
+            "the contained published record is not this owner's record",
+        )
+    hr._write_exclusive(
+        directory,
+        CONTAINED_ROLLED_BACK,
+        {
+            "schema": CONTAINED_ROLLED_BACK_SCHEMA,
+            "C": pending.identity,
+            "supersedes": {
+                "identity": own["identity"],
+                "sequence": own["sequence"],
+                "node": list(own["node"]),
+            },
+        },
+    )
     if _withdrawal(directory, pending.identity) is None:
         hr._fail("anchor_invalid", "the contained withdrawal did not bind")
     return True
@@ -784,8 +901,11 @@ def contained_update_rolled_back(pending: ContainedUpdate | None) -> None:
     _contained_intent(directory, pending.identity, pending.retention.binding())
     if hr._exists_in(directory, CONTAINED_PUBLISHED):
         hr._fail("anchor_invalid", "a published contained update cannot roll back")
-    hr._write_exclusive(directory, CONTAINED_ROLLED_BACK, {
-        "schema": CONTAINED_ROLLED_BACK_SCHEMA, "C": pending.identity})
+    hr._write_exclusive(
+        directory,
+        CONTAINED_ROLLED_BACK,
+        {"schema": CONTAINED_ROLLED_BACK_SCHEMA, "C": pending.identity},
+    )
 
 
 def contained_update_state(retention: Retention, identity: str) -> str:
@@ -818,9 +938,11 @@ def journaled_update_guard(root) -> None:
         return
     scope = protecting_retention()
     if scope is None or Path(scope.root) != Path(retention.root):
-        hr._fail("retained_target_conflict",
-                 "a journaled content update on a protecting root runs only "
-                 "inside the composer's protecting scope")
+        hr._fail(
+            "retained_target_conflict",
+            "a journaled content update on a protecting root runs only "
+            "inside the composer's protecting scope",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -843,8 +965,11 @@ def _stage_name(v_identity: str) -> str:
 
 
 def _write_protects(retention: Retention, directory: Path, v_identity: str) -> dict:
-    expected = {"schema": PROTECTS_SCHEMA, "V": v_identity,
-                "protects": retention.binding()}
+    expected = {
+        "schema": PROTECTS_SCHEMA,
+        "V": v_identity,
+        "protects": retention.binding(),
+    }
     if hr._exists_in(directory, PROTECTS_NAME):
         record = hr.read_anchor(directory, PROTECTS_NAME)
         if {key: record.get(key) for key in expected} != expected:
@@ -878,8 +1003,10 @@ def prepare_v_history(retention: Retention, v_identity: str) -> list:
         state = hr.resume_move(directory, V_HISTORY_KIND, 0)
     else:
         if hr._node_at(history) is not None:
-            hr._fail("historical_archival_refused",
-                     "history/ exists without V's creation witness")
+            hr._fail(
+                "historical_archival_refused",
+                "history/ exists without V's creation witness",
+            )
         if hr._node_at(stage) is not None:
             hr._fail("anchor_coordinate_lost", f"unwitnessed V history stage: {stage}")
         rows_unchanged(retention)  # post-commit: I3 (V's members exist by now)
@@ -887,19 +1014,32 @@ def prepare_v_history(retention: Retention, v_identity: str) -> list:
             hr._mkdir_at(fd, stage.name)  # exclusive
             hr._sync_directory(fd)
         node = hr._node_at(stage)
-        hr.prepare_move(directory, V_HISTORY_KIND, 0, source=stage, target=history,
-                        node=[*node], legal=[stage, history])
+        hr.prepare_move(
+            directory,
+            V_HISTORY_KIND,
+            0,
+            source=stage,
+            target=history,
+            node=[*node],
+            legal=[stage, history],
+        )
         state = "redo"
     record = hr._prepared(directory, V_HISTORY_KIND, 0)
     if state == "redo":
         with hr.held_directory(stage, code="anchor_object_changed") as fd:
             if hr.observe_held_directory(fd)["children"]:
-                hr._fail("anchor_object_changed", f"V history stage gained members: {stage}")
+                hr._fail(
+                    "anchor_object_changed", f"V history stage gained members: {stage}"
+                )
         live = tuple(directory_node(stage))
         if list(live[:2]) != list(record["node"][:2]):
-            hr._fail("anchor_coordinate_lost", "V history stage is not its witnessed node")
+            hr._fail(
+                "anchor_coordinate_lost", "V history stage is not its witnessed node"
+            )
         publish_directory_between_owned_parents_exclusive(
-            stage, history, expected_source=live,
+            stage,
+            history,
+            expected_source=live,
             expected_source_parent=directory_node(literate),
             expected_destination_parent=directory_node(literate),
         )
@@ -918,7 +1058,9 @@ def v_history_node(retention: Retention, v_identity: str) -> list:
         return inherited
     directory = v_directory(retention, v_identity)
     if hr.resume_move(directory, V_HISTORY_KIND, 0) != "done":
-        hr._fail("historical_archival_refused", "V's history directory is not witnessed")
+        hr._fail(
+            "historical_archival_refused", "V's history directory is not witnessed"
+        )
     return list(hr._prepared(directory, V_HISTORY_KIND, 0)["node"])
 
 
@@ -933,20 +1075,29 @@ def retirement_refusal(retention: Retention) -> None:
     operation must provably remove all of Q first). Always refuses."""
     live = []
     for protection in retention.protections:
-        for tree, base in (("retained", retention.root),
-                           ("retained_journal", retention.journal)):
+        for tree, base in (
+            ("retained", retention.root),
+            ("retained_journal", retention.journal),
+        ):
             for row in protection.projection[tree]:
                 try:
                     hr.observe_retained(base, row["path"])
-                except (FileNotFoundError, NotADirectoryError, hr.HistoricalRecoveryError):
+                except (
+                    FileNotFoundError,
+                    NotADirectoryError,
+                    hr.HistoricalRecoveryError,
+                ):
                     continue
                 live.append(row["path"])
                 break
     if live:
-        hr._fail("anchor_retirement_refused",
-                 "protected members exist; U's anchors stay: " + ", ".join(live[:5]))
-    hr._fail("anchor_retirement_refused",
-             "no retirement operation is designed (rev10 §3.6)")
+        hr._fail(
+            "anchor_retirement_refused",
+            "protected members exist; U's anchors stay: " + ", ".join(live[:5]),
+        )
+    hr._fail(
+        "anchor_retirement_refused", "no retirement operation is designed (rev10 §3.6)"
+    )
 
 
 def identity(retention: Retention) -> str:
@@ -971,10 +1122,13 @@ def retention_for(root: Path, environment=None) -> Retention:
         return active
     from literate_ai.adapters import project_layout_migration as migration
 
-    retention = load_retention(Path(root), migration.layout_coordination(Path(root)),
-                               environment)
+    retention = load_retention(
+        Path(root), migration.layout_coordination(Path(root)), environment
+    )
     if retention is None:
-        hr._fail("recovery_unanchored", "no protecting historical recovery for this root")
+        hr._fail(
+            "recovery_unanchored", "no protecting historical recovery for this root"
+        )
     return retention
 
 
@@ -1026,8 +1180,10 @@ def require_shared_row(root: Path, relative: str, row: Mapping) -> None:
         or [int(value) for value in q_row["node"]] != list(row["node"])
         or q_row["security"] != row["security"]
     ):
-        hr._fail("retained_member_changed",
-                 f"retained-shared fact is not its anchored Q row: {relative}")
+        hr._fail(
+            "retained_member_changed",
+            f"retained-shared fact is not its anchored Q row: {relative}",
+        )
     found = effect_problems(retention, relative, share=True)
     if found:
         hr._fail("retained_target_conflict", "; ".join(found[:20]))
@@ -1050,16 +1206,20 @@ def require_shared_q_node(root: Path, relative: str, token: Mapping) -> None:
         or [int(value) for value in q_row["node"]] != list(token["node"])
         or stat.S_IMODE(int(q_row["node"][2])) != token["mode"]
     ):
-        hr._fail("retained_member_changed",
-                 f"retained-shared token is not its anchored Q row: {relative}")
+        hr._fail(
+            "retained_member_changed",
+            f"retained-shared token is not its anchored Q row: {relative}",
+        )
     found = effect_problems(retention, relative, share=True)
     if found:
         hr._fail("retained_target_conflict", "; ".join(found[:20]))
     revalidate(retention)
     live = hr._node_at(retention.root / relative)
     if live is None or list(live)[:2] != list(token["node"])[:2]:
-        hr._fail("retained_member_changed",
-                 f"retained-shared directory is not its Q node: {relative}")
+        hr._fail(
+            "retained_member_changed",
+            f"retained-shared directory is not its Q node: {relative}",
+        )
 
 
 def q_directories(retention: Retention) -> list[str]:
@@ -1067,8 +1227,11 @@ def q_directories(retention: Retention) -> list[str]:
     the directories whose child sets the rule closes."""
     found = set()
     for protection in retention.protections:
-        found.update(path for path, row in _rows(protection, "root").items()
-                     if row["kind"] == "directory" and "children" in row)
+        found.update(
+            path
+            for path, row in _rows(protection, "root").items()
+            if row["kind"] == "directory" and "children" in row
+        )
     return sorted(found)
 
 
@@ -1083,7 +1246,7 @@ def names_in_q(retention: Retention, paths) -> dict:
         hr.relative_parts(path)
         for directory in directories:
             if path.startswith(directory + "/"):
-                head = path[len(directory) + 1:].split("/", 1)[0]
+                head = path[len(directory) + 1 :].split("/", 1)[0]
                 names.setdefault(directory, set()).add(head)
     return {key: sorted(value) for key, value in sorted(names.items())}
 
@@ -1114,13 +1277,17 @@ def scoped_effect(root, paths, own=()) -> None:
     if retention is None or Path(retention.root) != Path(root):
         return
     root = Path(retention.root)
-    names = [name for name in (_root_relative(root, item) for item in own)
-             if name is not None]
+    names = [
+        name
+        for name in (_root_relative(root, item) for item in own)
+        if name is not None
+    ]
     created = names_in_q(retention, names)
     for path in paths:
         relative = _root_relative(root, path)
-        if relative is not None and (relative == "litai"
-                                     or relative.startswith("litai/")):
+        if relative is not None and (
+            relative == "litai" or relative.startswith("litai/")
+        ):
             require_effect(retention, relative, v_created=created)
 
 
@@ -1129,8 +1296,11 @@ def scoped_names(root, own) -> dict:
     retention protecting ``root`` (the active scope's, else the host
     anchors')."""
     retention = retention_for(Path(root))
-    names = [name for name in (_root_relative(Path(retention.root), item)
-                               for item in own) if name is not None]
+    names = [
+        name
+        for name in (_root_relative(Path(retention.root), item) for item in own)
+        if name is not None
+    ]
     return names_in_q(retention, names)
 
 
@@ -1156,13 +1326,19 @@ def retained_coordination(retention: Retention | None, relative: str) -> dict | 
         if row is None:
             continue
         if row["kind"] != "file" or "children" in row:
-            hr._fail("retained_target_conflict",
-                     f"coordination coordinate is a retained directory: {relative}")
+            hr._fail(
+                "retained_target_conflict",
+                f"coordination coordinate is a retained directory: {relative}",
+            )
         if not _row_matches(retention.root, row):
-            hr._fail("retained_member_changed",
-                     f"retained coordination changed: {relative}")
-        return {"preexisting": True, "q_row": canonical_identity(row).uri,
-                "node": list(row["node"])}
+            hr._fail(
+                "retained_member_changed", f"retained coordination changed: {relative}"
+            )
+        return {
+            "preexisting": True,
+            "q_row": canonical_identity(row).uri,
+            "node": list(row["node"]),
+        }
     return None
 
 
@@ -1172,8 +1348,10 @@ def require_not_retained(retention: Retention | None, relative: str) -> None:
         return
     for protection in retention.protections:
         if relative in _rows(protection, "root"):
-            hr._fail("retained_target_conflict",
-                     f"a V effect would remove retained coordination: {relative}")
+            hr._fail(
+                "retained_target_conflict",
+                f"a V effect would remove retained coordination: {relative}",
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -1192,8 +1370,12 @@ def record_v_members(retention: Retention, v_identity: str, members: Mapping) ->
     directory = v_directory(retention, v_identity)
     hr.create_anchor_suffix(retention.anchor_root.parent, directory)
     _write_protects(retention, directory, v_identity)
-    value = {"schema": MEMBERS_SCHEMA, "V": v_identity, "protects": retention.binding(),
-             "members": {key: sorted(set(names)) for key, names in sorted(members.items())}}
+    value = {
+        "schema": MEMBERS_SCHEMA,
+        "V": v_identity,
+        "protects": retention.binding(),
+        "members": {key: sorted(set(names)) for key, names in sorted(members.items())},
+    }
     for key, names in value["members"].items():
         hr.relative_parts(key, code="anchor_invalid")
         for name in names:
@@ -1215,10 +1397,13 @@ def recorded_v_members(retention: Retention, v_identity: str) -> dict | None:
     if not hr._exists_in(directory, MEMBERS_NAME):
         return None
     record = hr.read_anchor(directory, MEMBERS_NAME)
-    if (record.get("schema") != MEMBERS_SCHEMA or record.get("V") != v_identity
-            or record.get("protects") != retention.binding()
-            or type(record.get("members")) is not dict
-            or any(type(names) is not list for names in record["members"].values())):
+    if (
+        record.get("schema") != MEMBERS_SCHEMA
+        or record.get("V") != v_identity
+        or record.get("protects") != retention.binding()
+        or type(record.get("members")) is not dict
+        or any(type(names) is not list for names in record["members"].values())
+    ):
         hr._fail("anchor_invalid", "V members record does not bind its V")
     return record["members"]
 
@@ -1239,8 +1424,10 @@ def _v_directories(retention: Retention) -> list[tuple[Path, dict]]:
         if not hr._exists_in(directory, PROTECTS_NAME):
             continue
         record = hr.read_anchor(directory, PROTECTS_NAME)
-        if (record.get("schema") != PROTECTS_SCHEMA
-                or hr.plan_digest(record.get("V")) != name):
+        if (
+            record.get("schema") != PROTECTS_SCHEMA
+            or hr.plan_digest(record.get("V")) != name
+        ):
             hr._fail("anchor_invalid", f"V protects record is not at its V: {name}")
         if record.get("protects") != retention.binding():
             continue  # another protection's V
@@ -1260,7 +1447,9 @@ def admitted_v_names(retention: Retention) -> dict:
     for directory, protects in _v_directories(retention):
         if hr._exists_in(directory, CONTAINED_INTENT):
             if hr._exists_in(directory, MEMBERS_NAME):
-                hr._fail("anchor_invalid", "a contained update holds a V members record")
+                hr._fail(
+                    "anchor_invalid", "a contained update holds a V members record"
+                )
             if hr._exists_in(directory, CONTAINED_PUBLISHED):
                 record = _contained_published(directory, protects["V"], retention)
                 if record is not None:  # a withdrawn publication admits nothing
@@ -1269,9 +1458,12 @@ def admitted_v_names(retention: Retention) -> dict:
         if not hr._exists_in(directory, MEMBERS_NAME):
             continue
         record = hr.read_anchor(directory, MEMBERS_NAME)
-        if (record.get("schema") != MEMBERS_SCHEMA or record.get("V") != protects["V"]
-                or record.get("protects") != retention.binding()
-                or type(record.get("members")) is not dict):
+        if (
+            record.get("schema") != MEMBERS_SCHEMA
+            or record.get("V") != protects["V"]
+            or record.get("protects") != retention.binding()
+            or type(record.get("members")) is not dict
+        ):
             hr._fail("anchor_invalid", "V members record does not bind its V")
         for key, names in record["members"].items():
             if type(names) is not list:
@@ -1305,8 +1497,10 @@ def _inherited_history(retention: Retention, v_identity: str):
         node = list(hr._prepared(directory, V_HISTORY_KIND, 0)["node"])
         live = hr._node_at(history)
         if live is None or list(live)[:2] != node[:2]:
-            hr._fail("historical_archival_refused",
-                     "history/ is not the directory an earlier V witnessed")
+            hr._fail(
+                "historical_archival_refused",
+                "history/ is not the directory an earlier V witnessed",
+            )
         return node
     return None
 
@@ -1326,15 +1520,19 @@ def require_git_admin_retention(retention: Retention) -> dict:
     scope with a Git-administration anchor. Anything else refuses typed."""
     journal, git_admin, root = retention.journal, retention.git_admin, retention.root
     if journal.parent != git_admin:
-        hr._fail("historical_journal_root_visible",
-                 f"retained journal is not directly in the Git administration: {journal}")
+        hr._fail(
+            "historical_journal_root_visible",
+            f"retained journal is not directly in the Git administration: {journal}",
+        )
     try:
         inside = git_admin.relative_to(root)
     except ValueError:
         inside = None
     if inside is not None and (not inside.parts or inside.parts[0] != ".git"):
-        hr._fail("historical_journal_root_visible",
-                 f"the Git administration directory is root-visible: {git_admin}")
+        hr._fail(
+            "historical_journal_root_visible",
+            f"the Git administration directory is root-visible: {git_admin}",
+        )
     if inside is not None and hr._node_at(root / ".git") is None:
         hr._fail("historical_journal_root_visible", "no .git administration entry")
     found = []
@@ -1345,5 +1543,8 @@ def require_git_admin_retention(retention: Retention) -> dict:
                 found.append(f"retained journal row changed: {row['path']}")
     if found:
         hr._fail("retained_member_changed", "; ".join(found[:20]))
-    return {"retained": str(journal), "location": "git-admin",
-            "protects": retention.binding()}
+    return {
+        "retained": str(journal),
+        "location": "git-admin",
+        "protects": retention.binding(),
+    }

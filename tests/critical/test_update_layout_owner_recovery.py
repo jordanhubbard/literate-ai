@@ -1217,9 +1217,9 @@ class CurrentGenuinePairContinuationTests(
         self.assert_producer_pair_kept("current")
         origin = self.content_origin
         with self._modeled():
-            plan = FilesystemProjectUpdateAdapter(
-                origin_provider=lambda: origin
-            ).plan(self.root)
+            plan = FilesystemProjectUpdateAdapter(origin_provider=lambda: origin).plan(
+                self.root
+            )
         pair = {
             item.path: item.classification.value
             for item in plan.files

@@ -131,9 +131,10 @@ def stat_of(held: Held, *, code: str):
     """``os.lstat`` of the held path, bound to the held handle's identity
     (the path cannot change while held; a mismatch refuses)."""
     live = os.lstat(held.path)
-    if stat_identity(live) != held.identity or _identity(
-        kernel().information(held.handle)
-    ) != held.identity:
+    if (
+        stat_identity(live) != held.identity
+        or _identity(kernel().information(held.handle)) != held.identity
+    ):
         _fail(code, f"held node is no longer named by its path: {held.path}")
     return live
 
@@ -209,8 +210,15 @@ def make_directory(parent: Held, name: str) -> None:
     kernel().create_directory(str(parent.path / name))
 
 
-def create_file(parent: Held, name: str, data: bytes, *, code: str,
-                private: bool = True, on_created=None) -> None:
+def create_file(
+    parent: Held,
+    name: str,
+    data: bytes,
+    *,
+    code: str,
+    private: bool = True,
+    on_created=None,
+) -> None:
     """Exclusive ``CREATE_NEW`` leaf below the held parent: its privacy is
     proven through ITS OWN handle BEFORE any byte is written; then every byte
     (short writes continue, EINTR retries, 0 refuses), the size re-read from
@@ -227,9 +235,11 @@ def create_file(parent: Held, name: str, data: bytes, *, code: str,
         info = k.information(handle)
         if on_created is not None:
             on_created(_identity(info))
-        if int(info["attributes"]) & (
-            FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY
-        ) or int(info["links"]) != 1:
+        if (
+            int(info["attributes"])
+            & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)
+            or int(info["links"]) != 1
+        ):
             _fail(code, f"created leaf is not a regular file: {name}")
         if private:
             require_private(k.security(handle), code=code, label=name)
@@ -301,10 +311,14 @@ def require_private(observed: dict, *, code: str, label) -> None:
     user = kernel().user_sid()
     triples = ace_triples(observed.get("dacl"))
     if triples is not None:
-        triples = [(kind, mask, sid or "<undecodable SID>") for kind, mask, sid in triples]
+        triples = [
+            (kind, mask, sid or "<undecodable SID>") for kind, mask, sid in triples
+        ]
     violations = nt_private_violations(observed.get("owner"), triples, user_sid=user)
     if observed.get("owner") != user:
-        violations = sorted({*violations, f"owner {observed.get('owner')} is not this user"})
+        violations = sorted(
+            {*violations, f"owner {observed.get('owner')} is not this user"}
+        )
     if violations:
         _fail(code, f"not private to this user ({', '.join(violations)}): {label}")
 
@@ -362,8 +376,13 @@ class _WindowsAnchorKernel:  # pragma: no cover - native Windows only
         dll = ctypes.WinDLL("kernel32", use_last_error=True)
         self._create_file = dll.CreateFileW
         self._create_file.argtypes = [
-            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
         ]
         self._create_file.restype = wintypes.HANDLE
         self._create_directory = dll.CreateDirectoryW
@@ -371,14 +390,20 @@ class _WindowsAnchorKernel:  # pragma: no cover - native Windows only
         self._create_directory.restype = wintypes.BOOL
         self._read_file = dll.ReadFile
         self._read_file.argtypes = [
-            wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
-            ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
+            wintypes.HANDLE,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_void_p,
         ]
         self._read_file.restype = wintypes.BOOL
         self._write_file = dll.WriteFile
         self._write_file.argtypes = [
-            wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
-            ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
+            wintypes.HANDLE,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_void_p,
         ]
         self._write_file.restype = wintypes.BOOL
         self._flush = dll.FlushFileBuffers
@@ -436,8 +461,13 @@ class _WindowsAnchorKernel:  # pragma: no cover - native Windows only
         share = _SHARE_READ | (_SHARE_WRITE if directory else 0)
         return self._handle(
             self._create_file(
-                path, _GENERIC_READ, share, None, _OPEN_EXISTING,
-                _FLAG_BACKUP_SEMANTICS | _FLAG_OPEN_REPARSE_POINT, None,
+                path,
+                _GENERIC_READ,
+                share,
+                None,
+                _OPEN_EXISTING,
+                _FLAG_BACKUP_SEMANTICS | _FLAG_OPEN_REPARSE_POINT,
+                None,
             ),
             f"open {path}",
         )
@@ -445,8 +475,13 @@ class _WindowsAnchorKernel:  # pragma: no cover - native Windows only
     def create_new(self, path: str):
         return self._handle(
             self._create_file(
-                path, _GENERIC_READ | _GENERIC_WRITE, _SHARE_READ, None, _CREATE_NEW,
-                _ATTRIBUTE_NORMAL | _FLAG_OPEN_REPARSE_POINT, None,
+                path,
+                _GENERIC_READ | _GENERIC_WRITE,
+                _SHARE_READ,
+                None,
+                _CREATE_NEW,
+                _ATTRIBUTE_NORMAL | _FLAG_OPEN_REPARSE_POINT,
+                None,
             ),
             f"create {path}",
         )
@@ -482,7 +517,9 @@ class _WindowsAnchorKernel:  # pragma: no cover - native Windows only
         from ctypes import wintypes
 
         count = wintypes.DWORD()
-        if not self._write_file(handle, data, len(data), self._ctypes.byref(count), None):
+        if not self._write_file(
+            handle, data, len(data), self._ctypes.byref(count), None
+        ):
             raise self._error("WriteFile failed")
         return int(count.value)
 
@@ -509,8 +546,9 @@ class _WindowsAnchorKernel:  # pragma: no cover - native Windows only
         """(search handle, first name): ONE entry per call, no read-ahead
         by this process (ERROR_NO_MORE_FILES ends the enumeration)."""
         data = self._find_data()
-        handle = self._find_first(directory.rstrip("\\/") + "\\*",
-                                  self._ctypes.byref(data))
+        handle = self._find_first(
+            directory.rstrip("\\/") + "\\*", self._ctypes.byref(data)
+        )
         if not handle or handle == self._invalid:
             raise self._error(f"enumerate {directory}")
         return handle, data.file_name

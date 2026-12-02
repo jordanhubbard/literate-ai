@@ -140,8 +140,9 @@ class ComposerTests(unittest.TestCase):
         # injected successor moves none) is residue, and residue is ONLY
         # legacy root framework files or members of the legacy framework
         # directories (e.g. ``.literate/`` records left at the root).
-        left = {name for name in LEGACY_FRAMEWORK_FILES
-                if os.path.lexists(self.root / name)}
+        left = {
+            name for name in LEGACY_FRAMEWORK_FILES if os.path.lexists(self.root / name)
+        }
         self.assertTrue(left, result)
         self.assertLessEqual(left, set(residue), result)
         for name in residue:

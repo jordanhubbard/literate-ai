@@ -107,14 +107,16 @@ class FrameworkSourceClosureResidueTests(unittest.TestCase):
         record = closing._expected(
             project.root, journal, intent, intent["components"][0]
         )
-        return project, public, journal, intent, closing._paths(
-            project.root, journal, record
+        return (
+            project,
+            public,
+            journal,
+            intent,
+            closing._paths(project.root, journal, record),
         )
 
     def test_restored_published_record_is_the_owners_residue(self):
-        project, _public, journal, intent, (source, archive, path) = (
-            self.rolled_back()
-        )
+        project, _public, journal, intent, (source, archive, path) = self.rolled_back()
         self.assertTrue(source.is_dir())
         self.assertFalse(archive.exists())
         self.assertTrue(path.is_file())
@@ -127,13 +129,9 @@ class FrameworkSourceClosureResidueTests(unittest.TestCase):
         """The rolled-back journal with its record moved back (same node) to
         the RESERVED pending coordinate: exactly the state an interrupted
         close leaves before publishing its record."""
-        project, public, journal, intent, (source, archive, path) = (
-            self.rolled_back()
-        )
+        project, public, journal, intent, (source, archive, path) = self.rolled_back()
         reservations = closing.framework_closure_reservations(intent)
-        self.assertEqual(
-            set(reservations), {intent["components"][0]["source_root"]}
-        )
+        self.assertEqual(set(reservations), {intent["components"][0]["source_root"]})
         (row,) = reservations.values()
         self.assertFalse((journal / row["leaf"]).exists())
         self.assertEqual(
@@ -181,9 +179,7 @@ class FrameworkSourceClosureResidueTests(unittest.TestCase):
         self.assertEqual(pending.read_bytes(), payload)
 
     def test_exact_bytes_pending_leaf_is_unsupported_residue(self):
-        project, public, journal, intent, (_source, archive, path) = (
-            self.rolled_back()
-        )
+        project, public, journal, intent, (_source, archive, path) = self.rolled_back()
         pending = path.parent / ("." + archive.name + ".pending-forged0")
         pending.write_bytes(path.read_bytes())
         os.chmod(pending, 0o600)

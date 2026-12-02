@@ -42,7 +42,10 @@ def _fail(message):
 
 
 def _closure_bytes(record):
-    return canonical_json_bytes({**record, "identity": canonical_identity(record).uri}) + b"\n"
+    return (
+        canonical_json_bytes({**record, "identity": canonical_identity(record).uri})
+        + b"\n"
+    )
 
 
 def _closable(intent, component):
@@ -110,16 +113,23 @@ def framework_closure_reservations(intent):
     for source, row in value.items():
         if type(row) is not dict or set(row) != {"leaf", "pending", "node", "security"}:
             _fail("invalid framework closure reservation")
-        prefix = "." + canonical_identity(
-            {"source_root": source, "plan_identity": intent["plan"]["plan_identity"]}
-        ).digest + ".pending-"
+        prefix = (
+            "."
+            + canonical_identity(
+                {
+                    "source_root": source,
+                    "plan_identity": intent["plan"]["plan_identity"],
+                }
+            ).digest
+            + ".pending-"
+        )
         leaf, pending = row["leaf"], row["pending"]
         if (
             type(leaf) is not str
             or _FRAMEWORK_RESERVED_LEAF.fullmatch(leaf) is None
             or type(pending) is not str
             or not pending.startswith(prefix)
-            or _FRAMEWORK_PENDING_SUFFIX.fullmatch(pending[len(prefix):]) is None
+            or _FRAMEWORK_PENDING_SUFFIX.fullmatch(pending[len(prefix) :]) is None
             or leaf in leaves
             or pending in pendings
             or type(row["node"]) is not list
@@ -154,7 +164,9 @@ def framework_dormant_closure_leaves(root, journal, intent) -> set:
     reservations = framework_closure_reservations(intent)
     if not reservations:
         return set()
-    by_source = {component["source_root"]: component for component in intent["components"]}
+    by_source = {
+        component["source_root"]: component for component in intent["components"]
+    }
     names = set()
     for source, row in reservations.items():
         leaf = Path(journal) / row["leaf"]
@@ -415,7 +427,9 @@ def restored_closure_records(root, journal, intent):
         if name in names:
             continue
         match = re.fullmatch(r"\.([0-9a-f]{64})\.pending-[A-Za-z0-9_-]+", name)
-        reserved = None if match is None else _framework_reservation_of(intent, match[1])
+        reserved = (
+            None if match is None else _framework_reservation_of(intent, match[1])
+        )
         if reserved is not None and name == reserved[0]["pending"]:
             # The ORIGINAL intent reserved this staging leaf: ``records``
             # above re-proved its recorded node, security and exact record

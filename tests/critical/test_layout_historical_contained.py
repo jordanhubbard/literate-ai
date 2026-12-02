@@ -1,4 +1,6 @@
-"""§7.3 historical compatibility: later contained updates (additions, rollbacks, catalog retirement) below Q.
+"""§7.3 historical compatibility: later contained updates below Q.
+
+Additions, rollbacks and catalog retirement.
 
 Split from ``test_layout_historical_recovery`` (which keeps the shared
 fixtures and the fast cases) so the module-level parallel runner schedules
@@ -35,7 +37,6 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
     protecting root refuses outside the composer's scope, and inside it a Q
     tamper refuses the effect."""
 
-
     @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
     def test_adopted_addition_below_q_is_witnessed_and_applies(self):
         from unittest import mock
@@ -65,9 +66,12 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
             mock.patch.object(updates, "_upstream_template", side_effect=upstream),
             mock.patch.object(publication, "_upstream_template", side_effect=upstream),
             mock.patch.object(
-                project, "FilesystemProjectUpdateAdapter",
+                project,
+                "FilesystemProjectUpdateAdapter",
                 side_effect=lambda: updates.FilesystemProjectUpdateAdapter(
-                    origin_provider=origin)),
+                    origin_provider=origin
+                ),
+            ),
         ):
             status, out, err = self.invoke("--apply", "--adopt-added")
             self.assertEqual(status, 0, out + err)
@@ -78,13 +82,15 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
             self.assertEqual(_census(self.journal), self.retained)
             self.assertEqual(
                 _census(self.root / "litai/.literate/framework-placement-x"),
-                self.placement)
+                self.placement,
+            )
             retention = hp.load_retention(self.root, self.coordination)
             self.assertIn("ADDED-GUIDE.md", hp.admitted_v_names(retention)["litai"])
             # Admitted ONLY through the original owner's PUBLISHED record.
             self.assertEqual(
                 [(state, record["added"]) for state, record in self._contained()],
-                [("published", {"litai": ["ADDED-GUIDE.md"]})])
+                [("published", {"litai": ["ADDED-GUIDE.md"]})],
+            )
             hp.revalidate(retention)
             status, out, err = self.invoke()
             self.assertEqual(status, 0, out + err)
@@ -95,7 +101,9 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
         (self.root / "litai" / "FOREIGN.md").write_text("foreign\n")
         with self.assertRaises(ProjectLayoutPlanError) as raised:
             hp.revalidate(hp.load_retention(self.root, self.coordination))
-        self.assertEqual(raised.exception.code, "project.layout.retained_member_changed")
+        self.assertEqual(
+            raised.exception.code, "project.layout.retained_member_changed"
+        )
 
     @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
     def test_journaled_branch_requires_scope_and_refuses_q_tamper(self):
@@ -107,7 +115,9 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
         before = target.read_bytes()
         with self.assertRaises(ProjectLayoutPlanError) as raised:
             hp.journaled_update_guard(self.root)
-        self.assertEqual(raised.exception.code, "project.layout.retained_target_conflict")
+        self.assertEqual(
+            raised.exception.code, "project.layout.retained_target_conflict"
+        )
         retention = hp.load_retention(self.root, self.coordination)
         with protecting(retention):
             hp.journaled_update_guard(self.root)  # in scope: admitted
@@ -116,8 +126,9 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
             member.write_text('{"tampered": true}\n')
             with self.assertRaises(ProjectLayoutPlanError) as raised:
                 hp.scoped_effect(self.root, [target], ())
-            self.assertEqual(raised.exception.code,
-                             "project.layout.retained_member_changed")
+            self.assertEqual(
+                raised.exception.code, "project.layout.retained_member_changed"
+            )
         self.assertEqual(target.read_bytes(), before)
 
     @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
@@ -127,11 +138,17 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
         from literate_ai.adapters import project_update_apply as publication
 
         self.first_v()
-        guard = mock.Mock(side_effect=ProjectLayoutPlanError(
-            "retained_target_conflict", "outside scope"))
+        guard = mock.Mock(
+            side_effect=ProjectLayoutPlanError(
+                "retained_target_conflict", "outside scope"
+            )
+        )
         with (
-            mock.patch("literate_ai.adapters.project_layout_historical_retention"
-                       ".journaled_update_guard", guard),
+            mock.patch(
+                "literate_ai.adapters.project_layout_historical_retention"
+                ".journaled_update_guard",
+                guard,
+            ),
             mock.patch.object(publication, "_apply_journaled") as journaled,
         ):
             plan = self._fresh_plan()
@@ -150,8 +167,12 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
         rows = []
         for directory, protects in hp._v_directories(retention):
             if hp.hr._exists_in(directory, hp.CONTAINED_INTENT):
-                rows.append((hp.contained_update_state(retention, protects["V"]),
-                             hp.hr.read_anchor(directory, hp.CONTAINED_INTENT)))
+                rows.append(
+                    (
+                        hp.contained_update_state(retention, protects["V"]),
+                        hp.hr.read_anchor(directory, hp.CONTAINED_INTENT),
+                    )
+                )
         return rows
 
     def _upstream(self, change):
@@ -179,11 +200,17 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
         stack.enter_context(modeled_origin())
         for module in (updates, publication):
             stack.enter_context(
-                mock.patch.object(module, "_upstream_template", side_effect=upstream))
-        stack.enter_context(mock.patch.object(
-            project, "FilesystemProjectUpdateAdapter",
-            side_effect=lambda: updates.FilesystemProjectUpdateAdapter(
-                origin_provider=origin)))
+                mock.patch.object(module, "_upstream_template", side_effect=upstream)
+            )
+        stack.enter_context(
+            mock.patch.object(
+                project,
+                "FilesystemProjectUpdateAdapter",
+                side_effect=lambda: updates.FilesystemProjectUpdateAdapter(
+                    origin_provider=origin
+                ),
+            )
+        )
         return stack
 
     def _plan(self):
@@ -191,7 +218,8 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
         from tests.support.fixtures_test_repository_initialization_e2e import origin
 
         return updates.FilesystemProjectUpdateAdapter(origin_provider=origin).plan(
-            self.root)
+            self.root
+        )
 
     def _foreign_same_name_refuses(self, relative):
         from literate_ai.adapters import project_layout_historical_retention as hp
@@ -203,7 +231,9 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
         (self.root / relative).write_text("foreign\n")
         with self.assertRaises(ProjectLayoutPlanError) as raised:
             hp.revalidate(hp.load_retention(self.root, self.coordination))
-        self.assertEqual(raised.exception.code, "project.layout.retained_member_changed")
+        self.assertEqual(
+            raised.exception.code, "project.layout.retained_member_changed"
+        )
 
     def _failed_addition(self, **apply):
         from literate_ai.adapters import project_update_apply as publication
@@ -214,7 +244,9 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
         def members():
             # Paths and bytes (the owner's checkpoint rollback rewrites its
             # checkpoint through a fresh node; that is the owner's contract).
-            return {path: value[2] for path, value in _nodes(self.root / "litai").items()}
+            return {
+                path: value[2] for path, value in _nodes(self.root / "litai").items()
+            }
 
         litai = members()
 
@@ -224,8 +256,9 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
         with self._upstream(add):
             plan = self._plan()
             with self.assertRaises(Exception) as raised:
-                publication.apply_project_update(plan, self.root, adopt_added=True,
-                                                 **apply)
+                publication.apply_project_update(
+                    plan, self.root, adopt_added=True, **apply
+                )
         self.assertFalse(os.path.lexists(self.root / relative))
         self.assertEqual(members(), litai)
         self.assertEqual(_census(self.journal), self.retained)
@@ -326,7 +359,8 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
         self.assertEqual(state, "rolled-back")
         retention = hp.load_retention(self.root, self.coordination)
         (directory,) = [
-            directory for directory, _protects in hp._v_directories(retention)
+            directory
+            for directory, _protects in hp._v_directories(retention)
             if hp.hr._exists_in(directory, hp.CONTAINED_INTENT)
         ]
         # The created record still exists; its owner's terminal supersedes it.
@@ -376,6 +410,7 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
         os.replace(foreign, published)
         self.assertEqual(os.lstat(published).st_ino, replacement.st_ino)
         self.assertEqual(published.read_bytes(), payload)
+
         def load():
             return hp.load_retention(self.root, self.coordination)
 
@@ -401,20 +436,33 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
 
         self.first_v()
         definition = load_project(self.root).definition
-        roots = {*definition.component_roots, *definition.flavor_roots,
-                 *definition.skill_roots, *definition.workflow_roots,
-                 *definition.routing_roots, *definition.mcp_roots}
+        roots = {
+            *definition.component_roots,
+            *definition.flavor_roots,
+            *definition.skill_roots,
+            *definition.workflow_roots,
+            *definition.routing_roots,
+            *definition.mcp_roots,
+        }
         with self._upstream(lambda content: None):
             plan = self._plan()
         candidates = sorted(
-            item.path for item in plan.files
+            item.path
+            for item in plan.files
             if item.classification is ProjectUpdateClassification.UNCHANGED
             and item.baseline_identity is not None
             and item.path.startswith("litai/")
-            and any(item.path == root or item.path.startswith(root + "/")
-                    for root in roots))
-        self.assertTrue(candidates, (sorted(roots), sorted(
-            (item.path, item.classification.value) for item in plan.files)))
+            and any(
+                item.path == root or item.path.startswith(root + "/") for root in roots
+            )
+        )
+        self.assertTrue(
+            candidates,
+            (
+                sorted(roots),
+                sorted((item.path, item.classification.value) for item in plan.files),
+            ),
+        )
         relative = candidates[0]
         before = _nodes(self.root / "litai")
         with self._upstream(lambda content: content.pop(relative, None)):
@@ -428,17 +476,23 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
             self.assertIn(relative, result["application"]["applied"], result)
             self.assertFalse(os.path.lexists(self.root / relative))
             # Only the retired file left litai; Q is intact.
-            self.assertEqual(set(before) - set(_nodes(self.root / "litai")),
-                             {relative.removeprefix("litai/")})
+            self.assertEqual(
+                set(before) - set(_nodes(self.root / "litai")),
+                {relative.removeprefix("litai/")},
+            )
             self.assertEqual(_census(self.journal), self.retained)
             self.assertEqual(
                 _census(self.root / "litai/.literate/framework-placement-x"),
-                self.placement)
+                self.placement,
+            )
             hp.revalidate(hp.load_retention(self.root, self.coordination))
             # Witnessed through the ORIGINAL owner's own records.
             rows = self._contained()
-            self.assertEqual([(state, record["retired"]) for state, record in rows],
-                             [("published", [relative])], rows)
+            self.assertEqual(
+                [(state, record["retired"]) for state, record in rows],
+                [("published", [relative])],
+                rows,
+            )
             status, out, err = self.invoke()
             self.assertEqual(status, 0, out + err)
         parent = relative.rpartition("/")[0]
@@ -457,7 +511,8 @@ class LaterContainedAdditionTests(_ProtectedRootFixture):
 
         with modeled_origin():
             return updates.FilesystemProjectUpdateAdapter(origin_provider=origin).plan(
-                self.root)
+                self.root
+            )
 
 
 if __name__ == "__main__":

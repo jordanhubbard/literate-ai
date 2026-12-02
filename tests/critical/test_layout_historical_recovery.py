@@ -24,7 +24,10 @@ def _census(root: Path) -> dict:
         for name in [*dirs, *files]:
             info = os.lstat(os.path.join(current, name))
             result[os.path.relpath(os.path.join(current, name), root)] = (
-                info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns,
+                info.st_ino,
+                info.st_mode,
+                info.st_size,
+                info.st_mtime_ns,
             )
     return result
 
@@ -45,12 +48,16 @@ class NameTests(Base):
     def test_leaf_and_relative_coordinates(self):
         for bad in ("", ".", "..", "a/b", "a\\b", "a\0b"):
             with self.subTest(bad=bad):
-                self.assertEqual(self.code(lambda bad=bad: hr.leaf_name(bad)),
-                                 "project.layout.coordinate_invalid")
+                self.assertEqual(
+                    self.code(lambda bad=bad: hr.leaf_name(bad)),
+                    "project.layout.coordinate_invalid",
+                )
         for bad in ("/etc/passwd", "../x", "a/../b", "a//b", ""):
             with self.subTest(bad=bad):
-                self.assertEqual(self.code(lambda bad=bad: hr.relative_parts(bad)),
-                                 "project.layout.coordinate_invalid")
+                self.assertEqual(
+                    self.code(lambda bad=bad: hr.relative_parts(bad)),
+                    "project.layout.coordinate_invalid",
+                )
         self.assertEqual(hr.relative_parts(".literate/a.json"), (".literate", "a.json"))
 
 
@@ -58,11 +65,15 @@ class HeldIOTests(Base):
     def test_symlink_leaf_and_second_link_refuse(self):
         (self.base / "real").write_text("x")
         os.symlink(self.base / "real", self.base / "alias")
-        self.assertEqual(self.code(lambda: hr.file_facts(self.base / "alias")),
-                         "project.layout.source_changed")
+        self.assertEqual(
+            self.code(lambda: hr.file_facts(self.base / "alias")),
+            "project.layout.source_changed",
+        )
         os.link(self.base / "real", self.base / "second")
-        self.assertEqual(self.code(lambda: hr.file_facts(self.base / "real")),
-                         "project.layout.source_changed")
+        self.assertEqual(
+            self.code(lambda: hr.file_facts(self.base / "real")),
+            "project.layout.source_changed",
+        )
 
     def test_symlink_ancestor_refuses(self):
         (self.base / "d").mkdir()
@@ -131,7 +142,9 @@ class SeparationTests(Base):
 class ResolutionTests(Base):
     def test_environment_only(self):
         state = self.base / "explicit-state"
-        root = hr.resolve_anchor_root({"LITAI_STATE_DIR": str(state), "HOME": str(self.base)})
+        root = hr.resolve_anchor_root(
+            {"LITAI_STATE_DIR": str(state), "HOME": str(self.base)}
+        )
         self.assertEqual(root, state / hr.ANCHOR_DIRECTORY)
 
     def test_project_data_is_ignored(self):
@@ -183,7 +196,9 @@ class ChainValidationTests(Base):
         elsewhere.mkdir(mode=0o700)
         os.symlink(elsewhere, state / "layout-recovery")
         self.assertEqual(
-            self.code(lambda: hr.create_anchor_suffix(state, state / "layout-recovery" / "k")),
+            self.code(
+                lambda: hr.create_anchor_suffix(state, state / "layout-recovery" / "k")
+            ),
             "project.layout.anchor_root_unsafe",
         )
         self.assertFalse((elsewhere / "k").exists())
@@ -212,21 +227,29 @@ class AnchorTests(Base):
         directory = self.directory()
         hr._write_exclusive(directory, "mode.json", {"x": 1})
         os.chmod(directory / "mode.json", 0o644)
-        self.assertEqual(self.code(lambda: hr.read_anchor(directory, "mode.json")),
-                         "project.layout.anchor_invalid")
+        self.assertEqual(
+            self.code(lambda: hr.read_anchor(directory, "mode.json")),
+            "project.layout.anchor_invalid",
+        )
         hr._write_exclusive(directory, "link.json", {"x": 1})
         os.link(directory / "link.json", directory / "link2")
-        self.assertEqual(self.code(lambda: hr.read_anchor(directory, "link.json")),
-                         "project.layout.anchor_invalid")
+        self.assertEqual(
+            self.code(lambda: hr.read_anchor(directory, "link.json")),
+            "project.layout.anchor_invalid",
+        )
         hr._write_exclusive(directory, "forged.json", {"x": 1})
         path = directory / "forged.json"
         record = json.loads(path.read_bytes())
         record["x"] = 2
         path.write_text(json.dumps(record))
-        self.assertEqual(self.code(lambda: hr.read_anchor(directory, "forged.json")),
-                         "project.layout.anchor_invalid")
-        self.assertEqual(self.code(lambda: hr.read_anchor(directory, "missing.json")),
-                         "project.layout.recovery_unanchored")
+        self.assertEqual(
+            self.code(lambda: hr.read_anchor(directory, "forged.json")),
+            "project.layout.anchor_invalid",
+        )
+        self.assertEqual(
+            self.code(lambda: hr.read_anchor(directory, "missing.json")),
+            "project.layout.recovery_unanchored",
+        )
 
     def test_swapped_symlink_and_oversize_refuse(self):
         directory = self.directory()
@@ -234,18 +257,26 @@ class AnchorTests(Base):
         big.write_bytes(b"{" + b" " * (hr.MAX_ANCHOR_BYTES + 10) + b"}")
         os.chmod(big, 0o600)
         os.symlink(big, directory / "swapped.json")
-        self.assertEqual(self.code(lambda: hr.read_anchor(directory, "swapped.json")),
-                         "project.layout.anchor_invalid")
+        self.assertEqual(
+            self.code(lambda: hr.read_anchor(directory, "swapped.json")),
+            "project.layout.anchor_invalid",
+        )
         os.rename(big, directory / "big.json")
-        self.assertEqual(self.code(lambda: hr.read_anchor(directory, "big.json")),
-                         "project.layout.anchor_invalid")
+        self.assertEqual(
+            self.code(lambda: hr.read_anchor(directory, "big.json")),
+            "project.layout.anchor_invalid",
+        )
 
     def test_attempts_are_bounded(self):
         directory = self.directory()
-        numbers = [hr.allocate_attempt(directory, {"U": "u"}) for _ in range(hr.MAX_ATTEMPTS)]
+        numbers = [
+            hr.allocate_attempt(directory, {"U": "u"}) for _ in range(hr.MAX_ATTEMPTS)
+        ]
         self.assertEqual(numbers, list(range(hr.MAX_ATTEMPTS)))
-        self.assertEqual(self.code(lambda: hr.allocate_attempt(directory, {"U": "u"})),
-                         "project.layout.recovery_attempts_exhausted")
+        self.assertEqual(
+            self.code(lambda: hr.allocate_attempt(directory, {"U": "u"})),
+            "project.layout.recovery_attempts_exhausted",
+        )
 
     def object(self):
         path = self.base / "opening"
@@ -256,26 +287,40 @@ class AnchorTests(Base):
     def test_consistent_replacement_refuses(self):
         directory, path = self.directory(), self.object()
         record = hr.anchor_object(
-            directory, "obj-opening-0.json", binding={"U": "u"}, kind="opening",
-            coordinates=(path,), path=path, controls=("intent.json",),
+            directory,
+            "obj-opening-0.json",
+            binding={"U": "u"},
+            kind="opening",
+            coordinates=(path,),
+            path=path,
+            controls=("intent.json",),
         )
         hr.verify_object(record, path)
         data = (path / "intent.json").read_bytes()
         os.unlink(path / "intent.json")
         (path / "intent.json").write_bytes(data)  # same bytes, new node
-        self.assertEqual(self.code(lambda: hr.verify_object(record, path)),
-                         "project.layout.anchor_object_changed")
+        self.assertEqual(
+            self.code(lambda: hr.verify_object(record, path)),
+            "project.layout.anchor_object_changed",
+        )
 
     def test_replaced_directory_refuses(self):
         directory, path = self.directory(), self.object()
         record = hr.anchor_object(
-            directory, "obj-opening-0.json", binding={"U": "u"}, kind="opening",
-            coordinates=(path,), path=path, controls=("intent.json",),
+            directory,
+            "obj-opening-0.json",
+            binding={"U": "u"},
+            kind="opening",
+            coordinates=(path,),
+            path=path,
+            controls=("intent.json",),
         )
         os.rename(path, self.base / "aside")
         copy = self.object()  # same bytes, new directory node
-        self.assertEqual(self.code(lambda: hr.verify_object(record, copy)),
-                         "project.layout.anchor_object_changed")
+        self.assertEqual(
+            self.code(lambda: hr.verify_object(record, copy)),
+            "project.layout.anchor_object_changed",
+        )
 
 
 class MoveTests(Base):
@@ -291,13 +336,28 @@ class MoveTests(Base):
     def test_legal_transitions_and_resume(self):
         directory, source, target, node = self.setup_move()
         self.assertEqual(
-            self.code(lambda: hr.prepare_move(directory, "env", 0, source=source,
-                                              target=self.base / "elsewhere", node=node,
-                                              legal=(source, target))),
+            self.code(
+                lambda: hr.prepare_move(
+                    directory,
+                    "env",
+                    0,
+                    source=source,
+                    target=self.base / "elsewhere",
+                    node=node,
+                    legal=(source, target),
+                )
+            ),
             "project.layout.anchor_coordinate_lost",
         )
-        hr.prepare_move(directory, "env", 0, source=source, target=target, node=node,
-                        legal=(source, target))
+        hr.prepare_move(
+            directory,
+            "env",
+            0,
+            source=source,
+            target=target,
+            node=node,
+            legal=(source, target),
+        )
         self.assertEqual(hr.resume_move(directory, "env", 0), "redo")
         os.rename(source, target)  # crash after rename, before done
         self.assertEqual(hr.resume_move(directory, "env", 0), "record-done")
@@ -308,53 +368,102 @@ class MoveTests(Base):
         """Codex counterexample: valid prepare and done records, BOTH project
         locations missing -> refuse (never ``done``)."""
         directory, source, target, node = self.setup_move()
-        hr.prepare_move(directory, "env", 0, source=source, target=target, node=node,
-                        legal=(source, target))
+        hr.prepare_move(
+            directory,
+            "env",
+            0,
+            source=source,
+            target=target,
+            node=node,
+            legal=(source, target),
+        )
         os.rename(source, target)
         hr.complete_move(directory, "env", 0, observed_node=node)
         os.rename(target, self.base / "gone")
-        self.assertEqual(self.code(lambda: hr.resume_move(directory, "env", 0)),
-                         "project.layout.anchor_coordinate_lost")
+        self.assertEqual(
+            self.code(lambda: hr.resume_move(directory, "env", 0)),
+            "project.layout.anchor_coordinate_lost",
+        )
         os.rename(self.base / "gone", source)  # anchored node back at ``from``
-        self.assertEqual(self.code(lambda: hr.resume_move(directory, "env", 0)),
-                         "project.layout.anchor_coordinate_lost")
+        self.assertEqual(
+            self.code(lambda: hr.resume_move(directory, "env", 0)),
+            "project.layout.anchor_coordinate_lost",
+        )
         os.rename(source, target)
         self.assertEqual(hr.resume_move(directory, "env", 0), "done")
 
     def test_done_must_bind_its_prepare(self):
         directory, source, target, node = self.setup_move()
-        hr.prepare_move(directory, "env", 0, source=source, target=target, node=node,
-                        legal=(source, target))
+        hr.prepare_move(
+            directory,
+            "env",
+            0,
+            source=source,
+            target=target,
+            node=node,
+            legal=(source, target),
+        )
         os.rename(source, target)
-        hr._write_exclusive(directory, "move-env-0.done.json",
-                            {"schema": hr.MOVE_SCHEMA, "kind": "env", "index": 0,
-                             "prepare": "sha256:" + "0" * 64, "node": list(node)})
-        self.assertEqual(self.code(lambda: hr.resume_move(directory, "env", 0)),
-                         "project.layout.anchor_invalid")
+        hr._write_exclusive(
+            directory,
+            "move-env-0.done.json",
+            {
+                "schema": hr.MOVE_SCHEMA,
+                "kind": "env",
+                "index": 0,
+                "prepare": "sha256:" + "0" * 64,
+                "node": list(node),
+            },
+        )
+        self.assertEqual(
+            self.code(lambda: hr.resume_move(directory, "env", 0)),
+            "project.layout.anchor_invalid",
+        )
 
     def test_complete_refuses_unless_at_target(self):
         directory, source, target, node = self.setup_move()
-        hr.prepare_move(directory, "env", 0, source=source, target=target, node=node,
-                        legal=(source, target))
+        hr.prepare_move(
+            directory,
+            "env",
+            0,
+            source=source,
+            target=target,
+            node=node,
+            legal=(source, target),
+        )
         self.assertEqual(
-            self.code(lambda: hr.complete_move(directory, "env", 0, observed_node=node)),
+            self.code(
+                lambda: hr.complete_move(directory, "env", 0, observed_node=node)
+            ),
             "project.layout.anchor_coordinate_lost",
         )
 
     def test_node_at_illegal_place_refuses(self):
         directory, source, target, node = self.setup_move()
-        hr.prepare_move(directory, "env", 0, source=source, target=target, node=node,
-                        legal=(source, target))
+        hr.prepare_move(
+            directory,
+            "env",
+            0,
+            source=source,
+            target=target,
+            node=node,
+            legal=(source, target),
+        )
         os.rename(source, self.base / "illegal")
-        self.assertEqual(self.code(lambda: hr.resume_move(directory, "env", 0)),
-                         "project.layout.anchor_coordinate_lost")
+        self.assertEqual(
+            self.code(lambda: hr.resume_move(directory, "env", 0)),
+            "project.layout.anchor_coordinate_lost",
+        )
 
 
 class RetainedTests(Base):
     def test_same_bytes_replacement_and_mode_change_detected(self):
         (self.base / "j").mkdir()
         (self.base / "j" / "intent.json").write_text("x")
-        rows = [hr.observe_retained(self.base, "j/intent.json"), hr.observe_retained(self.base, "j")]
+        rows = [
+            hr.observe_retained(self.base, "j/intent.json"),
+            hr.observe_retained(self.base, "j"),
+        ]
         self.assertEqual(hr.retained_changes(self.base, rows), [])
         os.unlink(self.base / "j" / "intent.json")
         (self.base / "j" / "intent.json").write_text("x")
@@ -366,12 +475,27 @@ class RetainedTests(Base):
 
     def test_child_set_rule(self):
         self.assertEqual(
-            hr.child_set_problems({"a", "c", "n"}, protected={"a", "b"}, moved_out={"b"},
-                                  returned={"c"}, created={"n"}), [])
-        self.assertIn("foreign child x", hr.child_set_problems(
-            {"a", "x"}, protected={"a"}, moved_out=(), returned=(), created=()))
-        self.assertIn("missing child a", hr.child_set_problems(
-            set(), protected={"a"}, moved_out=(), returned=(), created=()))
+            hr.child_set_problems(
+                {"a", "c", "n"},
+                protected={"a", "b"},
+                moved_out={"b"},
+                returned={"c"},
+                created={"n"},
+            ),
+            [],
+        )
+        self.assertIn(
+            "foreign child x",
+            hr.child_set_problems(
+                {"a", "x"}, protected={"a"}, moved_out=(), returned=(), created=()
+            ),
+        )
+        self.assertIn(
+            "missing child a",
+            hr.child_set_problems(
+                set(), protected={"a"}, moved_out=(), returned=(), created=()
+            ),
+        )
 
 
 class TransferTests(Base):
@@ -391,8 +515,10 @@ class TransferTests(Base):
         fresh = hr.file_facts(source)
         os.rename(source, target)
         os.utime(target, ns=(1, 1))
-        self.assertEqual(self.code(lambda: hr.transfer_state(source, target, fresh, None)),
-                         "project.layout.source_changed")
+        self.assertEqual(
+            self.code(lambda: hr.transfer_state(source, target, fresh, None)),
+            "project.layout.source_changed",
+        )
 
 
 # --------------------------------------------------------------------------
@@ -406,7 +532,9 @@ class ProjectionFixture(Base):
     ``R/litai/<p>``, and a decoded-intent dict as the canonical metadata
     decoder would return it."""
 
-    def build(self, files=(".literate/a.json", "literate.project.json"), *, placed=True):
+    def build(
+        self, files=(".literate/a.json", "literate.project.json"), *, placed=True
+    ):
         self.root = self.base / "R"
         self.journal = self.base / "git" / "literate-layout-migration"
         (self.journal / "original").mkdir(parents=True)
@@ -417,8 +545,10 @@ class ProjectionFixture(Base):
         for path in files:
             original = self.journal / "original" / path
             copy = self.root / "litai" / path
-            for target, content in ((original, b"original " + path.encode()),
-                                    (copy, b"copy " + path.encode())):
+            for target, content in (
+                (original, b"original " + path.encode()),
+                (copy, b"copy " + path.encode()),
+            ):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(content)
                 os.chmod(target, 0o644)
@@ -463,8 +593,10 @@ class ProjectionTests(ProjectionFixture):
         self.assertEqual(_census(self.base), before)  # read-only
         binding = result["binding"]
         self.assertEqual(binding["case"], "L5b")
-        self.assertEqual(sorted(binding["selection"]),
-                         ["litai/.literate/a.json", "litai/literate.project.json"])
+        self.assertEqual(
+            sorted(binding["selection"]),
+            ["litai/.literate/a.json", "litai/literate.project.json"],
+        )
         retained = {row["path"] for row in result["retained"]}
         journal = {row["path"] for row in result["retained_journal"]}
         self.assertNotIn("litai/.literate/a.json", retained)
@@ -495,34 +627,57 @@ class ProjectionTests(ProjectionFixture):
 
     def test_ddbd_row_without_placed_node_on_the_transfer_route(self):
         self.build(placed=False)
-        self.assertEqual(self.refused("L5b"),
-                         "project.layout.historical_copy_node_unrecorded")
+        self.assertEqual(
+            self.refused("L5b"), "project.layout.historical_copy_node_unrecorded"
+        )
 
     def test_l5a_unjoined_file_is_unresolved(self):
-        self.build(files=("verification/current.json", "literate.project.json"),
-                   placed=False)
-        self.assertEqual(self.refused("L5a"),
-                         "project.layout.historical_source_unproven")
+        self.build(
+            files=("verification/current.json", "literate.project.json"), placed=False
+        )
+        self.assertEqual(
+            self.refused("L5a"), "project.layout.historical_source_unproven"
+        )
 
     def test_l5a_stray_conversion_record_refuses(self):
-        self.build(files=(".literate/conversion-authority.json", "literate.project.json"),
-                   placed=False)
-        self.assertEqual(self.refused("L5a"), "project.layout.source_projection_refused")
+        self.build(
+            files=(".literate/conversion-authority.json", "literate.project.json"),
+            placed=False,
+        )
+        self.assertEqual(
+            self.refused("L5a"), "project.layout.source_projection_refused"
+        )
 
     def test_l5a_content_not_recorded_to_refuses(self):
         from literate_ai.adapters import project_layout_migration as owner
 
         files = tuple(sorted(owner._GENERATED_REQUIRED_SOURCES))
         self.build(files=files, placed=False)
-        self.assertEqual(self.refused("L5a"), "project.layout.source_projection_refused")
+        self.assertEqual(
+            self.refused("L5a"), "project.layout.source_projection_refused"
+        )
 
 
 class ShapeTests(Base):
-    PLACED = {"schema": 1, "edits": {}, "plan": {}, "files": {"x": {"placed_node": [1]}},
-              "future_node": [], "future_nodes": {}, "container_node": None,
-              "journal_node": [], "identity": "i"}
-    DDBD = {"schema": 1, "edits": {}, "plan": {}, "files": {"x": {}}, "future_node": [],
-            "identity": "i"}
+    PLACED = {
+        "schema": 1,
+        "edits": {},
+        "plan": {},
+        "files": {"x": {"placed_node": [1]}},
+        "future_node": [],
+        "future_nodes": {},
+        "container_node": None,
+        "journal_node": [],
+        "identity": "i",
+    }
+    DDBD = {
+        "schema": 1,
+        "edits": {},
+        "plan": {},
+        "files": {"x": {}},
+        "future_node": [],
+        "identity": "i",
+    }
 
     @staticmethod
     def custody(schema, **extra):
@@ -530,33 +685,62 @@ class ShapeTests(Base):
 
     def test_each_case_and_negatives(self):
         c = self.custody
-        self.assertEqual(hr.classify_historical_shape(
-            self.DDBD, c(hr._FRAMEWORK_V2), None, ()), "L5a")
-        self.assertEqual(hr.classify_historical_shape(
-            self.PLACED, c(hr._FRAMEWORK_V3), None, ()), "L5b")
-        self.assertEqual(hr.classify_historical_shape(
-            self.PLACED, c(hr._FRAMEWORK_V4), None,
-            [("framework", hr._FRAMEWORK_RENEWAL_V1)]), "L4")
-        self.assertEqual(hr.classify_historical_shape(
-            self.PLACED, c(hr._FRAMEWORK_V4), c(hr._CATALOG_V2),
-            [("catalog", hr._CATALOG_RENEWAL_V2)]), "L3")
+        self.assertEqual(
+            hr.classify_historical_shape(self.DDBD, c(hr._FRAMEWORK_V2), None, ()),
+            "L5a",
+        )
+        self.assertEqual(
+            hr.classify_historical_shape(self.PLACED, c(hr._FRAMEWORK_V3), None, ()),
+            "L5b",
+        )
+        self.assertEqual(
+            hr.classify_historical_shape(
+                self.PLACED,
+                c(hr._FRAMEWORK_V4),
+                None,
+                [("framework", hr._FRAMEWORK_RENEWAL_V1)],
+            ),
+            "L4",
+        )
+        self.assertEqual(
+            hr.classify_historical_shape(
+                self.PLACED,
+                c(hr._FRAMEWORK_V4),
+                c(hr._CATALOG_V2),
+                [("catalog", hr._CATALOG_RENEWAL_V2)],
+            ),
+            "L3",
+        )
         # Separate negatives (they keep their original typed refusal):
         for intent, framework, catalog, renewals in (
             (self.PLACED, c(hr._FRAMEWORK_V2), None, ()),  # v2 with a later journal
             (self.DDBD, c(hr._FRAMEWORK_V3), None, ()),
-            (self.PLACED, c(hr._FRAMEWORK_V3),
-             c("literate-ai/project-layout-catalog-continuation-journal@3"), ()),
+            (
+                self.PLACED,
+                c(hr._FRAMEWORK_V3),
+                c("literate-ai/project-layout-catalog-continuation-journal@3"),
+                (),
+            ),
             (self.PLACED, c(hr._FRAMEWORK_V4), c(hr._CATALOG_V2), ()),  # no renewal
-            (self.PLACED, c(hr._FRAMEWORK_V4), None,
-             [("framework", hr._FRAMEWORK_RENEWAL_V1)] * 2),
+            (
+                self.PLACED,
+                c(hr._FRAMEWORK_V4),
+                None,
+                [("framework", hr._FRAMEWORK_RENEWAL_V1)] * 2,
+            ),
             (self.PLACED, c(hr._FRAMEWORK_V3, bound=True), None, ()),
             (self.PLACED, c(hr._FRAMEWORK_V3, rolled_back=True), None, ()),
-            (self.PLACED, c("literate-ai/project-layout-framework-authority-journal@1"),
-             None, ()),
+            (
+                self.PLACED,
+                c("literate-ai/project-layout-framework-authority-journal@1"),
+                None,
+                (),
+            ),
         ):
             with self.subTest(framework=framework, catalog=catalog, renewals=renewals):
-                self.assertIsNone(hr.classify_historical_shape(
-                    intent, framework, catalog, renewals))
+                self.assertIsNone(
+                    hr.classify_historical_shape(intent, framework, catalog, renewals)
+                )
 
     def test_route_reraises_the_original_refusal(self):
         original = ProjectLayoutPlanError("legacy_ladder_unproven", "refused")
@@ -565,8 +749,15 @@ class ShapeTests(Base):
             journal = self.base / "absent"
 
         with self.assertRaises(ProjectLayoutPlanError) as raised:
-            hr.historical_route(self.base, Coordination(), "sha256:" + "a" * 64,
-                                self.custody(hr._FRAMEWORK_V2), None, (), original)
+            hr.historical_route(
+                self.base,
+                Coordination(),
+                "sha256:" + "a" * 64,
+                self.custody(hr._FRAMEWORK_V2),
+                None,
+                (),
+                original,
+            )
         self.assertIs(raised.exception, original)
 
 
@@ -574,12 +765,16 @@ class RefusalTests(Base):
     def test_every_unresolved_item_is_a_typed_refusal(self):
         for item in hr.UNRESOLVED:
             with self.subTest(item=item):
-                self.assertEqual(self.code(lambda item=item: hr.refuse_unresolved(item)),
-                                 "project.layout." + item)
+                self.assertEqual(
+                    self.code(lambda item=item: hr.refuse_unresolved(item)),
+                    "project.layout." + item,
+                )
 
     def test_unverified_fact_refuses(self):
-        self.assertEqual(self.code(lambda: hr.require_fact("not-a-recorded-fact")),
-                         "project.layout.historical_fact_unverified")
+        self.assertEqual(
+            self.code(lambda: hr.require_fact("not-a-recorded-fact")),
+            "project.layout.historical_fact_unverified",
+        )
 
     def test_sentinel_is_gone(self):
         self.assertNotIn("historical_recovery_not_integrated", hr.UNRESOLVED)
@@ -598,16 +793,26 @@ class QRuleTests(ProjectionFixture):
         self.assertEqual(hr.q_problems(self.root, self.journal, planned), [])
         (self.root / "litai/.literate/framework-recovery-d0").mkdir()
         self.assertEqual(
-            hr.q_problems(self.root, self.journal, planned,
-                          {"litai/.literate": ["framework-recovery-d0"]}), [])
+            hr.q_problems(
+                self.root,
+                self.journal,
+                planned,
+                {"litai/.literate": ["framework-recovery-d0"]},
+            ),
+            [],
+        )
 
     def test_foreign_extra_child_refuses(self):
         planned = self.planned()
         (self.root / "litai/.literate/foreign").write_text("x")
-        self.assertIn("foreign child litai/.literate/foreign",
-                      hr.q_problems(self.root, self.journal, planned))
-        self.assertEqual(self.code(lambda: hr.require_q(self.root, self.journal, planned)),
-                         "project.layout.retained_member_changed")
+        self.assertIn(
+            "foreign child litai/.literate/foreign",
+            hr.q_problems(self.root, self.journal, planned),
+        )
+        self.assertEqual(
+            self.code(lambda: hr.require_q(self.root, self.journal, planned)),
+            "project.layout.retained_member_changed",
+        )
 
     def test_governed_name_may_leave_protected_may_not(self):
         planned = self.planned()
@@ -637,13 +842,21 @@ class DriverFixture(Base):
         self.udir.mkdir(parents=True, mode=0o700)
         for path in (self.base / "S", self.base / "S/key", self.udir):
             os.chmod(path, 0o700)
-        self.binding = {"project_key": "key", "U": "urn:u", "root_node": [1],
-                        "git_admin_node": [2]}
+        self.binding = {
+            "project_key": "key",
+            "U": "urn:u",
+            "root_node": [1],
+            "git_admin_node": [2],
+        }
 
     def attempt(self):
         attempt, preserved = hr._attempt_for(
-            self.udir, self.binding,
-            lambda n: hr.Coordinates(self.root, self.git, hr.attempt_digest("urn:u", n)))
+            self.udir,
+            self.binding,
+            lambda n: hr.Coordinates(
+                self.root, self.git, hr.attempt_digest("urn:u", n)
+            ),
+        )
         attempt.directory.mkdir(mode=0o700, exist_ok=True)
         return attempt, preserved
 
@@ -656,8 +869,12 @@ class AttemptTests(DriverFixture):
         for owner in ("framework", "metadata"):
             path = attempt.coordinates.progress(owner)
             self.assertTrue((path / "intent.json").is_file())
-            hr.verify_object(hr.read_anchor(attempt.directory, attempt.anchor_name(
-                f"progress-{owner}")), path)
+            hr.verify_object(
+                hr.read_anchor(
+                    attempt.directory, attempt.anchor_name(f"progress-{owner}")
+                ),
+                path,
+            )
         self.assertTrue(attempt.coordinates.held.is_dir())
         again, _ = self.attempt()
         self.assertEqual(again.number, 0)  # opened: resumed, never re-created
@@ -668,8 +885,10 @@ class AttemptTests(DriverFixture):
         census = _census(first.coordinates.progress("framework"))
         second, preserved = self.attempt()
         self.assertEqual((second.number, preserved), (1, [0]))
-        self.assertNotEqual(second.coordinates.progress("framework"),
-                            first.coordinates.progress("framework"))
+        self.assertNotEqual(
+            second.coordinates.progress("framework"),
+            first.coordinates.progress("framework"),
+        )
         self.assertEqual(_census(first.coordinates.progress("framework")), census)
         names = hr._created_names(self.root, self.udir, self.binding, ["framework"])
         self.assertEqual(len(names["litai/.literate"]), 2)
@@ -683,15 +902,17 @@ class AttemptTests(DriverFixture):
         sibling.write_bytes(intent.read_bytes())
         os.chmod(sibling, 0o600)
         os.replace(sibling, intent)
-        self.assertEqual(self.code(lambda: hr._open_attempt(attempt, ["framework",
-                                                                       "metadata"])),
-                         "project.layout.anchor_object_changed")
+        self.assertEqual(
+            self.code(lambda: hr._open_attempt(attempt, ["framework", "metadata"])),
+            "project.layout.anchor_object_changed",
+        )
 
     def test_attempts_exhausted(self):
-        for number in range(hr.MAX_ATTEMPTS):
+        for _number in range(hr.MAX_ATTEMPTS):
             hr.allocate_attempt(self.udir, self.binding)
-        self.assertEqual(self.code(self.attempt),
-                         "project.layout.recovery_attempts_exhausted")
+        self.assertEqual(
+            self.code(self.attempt), "project.layout.recovery_attempts_exhausted"
+        )
 
 
 class TerminalTests(DriverFixture):
@@ -735,14 +956,16 @@ class TerminalTests(DriverFixture):
         journal = Path("framework-placement-z")
         hr.record_terminal(attempt, "framework", journal)
         leaf = attempt.coordinates.progress("framework") / hr._terminal_name(
-            "framework", journal)
+            "framework", journal
+        )
         sibling = leaf.with_name("x.tmp")
         sibling.write_bytes(leaf.read_bytes())
         os.chmod(sibling, 0o600)
         os.replace(sibling, leaf)
-        self.assertEqual(self.code(lambda: hr.verify_terminal(attempt, "framework",
-                                                              journal)),
-                         "project.layout.anchor_object_changed")
+        self.assertEqual(
+            self.code(lambda: hr.verify_terminal(attempt, "framework", journal)),
+            "project.layout.anchor_object_changed",
+        )
 
     def test_scope_redirects_owner_markers(self):
         from literate_ai.adapters import project_layout_historical_scope as scope
@@ -776,8 +999,9 @@ class TransferEffectTests(DriverFixture):
         self.assertFalse(source.exists())
         info = os.lstat(target)
         self.assertEqual([info.st_dev, info.st_ino, info.st_mode], fresh["node"])
-        self.assertEqual(hr._transfer(attempt, 0, source, target, fresh, lambda: None),
-                         post)  # resume after done
+        self.assertEqual(
+            hr._transfer(attempt, 0, source, target, fresh, lambda: None), post
+        )  # resume after done
 
     def test_crash_after_rename_before_done_resumes(self):
         attempt, source, target, fresh = self.opened_with_copy()
@@ -789,7 +1013,9 @@ class TransferEffectTests(DriverFixture):
             original(src, dst, **kwargs)
             raise OSError("crash after rename")
 
-        exclusive_directory.move_file_between_owned_parents_exclusive = rename_then_crash
+        exclusive_directory.move_file_between_owned_parents_exclusive = (
+            rename_then_crash
+        )
         try:
             with self.assertRaises(OSError):
                 hr._transfer(attempt, 0, source, target, fresh, lambda: None)
@@ -824,10 +1050,15 @@ class TransferEffectTests(DriverFixture):
         _prepare, done = hr._move_names("transfer", 0)
         done_bytes = (attempt.directory / done).read_bytes()
         post = hr._transfer(attempt, 0, source, target, fresh, lambda: None)
-        self.assertEqual((attempt.directory / done).read_bytes(), done_bytes)  # never re-signed
-        self.assertEqual(hr.read_anchor(attempt.directory, "transfer-0.facts.json")["post"],
-                         post)
-        self.assertEqual(hr._transfer(attempt, 0, source, target, fresh, lambda: None), post)
+        self.assertEqual(
+            (attempt.directory / done).read_bytes(), done_bytes
+        )  # never re-signed
+        self.assertEqual(
+            hr.read_anchor(attempt.directory, "transfer-0.facts.json")["post"], post
+        )
+        self.assertEqual(
+            hr._transfer(attempt, 0, source, target, fresh, lambda: None), post
+        )
 
     def test_crash_between_done_and_facts_tamper_negatives(self):
         _prepare, done = hr._move_names("transfer", 0)
@@ -845,9 +1076,12 @@ class TransferEffectTests(DriverFixture):
         attempt, source, target, fresh = self.crash_after_done()
         self.replace_same_bytes(target)
         before = _census(self.base)
-        self.assertEqual(self.code(lambda: hr._transfer(attempt, 0, source, target,
-                                                        fresh, lambda: None)),
-                         "project.layout.anchor_coordinate_lost")
+        self.assertEqual(
+            self.code(
+                lambda: hr._transfer(attempt, 0, source, target, fresh, lambda: None)
+            ),
+            "project.layout.anchor_coordinate_lost",
+        )
         self.assertEqual(_census(self.base), before)
         self.assertFalse((attempt.directory / "transfer-0.facts.json").exists())
 
@@ -855,24 +1089,33 @@ class TransferEffectTests(DriverFixture):
         attempt, source, target, fresh = self.crash_after_done()
         target.unlink()
         before = _census(self.base)
-        self.assertEqual(self.code(lambda: hr._transfer(attempt, 0, source, target,
-                                                        fresh, lambda: None)),
-                         "project.layout.anchor_coordinate_lost")
+        self.assertEqual(
+            self.code(
+                lambda: hr._transfer(attempt, 0, source, target, fresh, lambda: None)
+            ),
+            "project.layout.anchor_coordinate_lost",
+        )
         self.assertEqual(_census(self.base), before)
 
     def test_changed_member_after_done_refuses_and_mismatched_facts_refuse(self):
         attempt, source, target, fresh = self.crash_after_done()
         os.chmod(target, 0o600)  # beyond ctime: refused, facts never published
-        self.assertEqual(self.code(lambda: hr._transfer(attempt, 0, source, target,
-                                                        fresh, lambda: None)),
-                         "project.layout.source_changed")
+        self.assertEqual(
+            self.code(
+                lambda: hr._transfer(attempt, 0, source, target, fresh, lambda: None)
+            ),
+            "project.layout.source_changed",
+        )
         self.assertFalse((attempt.directory / "transfer-0.facts.json").exists())
         os.chmod(target, 0o644)
         hr._transfer(attempt, 0, source, target, fresh, lambda: None)
         os.utime(target, ns=(5, 5))  # facts present, live member mismatched
-        self.assertEqual(self.code(lambda: hr._transfer(attempt, 0, source, target,
-                                                        fresh, lambda: None)),
-                         "project.layout.source_changed")
+        self.assertEqual(
+            self.code(
+                lambda: hr._transfer(attempt, 0, source, target, fresh, lambda: None)
+            ),
+            "project.layout.source_changed",
+        )
 
     @staticmethod
     def replace_same_bytes(path):
@@ -885,9 +1128,12 @@ class TransferEffectTests(DriverFixture):
         attempt, source, target, fresh = self.opened_with_copy()
         os.utime(source, ns=(5, 5))
         before = _census(self.base)
-        self.assertEqual(self.code(lambda: hr._transfer(attempt, 0, source, target,
-                                                        fresh, lambda: None)),
-                         "project.layout.source_changed")
+        self.assertEqual(
+            self.code(
+                lambda: hr._transfer(attempt, 0, source, target, fresh, lambda: None)
+            ),
+            "project.layout.source_changed",
+        )
         self.assertEqual(_census(self.base), before)
 
     def test_held_membership_detects_foreign_and_replaced_members(self):
@@ -928,18 +1174,20 @@ class FreshSelectionTests(ProjectionFixture):
         planned = self.project()
         self.restore()
         os.utime(self.root / "litai/.literate/a.json", ns=(7, 7))
-        self.assertEqual(self.code(lambda: hr._fresh_selection(self.root, self.intent,
-                                                               planned)),
-                         "project.layout.source_changed")
+        self.assertEqual(
+            self.code(lambda: hr._fresh_selection(self.root, self.intent, planned)),
+            "project.layout.source_changed",
+        )
 
     def test_restored_original_changed_refuses(self):
         self.build()
         planned = self.project()
         self.restore()
         self.replace_same_bytes(self.root / ".literate/a.json")
-        self.assertEqual(self.code(lambda: hr._fresh_selection(self.root, self.intent,
-                                                               planned)),
-                         "project.layout.source_changed")
+        self.assertEqual(
+            self.code(lambda: hr._fresh_selection(self.root, self.intent, planned)),
+            "project.layout.source_changed",
+        )
 
 
 class AnchorStateTests(DriverFixture):
@@ -955,12 +1203,17 @@ class AnchorStateTests(DriverFixture):
         state_root.mkdir(mode=0o700)
         environment = {"LITAI_STATE_DIR": str(state_root), "HOME": str(self.base)}
         coordination = self._Coordination(self.git)
-        self.assertIsNone(hr.historical_anchor_state(self.root, coordination, environment))
+        self.assertIsNone(
+            hr.historical_anchor_state(self.root, coordination, environment)
+        )
         coordination.scope = "no-git"
-        self.assertIsNone(hr.historical_anchor_state(self.root, coordination, environment))
-        self.assertEqual(self.code(lambda: hr._key_directory(self.root, coordination,
-                                                             environment)),
-                         "project.layout.historical_coordination_scope")
+        self.assertIsNone(
+            hr.historical_anchor_state(self.root, coordination, environment)
+        )
+        self.assertEqual(
+            self.code(lambda: hr._key_directory(self.root, coordination, environment)),
+            "project.layout.historical_coordination_scope",
+        )
 
     def test_active_then_protecting(self):
         state_root = self.base / "state"
@@ -974,11 +1227,14 @@ class AnchorStateTests(DriverFixture):
         orphan = {**body, "update_plan_identity": canonical_identity(body).uri}
         udir = key / hr.plan_digest(orphan["update_plan_identity"])
         hr.create_anchor_suffix(anchor_root.parent, udir)
-        hr._write_planned(udir, {"schema": hr.PLANNED_SCHEMA, "orphan": orphan,
-                                 "projection": {}})
+        hr._write_planned(
+            udir, {"schema": hr.PLANNED_SCHEMA, "orphan": orphan, "projection": {}}
+        )
         state = hr.historical_anchor_state(self.root, coordination, environment)
         self.assertEqual(state["active"]["planned"]["orphan"], orphan)
-        hr._write_exclusive(udir, hr.COMPLETE_NAME, {"U": orphan["update_plan_identity"]})
+        hr._write_exclusive(
+            udir, hr.COMPLETE_NAME, {"U": orphan["update_plan_identity"]}
+        )
         state = hr.historical_anchor_state(self.root, coordination, environment)
         self.assertIsNone(state["active"])
         self.assertEqual(len(state["protecting"]), 1)
@@ -1015,30 +1271,49 @@ class ProtectingFixture(ProjectionFixture):
         os.chmod(self.state, 0o700)
         self.environment = {"LITAI_STATE_DIR": str(self.state), "HOME": str(self.base)}
         self.coordination = self._Coordination(self.git)
-        body = {"schema": "x", "reason": "historical", "chain": [["metadata", "m"]],
-                "recoveries": [{"owner": "metadata"}],
-                "compatibility": projection["binding"]}
+        body = {
+            "schema": "x",
+            "reason": "historical",
+            "chain": [["metadata", "m"]],
+            "recoveries": [{"owner": "metadata"}],
+            "compatibility": projection["binding"],
+        }
         self.U = canonical_identity(body).uri
         orphan = {**body, "update_plan_identity": self.U}
-        anchor_root, _git, key = hr._key_directory(self.root, self.coordination,
-                                                   self.environment)
+        anchor_root, _git, key = hr._key_directory(
+            self.root, self.coordination, self.environment
+        )
         self.udir = key / hr.plan_digest(self.U)
         hr.create_anchor_suffix(anchor_root.parent, self.udir)
-        hr._write_planned(self.udir, {"schema": hr.PLANNED_SCHEMA, "orphan": orphan,
-                                      "projection": projection})
-        binding = {"project_key": key.name, "U": self.U,
-                   "root_node": list(hr._node_at(self.root)),
-                   "git_admin_node": list(hr._node_at(self.git))}
+        hr._write_planned(
+            self.udir,
+            {"schema": hr.PLANNED_SCHEMA, "orphan": orphan, "projection": projection},
+        )
+        binding = {
+            "project_key": key.name,
+            "U": self.U,
+            "root_node": list(hr._node_at(self.root)),
+            "git_admin_node": list(hr._node_at(self.git)),
+        }
         attempt, _ = hr._attempt_for(
-            self.udir, binding,
-            lambda n: hr.Coordinates(self.root, self.git, hr.attempt_digest(self.U, n)))
+            self.udir,
+            binding,
+            lambda n: hr.Coordinates(self.root, self.git, hr.attempt_digest(self.U, n)),
+        )
         hr._open_attempt(attempt, ["metadata"])
         self.attempt = attempt
-        for index, (path, row) in enumerate(sorted(projection["binding"]["selection"].items())):
-            target = attempt.coordinates.held / "copies" / Path(path).relative_to("litai")
+        for index, (path, row) in enumerate(
+            sorted(projection["binding"]["selection"].items())
+        ):
+            target = (
+                attempt.coordinates.held / "copies" / Path(path).relative_to("litai")
+            )
             hr._transfer(attempt, index, self.root / path, target, row, lambda: None)
-        hr._write_exclusive(self.udir, hr.COMPLETE_NAME, {
-            "schema": hr.COMPLETE_SCHEMA, **binding, "n": attempt.number})
+        hr._write_exclusive(
+            self.udir,
+            hr.COMPLETE_NAME,
+            {"schema": hr.COMPLETE_SCHEMA, **binding, "n": attempt.number},
+        )
         self.V = "urn:example:v-plan"
 
     def retention(self):
@@ -1058,17 +1333,22 @@ class ProtectedRetentionTests(ProtectingFixture):
         before = _census(self.base)
         self.hp.revalidate(retention)
         self.hp.rows_unchanged(retention)
-        self.assertEqual(self.hp.classify(retention)["classification"],
-                         "legacy-protected-retention")
+        self.assertEqual(
+            self.hp.classify(retention)["classification"], "legacy-protected-retention"
+        )
         self.assertEqual(_census(self.base), before)  # read-only
 
     def test_foreign_extra_child_refuses_unless_v_proves_it(self):
         retention = self.retention()
         (self.root / "litai/.literate/foreign").mkdir()
-        self.assertEqual(self.refused(lambda: self.hp.revalidate(retention)),
-                         "project.layout.retained_member_changed")
-        self.assertEqual(self.refused(lambda: self.hp.classify(retention)),
-                         "project.layout.retained_member_changed")
+        self.assertEqual(
+            self.refused(lambda: self.hp.revalidate(retention)),
+            "project.layout.retained_member_changed",
+        )
+        self.assertEqual(
+            self.refused(lambda: self.hp.classify(retention)),
+            "project.layout.retained_member_changed",
+        )
         self.hp.revalidate(retention, {"litai/.literate": ["foreign"]})
         self.hp.rows_unchanged(retention)  # I3 rows: a new child is not a row change
 
@@ -1077,28 +1357,37 @@ class ProtectedRetentionTests(ProtectingFixture):
         self.replace_same_bytes(self.journal / "intent.json")
         for check in (self.hp.revalidate, self.hp.rows_unchanged, self.hp.classify):
             with self.subTest(check=check.__name__):
-                self.assertEqual(self.refused(lambda check=check: check(retention)),
-                                 "project.layout.retained_member_changed")
+                self.assertEqual(
+                    self.refused(lambda check=check: check(retention)),
+                    "project.layout.retained_member_changed",
+                )
 
     def test_singleton_must_be_exactly_q(self):
         retention = self.retention()
         (self.journal / "planted").write_text("x")
-        self.assertEqual(self.refused(lambda: self.hp.revalidate(retention)),
-                         "project.layout.retained_member_changed")
-        self.assertFalse(self.hp.excluded(retention, "git-admin",
-                                          "literate-layout-migration"))
+        self.assertEqual(
+            self.refused(lambda: self.hp.revalidate(retention)),
+            "project.layout.retained_member_changed",
+        )
+        self.assertFalse(
+            self.hp.excluded(retention, "git-admin", "literate-layout-migration")
+        )
 
     def test_anchored_candidate_replacement_refuses(self):
         retention = self.retention()
         held = self.attempt.coordinates.held
         os.rename(held, held.with_name(held.name + ".old"))
         held.mkdir(mode=0o700)
-        self.assertEqual(self.refused(lambda: self.hp.revalidate(retention)),
-                         "project.layout.retained_member_changed")
+        self.assertEqual(
+            self.refused(lambda: self.hp.revalidate(retention)),
+            "project.layout.retained_member_changed",
+        )
 
     def test_vanished_protection_refuses_typed(self):
-        self.assertEqual(self.code(lambda: self.hp.rows_unchanged(None)),
-                         "project.layout.recovery_unanchored")
+        self.assertEqual(
+            self.code(lambda: self.hp.rows_unchanged(None)),
+            "project.layout.recovery_unanchored",
+        )
 
     def test_u_anchor_tamper_refuses(self):
         planned = self.udir / hr.PLANNED_NAME
@@ -1111,33 +1400,46 @@ class DiscoveryExclusionTests(ProtectingFixture):
 
     def test_exact_rows_and_anchored_candidates_are_excluded(self):
         retention = self.retention()
-        self.assertTrue(self.hp.excluded(retention, "root",
-                                         "litai/.literate/framework-placement-x"))
-        self.assertTrue(self.hp.excluded(retention, "git-admin",
-                                         "literate-layout-migration"))
-        self.assertTrue(self.hp.excluded(retention, "git-admin",
-                                         "literate-layout-migration/intent.json"))
-        self.assertTrue(self.hp.excluded(retention, "git-admin",
-                                         self.attempt.coordinates.held.name))
+        self.assertTrue(
+            self.hp.excluded(retention, "root", "litai/.literate/framework-placement-x")
+        )
+        self.assertTrue(
+            self.hp.excluded(retention, "git-admin", "literate-layout-migration")
+        )
+        self.assertTrue(
+            self.hp.excluded(
+                retention, "git-admin", "literate-layout-migration/intent.json"
+            )
+        )
+        self.assertTrue(
+            self.hp.excluded(retention, "git-admin", self.attempt.coordinates.held.name)
+        )
         self.assertFalse(self.hp.excluded(None, "root", "litai"))
 
     def test_partial_match_and_same_name_are_discovered(self):
         retention = self.retention()
         journal = self.root / "litai/.literate/framework-placement-x"
         (journal / "planted").write_text("x")  # child list (and ctime) differ
-        self.assertFalse(self.hp.excluded(retention, "root",
-                                          "litai/.literate/framework-placement-x"))
+        self.assertFalse(
+            self.hp.excluded(retention, "root", "litai/.literate/framework-placement-x")
+        )
         (journal / "planted").unlink()
         os.rename(journal, journal.with_name("moved"))
         journal.mkdir()  # same name, new node
-        self.assertFalse(self.hp.excluded(retention, "root",
-                                          "litai/.literate/framework-placement-x"))
+        self.assertFalse(
+            self.hp.excluded(retention, "root", "litai/.literate/framework-placement-x")
+        )
         self.replace_same_bytes(self.journal / "intent.json")
-        self.assertFalse(self.hp.excluded(retention, "git-admin",
-                                          "literate-layout-migration/intent.json"))
+        self.assertFalse(
+            self.hp.excluded(
+                retention, "git-admin", "literate-layout-migration/intent.json"
+            )
+        )
         self.assertFalse(self.hp.excluded(retention, "root", "litai/.literate/absent"))
-        self.assertEqual(self.code(lambda: self.hp.excluded(retention, "root", "../x")),
-                         "project.layout.coordinate_invalid")
+        self.assertEqual(
+            self.code(lambda: self.hp.excluded(retention, "root", "../x")),
+            "project.layout.coordinate_invalid",
+        )
 
 
 class PlacementDisjointnessTests(ProtectingFixture):
@@ -1148,7 +1450,8 @@ class PlacementDisjointnessTests(ProtectingFixture):
         self.assertEqual(self.hp.effect_problems(retention, "litai/src/new.py"), [])
         self.assertEqual(self.hp.effect_problems(retention, "litai", share=True), [])
         self.assertEqual(
-            self.hp.effect_problems(retention, "litai/.literate", share=True), [])
+            self.hp.effect_problems(retention, "litai/.literate", share=True), []
+        )
         cases = {
             "litai/.literate/framework-placement-x": False,  # a Q member
             "litai": False,  # Q-ancestor not declared shared; Q below it
@@ -1160,26 +1463,35 @@ class PlacementDisjointnessTests(ProtectingFixture):
             with self.subTest(target=target):
                 self.assertTrue(self.hp.effect_problems(retention, target, share=share))
                 self.assertEqual(
-                    self.refused(lambda t=target, s=share: self.hp.require_effect(
-                        retention, t, share=s)),
-                    "project.layout.retained_target_conflict")
+                    self.refused(
+                        lambda t=target, s=share: self.hp.require_effect(
+                            retention, t, share=s
+                        )
+                    ),
+                    "project.layout.retained_target_conflict",
+                )
 
     def test_child_set_rule_runs_before_the_effect(self):
         retention = self.retention()
         (self.root / "litai/foreign").write_text("x")
         self.assertEqual(
             self.refused(lambda: self.hp.require_effect(retention, "litai/src/new.py")),
-            "project.layout.retained_member_changed")
-        self.hp.require_effect(retention, "litai/src/new.py",
-                               v_created={"litai": ["foreign"]})
+            "project.layout.retained_member_changed",
+        )
+        self.hp.require_effect(
+            retention, "litai/src/new.py", v_created={"litai": ["foreign"]}
+        )
 
     def test_q_tamper_during_v_refuses_the_next_effect(self):
         retention = self.retention()
         self.hp.require_effect(retention, "litai/src/new.py")
         os.chmod(self.journal / "intent.json", 0o600)
         self.assertEqual(
-            self.refused(lambda: self.hp.require_effect(retention, "litai/src/other.py")),
-            "project.layout.retained_member_changed")
+            self.refused(
+                lambda: self.hp.require_effect(retention, "litai/src/other.py")
+            ),
+            "project.layout.retained_member_changed",
+        )
 
     def test_v_journal_coordinate_is_derived_and_disjoint(self):
         retention = self.retention()
@@ -1187,8 +1499,14 @@ class PlacementDisjointnessTests(ProtectingFixture):
         self.assertEqual(path, self.hp.v_journal_coordinate(retention, self.V))
         self.assertEqual(path.parent, self.git)
         self.assertTrue(path.name.startswith("literate-layout-migration-"))
-        self.assertNotIn(path, {self.journal, self.attempt.coordinates.held,
-                                self.attempt.coordinates.progress("metadata")})
+        self.assertNotIn(
+            path,
+            {
+                self.journal,
+                self.attempt.coordinates.held,
+                self.attempt.coordinates.progress("metadata"),
+            },
+        )
         self.assertNotEqual(path, self.hp.v_journal_coordinate(retention, "urn:other"))
 
 
@@ -1200,8 +1518,9 @@ class VHistoryTests(ProtectingFixture):
         self.assertEqual(list(hr._node_at(history)), node[:2])
         self.assertEqual(self.hp.prepare_v_history(retention, self.V), node)
         self.assertEqual(self.hp.v_history_node(retention, self.V), node)
-        protects = hr.read_anchor(self.hp.v_directory(retention, self.V),
-                                  self.hp.PROTECTS_NAME)
+        protects = hr.read_anchor(
+            self.hp.v_directory(retention, self.V), self.hp.PROTECTS_NAME
+        )
         self.assertEqual(protects["protects"], retention.binding())
 
     def test_crash_after_prepare_and_after_publish_resume(self):
@@ -1223,7 +1542,8 @@ class VHistoryTests(ProtectingFixture):
         (self.root / "litai/.literate/history").mkdir()
         self.assertEqual(
             self.code(lambda: self.hp.prepare_v_history(retention, self.V)),
-            "project.layout.historical_archival_refused")
+            "project.layout.historical_archival_refused",
+        )
 
 
 class ArchivalTests(ProtectingFixture):
@@ -1232,8 +1552,13 @@ class ArchivalTests(ProtectingFixture):
     exactly its anchored Q (§7.5 as clarified): a CLEAN state."""
 
     def archive(self, node, committed=True):
-        return hr.archive_historical(self.root, self.coordination, v_committed=committed,
-                                     v_history_node=node, environment=self.environment)
+        return hr.archive_historical(
+            self.root,
+            self.coordination,
+            v_committed=committed,
+            v_history_node=node,
+            environment=self.environment,
+        )
 
     def test_archives_and_proves_git_admin_retention(self):
         retention = self.retention()
@@ -1245,8 +1570,9 @@ class ArchivalTests(ProtectingFixture):
         result = self.archive(node)
         self.assertEqual(result["retained"]["location"], "git-admin")
         self.assertEqual(result["retained"]["retained"], str(self.journal))
-        self.assertEqual(sorted(row["kind"] for row in result["archived"]),
-                         ["held", "metadata"])
+        self.assertEqual(
+            sorted(row["kind"] for row in result["archived"]), ["held", "metadata"]
+        )
         self.assertEqual(hr._node_at(coordinates.archived("held")), held_node)
         self.assertEqual(hr._node_at(coordinates.archived("metadata")), metadata_node)
         self.assertIsNone(hr._node_at(coordinates.held))
@@ -1270,27 +1596,37 @@ class ArchivalTests(ProtectingFixture):
 
     def test_refusals_write_nothing_and_leave_h_in_place(self):
         node = self.hp.prepare_v_history(self.retention(), self.V)
-        self.assertEqual(self.refused(lambda: self.archive(node, committed=False)),
-                         "project.layout.historical_archival_premature")
-        self.assertEqual(self.refused(lambda: self.archive([0, 0])),
-                         "project.layout.historical_archival_refused")
+        self.assertEqual(
+            self.refused(lambda: self.archive(node, committed=False)),
+            "project.layout.historical_archival_premature",
+        )
+        self.assertEqual(
+            self.refused(lambda: self.archive([0, 0])),
+            "project.layout.historical_archival_refused",
+        )
         (self.attempt.coordinates.held / "planted").write_text("x")
-        self.assertEqual(self.refused(lambda: self.archive(node)),
-                         "project.layout.historical_archival_refused")
+        self.assertEqual(
+            self.refused(lambda: self.archive(node)),
+            "project.layout.historical_archival_refused",
+        )
         self.assertTrue(self.attempt.coordinates.held.is_dir())
 
     def test_q_row_change_refuses_archival(self):
         node = self.hp.prepare_v_history(self.retention(), self.V)
         self.replace_same_bytes(self.journal / "intent.json")
-        self.assertEqual(self.refused(lambda: self.archive(node)),
-                         "project.layout.retained_member_changed")
+        self.assertEqual(
+            self.refused(lambda: self.archive(node)),
+            "project.layout.retained_member_changed",
+        )
 
     def test_retained_journal_changed_after_archival_refuses(self):
         node = self.hp.prepare_v_history(self.retention(), self.V)
         self.archive(node)
         (self.journal / "planted").write_text("x")  # foreign top-level child
-        self.assertEqual(self.refused(lambda: self.archive(node)),
-                         "project.layout.retained_member_changed")
+        self.assertEqual(
+            self.refused(lambda: self.archive(node)),
+            "project.layout.retained_member_changed",
+        )
 
     def test_root_visible_retention_is_never_clean(self):
         from dataclasses import replace
@@ -1298,24 +1634,39 @@ class ArchivalTests(ProtectingFixture):
         retention = self.retention()
         visible = self.root / ".literate-layout-migration"
         moved = replace(retention, git_admin=self.root, journal=visible)
-        self.assertEqual(self.code(lambda: self.hp.require_git_admin_retention(moved)),
-                         "project.layout.historical_journal_root_visible")
-        nested = replace(retention, git_admin=self.root / "admin",
-                         journal=self.root / "admin" / self.journal.name)
-        self.assertEqual(self.code(lambda: self.hp.require_git_admin_retention(nested)),
-                         "project.layout.historical_journal_root_visible")
+        self.assertEqual(
+            self.code(lambda: self.hp.require_git_admin_retention(moved)),
+            "project.layout.historical_journal_root_visible",
+        )
+        nested = replace(
+            retention,
+            git_admin=self.root / "admin",
+            journal=self.root / "admin" / self.journal.name,
+        )
+        self.assertEqual(
+            self.code(lambda: self.hp.require_git_admin_retention(nested)),
+            "project.layout.historical_journal_root_visible",
+        )
         stray = replace(retention, journal=self.git / "sub" / self.journal.name)
-        self.assertEqual(self.code(lambda: self.hp.require_git_admin_retention(stray)),
-                         "project.layout.historical_journal_root_visible")
+        self.assertEqual(
+            self.code(lambda: self.hp.require_git_admin_retention(stray)),
+            "project.layout.historical_journal_root_visible",
+        )
         # Under the root's OWN .git administration directory the location is
         # admissible; the journal must still be exactly its anchored Q.
         (self.root / ".git").mkdir()
-        dotgit = replace(retention, git_admin=self.root / ".git",
-                         journal=self.root / ".git" / self.journal.name)
-        self.assertEqual(self.code(lambda: self.hp.require_git_admin_retention(dotgit)),
-                         "project.layout.retained_member_changed")
-        self.assertEqual(self.hp.require_git_admin_retention(retention)["location"],
-                         "git-admin")
+        dotgit = replace(
+            retention,
+            git_admin=self.root / ".git",
+            journal=self.root / ".git" / self.journal.name,
+        )
+        self.assertEqual(
+            self.code(lambda: self.hp.require_git_admin_retention(dotgit)),
+            "project.layout.retained_member_changed",
+        )
+        self.assertEqual(
+            self.hp.require_git_admin_retention(retention)["location"], "git-admin"
+        )
 
     def test_later_v_inherits_history_and_stays_clean(self):
         retention = self.retention()
@@ -1336,16 +1687,22 @@ class ArchivalTests(ProtectingFixture):
 class AnchorLifetimeTests(ProtectingFixture):
     def test_never_retired_while_q_exists(self):
         retention = self.retention()
-        self.assertEqual(self.refused(lambda: self.hp.retirement_refusal(retention)),
-                         "project.layout.anchor_retirement_refused")
+        self.assertEqual(
+            self.refused(lambda: self.hp.retirement_refusal(retention)),
+            "project.layout.anchor_retirement_refused",
+        )
         self.assertTrue((self.udir / hr.COMPLETE_NAME).is_file())
 
     def test_protection_survives_v(self):
         retention = self.retention()
         node = self.hp.prepare_v_history(retention, self.V)
         hr.archive_historical(
-            self.root, self.coordination, v_committed=True, v_history_node=node,
-            environment=self.environment)
+            self.root,
+            self.coordination,
+            v_committed=True,
+            v_history_node=node,
+            environment=self.environment,
+        )
         again = self.retention()  # U's anchors still exist and validate after V
         self.assertEqual(again.binding(), retention.binding())
         self.hp.rows_unchanged(again)
@@ -1362,10 +1719,14 @@ class _Scoped:
         from literate_ai.adapters import project_layout_migration as migration
 
         stack = ExitStack()
-        stack.enter_context(mock.patch.object(
-            migration, "layout_coordination", lambda root: self.coordination))
-        stack.enter_context(mock.patch.dict(
-            os.environ, {"LITAI_STATE_DIR": str(self.state)}))
+        stack.enter_context(
+            mock.patch.object(
+                migration, "layout_coordination", lambda root: self.coordination
+            )
+        )
+        stack.enter_context(
+            mock.patch.dict(os.environ, {"LITAI_STATE_DIR": str(self.state)})
+        )
         return stack
 
 
@@ -1383,7 +1744,9 @@ class ComposerProtectionTests(_Scoped, ProtectingFixture):
             self.assertEqual(_census(self.base), before)  # read-only
             self.assertEqual(retention.binding(), self.retention().binding())
             os.chmod(self.journal / "intent.json", 0o600)
-            code = self.refused(lambda: migration._protected_retention_selection(self.root))
+            code = self.refused(
+                lambda: migration._protected_retention_selection(self.root)
+            )
             self.assertEqual(code, "project.layout.retained_member_changed")
 
     def test_metadata_apply_binds_the_protection_before_any_write(self):
@@ -1391,18 +1754,27 @@ class ComposerProtectionTests(_Scoped, ProtectingFixture):
 
         binding = self.retention().binding()
         with self.scoped():
-            self.assertIsNone(migration._protected_apply(self.root, {"plan_identity": "x"}))
+            self.assertIsNone(
+                migration._protected_apply(self.root, {"plan_identity": "x"})
+            )
             before = _census(self.base)
             retention = migration._protected_apply(
-                self.root, {"historical_protects": binding})
+                self.root, {"historical_protects": binding}
+            )
             self.assertEqual(_census(self.base), before)  # read-only
             self.assertEqual(retention.binding(), binding)
-            code = self.refused(lambda: migration._protected_apply(
-                self.root, {"historical_protects": []}))
+            code = self.refused(
+                lambda: migration._protected_apply(
+                    self.root, {"historical_protects": []}
+                )
+            )
             self.assertEqual(code, "project.layout.anchor_invalid")
             os.chmod(self.journal / "intent.json", 0o600)
-            code = self.refused(lambda: migration._protected_apply(
-                self.root, {"historical_protects": binding}))
+            code = self.refused(
+                lambda: migration._protected_apply(
+                    self.root, {"historical_protects": binding}
+                )
+            )
             self.assertEqual(code, "project.layout.retained_member_changed")
 
     def test_archival_wrapper_is_clean_only_with_the_git_admin_proof(self):
@@ -1435,26 +1807,39 @@ class ComposerProtectionTests(_Scoped, ProtectingFixture):
         from literate_ai.adapters import project_layout_update as composer
 
         plan = {"update_plan_identity": "urn:v", "pending_qualification": []}
-        envelope = {"identity": "urn:e",
-                    "historical_protects": self.retention().binding()}
-        archived = {"historical": {"archived": [], "retained": {"location": "git-admin"}}}
-        with mock.patch.object(composer, "_complete_archival", lambda *a, **k: archived), \
-                mock.patch.object(composer, "_retire_composer_locks", lambda *a: []), \
-                mock.patch.object(composer, "_historical_protection_rows",
-                                  lambda *a: self.retention()), \
-                mock.patch.object(composer, "containment_audit", lambda *a, **k: ()):
+        envelope = {
+            "identity": "urn:e",
+            "historical_protects": self.retention().binding(),
+        }
+        archived = {
+            "historical": {"archived": [], "retained": {"location": "git-admin"}}
+        }
+        with (
+            mock.patch.object(composer, "_complete_archival", lambda *a, **k: archived),
+            mock.patch.object(composer, "_retire_composer_locks", lambda *a: []),
+            mock.patch.object(
+                composer, "_historical_protection_rows", lambda *a: self.retention()
+            ),
+            mock.patch.object(composer, "containment_audit", lambda *a, **k: ()),
+        ):
             result = composer._finalize_committed(
-                self.root, (), plan, envelope, self.coordination, ExitStack(), [])
+                self.root, (), plan, envelope, self.coordination, ExitStack(), []
+            )
         self.assertEqual((result["status"], result["exit_status"]), ("applied", 0))
         self.assertNotIn("unresolved", result)
-        with mock.patch.object(composer, "_complete_archival", lambda *a, **k: archived), \
-                mock.patch.object(composer, "_retire_composer_locks", lambda *a: []), \
-                mock.patch.object(composer, "_historical_protection_rows",
-                                  lambda *a: self.retention()), \
-                mock.patch.object(composer, "containment_audit",
-                                  lambda *a, **k: ("residue",)):
+        with (
+            mock.patch.object(composer, "_complete_archival", lambda *a, **k: archived),
+            mock.patch.object(composer, "_retire_composer_locks", lambda *a: []),
+            mock.patch.object(
+                composer, "_historical_protection_rows", lambda *a: self.retention()
+            ),
+            mock.patch.object(
+                composer, "containment_audit", lambda *a, **k: ("residue",)
+            ),
+        ):
             result = composer._finalize_committed(
-                self.root, (), plan, envelope, self.coordination, ExitStack(), [])
+                self.root, (), plan, envelope, self.coordination, ExitStack(), []
+            )
         self.assertEqual(result["exit_status"], 1)  # a real residue stays nonzero
 
 
@@ -1465,10 +1850,19 @@ class RetainedSharedContractTests(_Scoped, ProtectingFixture):
         from literate_ai.adapters.exclusive_directory import directory_node
         from literate_ai.adapters.project_layout_predecessor import issue_predecessor
 
-        values = dict(owner="metadata", plan_identity="urn:example:p", root=self.root,
-                      root_node=tuple(directory_node(self.root)), created={},
-                      contents={}, renamed={}, removed={}, snapshot=object(),
-                      context=object(), current=lambda: None)
+        values = dict(
+            owner="metadata",
+            plan_identity="urn:example:p",
+            root=self.root,
+            root_node=tuple(directory_node(self.root)),
+            created={},
+            contents={},
+            renamed={},
+            removed={},
+            snapshot=object(),
+            context=object(),
+            current=lambda: None,
+        )
         values.update(overrides)
         return issue_predecessor(**values)
 
@@ -1483,21 +1877,37 @@ class RetainedSharedContractTests(_Scoped, ProtectingFixture):
         from literate_ai.contracts import canonical_identity
 
         plain = self.issue()
-        self.assertEqual(plain.identity, canonical_identity(
-            {"owner": "metadata", "plan_identity": "urn:example:p",
-             "previous": None}).uri)
+        self.assertEqual(
+            plain.identity,
+            canonical_identity(
+                {
+                    "owner": "metadata",
+                    "plan_identity": "urn:example:p",
+                    "previous": None,
+                }
+            ).uri,
+        )
         default = pp.PlannedPredecessor.__dataclass_fields__["retained_shared"].default
         self.assertIs(plain.retained_shared, default)
         self.assertEqual(dict(plain.retained_shared), {})
         self.assertEqual(pp.predecessor_retained_shared(plain), {})
         child = self.issue(plan_identity="urn:example:c", previous=plain)
-        self.assertEqual(child.identity, canonical_identity(
-            {"owner": "metadata", "plan_identity": "urn:example:c",
-             "previous": plain.identity}).uri)
+        self.assertEqual(
+            child.identity,
+            canonical_identity(
+                {
+                    "owner": "metadata",
+                    "plan_identity": "urn:example:c",
+                    "previous": plain.identity,
+                }
+            ).uri,
+        )
         self.assertEqual(predecessor_created(child), {})
         with self.scoped():
-            self.assertEqual(self.invalid(lambda: pp.planned_directory_token(plain, "litai")),
-                             "project.layout.predecessor_invalid")
+            self.assertEqual(
+                self.invalid(lambda: pp.planned_directory_token(plain, "litai")),
+                "project.layout.predecessor_invalid",
+            )
 
     def test_retained_shared_is_never_a_creation(self):
         from literate_ai.adapters import project_layout_predecessor as pp
@@ -1508,11 +1918,14 @@ class RetainedSharedContractTests(_Scoped, ProtectingFixture):
             shared = self.issue(retained_shared={"litai": row})
             self.assertNotEqual(shared.identity, self.issue().identity)
             self.assertNotIn("litai", predecessor_created(shared))
-            self.assertEqual(pp.predecessor_retained_shared(shared)["litai"]["node"],
-                             row["node"])
+            self.assertEqual(
+                pp.predecessor_retained_shared(shared)["litai"]["node"], row["node"]
+            )
             # Every closure proof that binds a CREATED directory refuses typed.
-            self.assertEqual(self.refused(lambda: pp.planned_directory_token(shared, "litai")),
-                             "project.layout.historical_retained_update_owners")
+            self.assertEqual(
+                self.refused(lambda: pp.planned_directory_token(shared, "litai")),
+                "project.layout.historical_retained_update_owners",
+            )
             token = pp.planned_directory_token(shared, "litai", retained=True)
             self.assertEqual(token["retained"], shared.identity)
             self.assertEqual(token["node"], row["node"])
@@ -1526,53 +1939,84 @@ class RetainedSharedContractTests(_Scoped, ProtectingFixture):
             shared = self.issue(retained_shared={"litai": row})
             pp.require_retained_shared(shared, "litai")
             (self.root / "litai/foreign").write_text("x")
-            self.assertEqual(self.refused(lambda: pp.require_retained_shared(shared, "litai")),
-                             "project.layout.retained_member_changed")
+            self.assertEqual(
+                self.refused(lambda: pp.require_retained_shared(shared, "litai")),
+                "project.layout.retained_member_changed",
+            )
             (self.root / "litai/foreign").unlink()
             pp.require_retained_shared(shared, "litai")
             self.replace_same_bytes(self.journal / "intent.json")
-            self.assertEqual(self.refused(lambda: pp.require_retained_shared(shared, "litai")),
-                             "project.layout.retained_member_changed")
+            self.assertEqual(
+                self.refused(lambda: pp.require_retained_shared(shared, "litai")),
+                "project.layout.retained_member_changed",
+            )
 
     def test_issue_validation(self):
         from literate_ai.adapters import project_layout_predecessor as pp
 
         with self.scoped():
             row = self.hp.shared_row(self.retention(), "litai")
-            directory = {"kind": "directory", "mode": 0o755,
-                         "security": row["security"]}
+            directory = {
+                "kind": "directory",
+                "mode": 0o755,
+                "security": row["security"],
+            }
             cases = {
-                "overlap": dict(retained_shared={"litai": row},
-                                created={"litai": directory}),
+                "overlap": dict(
+                    retained_shared={"litai": row}, created={"litai": directory}
+                ),
                 "applied": dict(retained_shared={"litai": row}, applied=True),
-                "mode": dict(retained_shared={"litai": {**row, "mode": 0o777 ^ row["mode"]}}),
+                "mode": dict(
+                    retained_shared={"litai": {**row, "mode": 0o777 ^ row["mode"]}}
+                ),
                 "shape": dict(retained_shared={"litai": {**row, "extra": 1}}),
                 "path": dict(retained_shared={"litai/../x": row}),
-                "file": dict(retained_shared={"litai": {
-                    **row, "node": [row["node"][0], row["node"][1], 0o100644],
-                    "mode": 0o644}}),
+                "file": dict(
+                    retained_shared={
+                        "litai": {
+                            **row,
+                            "node": [row["node"][0], row["node"][1], 0o100644],
+                            "mode": 0o644,
+                        }
+                    }
+                ),
             }
             for name, values in cases.items():
                 with self.subTest(case=name):
-                    self.assertEqual(self.invalid(lambda v=values: self.issue(**v)),
-                                     "project.layout.predecessor_invalid")
+                    self.assertEqual(
+                        self.invalid(lambda v=values: self.issue(**v)),
+                        "project.layout.predecessor_invalid",
+                    )
             first = self.issue(retained_shared={"litai": row})
-            later = self.issue(plan_identity="urn:example:l", previous=first,
-                               created={"litai": directory})
-            self.assertEqual(self.invalid(lambda: pp.predecessor_retained_shared(later)),
-                             "project.layout.predecessor_invalid")
+            later = self.issue(
+                plan_identity="urn:example:l",
+                previous=first,
+                created={"litai": directory},
+            )
+            self.assertEqual(
+                self.invalid(lambda: pp.predecessor_retained_shared(later)),
+                "project.layout.predecessor_invalid",
+            )
 
     def test_shared_row_requires_a_child_checked_q_directory(self):
         retention = self.retention()
-        self.assertEqual(self.refused(lambda: self.hp.shared_row(retention, "litai/src")),
-                         "project.layout.retained_target_conflict")
         self.assertEqual(
-            self.refused(lambda: self.hp.shared_row(
-                retention, "litai/.literate/framework-placement-x")),
-            "project.layout.retained_target_conflict")
+            self.refused(lambda: self.hp.shared_row(retention, "litai/src")),
+            "project.layout.retained_target_conflict",
+        )
+        self.assertEqual(
+            self.refused(
+                lambda: self.hp.shared_row(
+                    retention, "litai/.literate/framework-placement-x"
+                )
+            ),
+            "project.layout.retained_target_conflict",
+        )
         (self.root / "litai/.literate/foreign").mkdir()
-        self.assertEqual(self.refused(lambda: self.hp.shared_row(retention, "litai")),
-                         "project.layout.retained_member_changed")
+        self.assertEqual(
+            self.refused(lambda: self.hp.shared_row(retention, "litai")),
+            "project.layout.retained_member_changed",
+        )
 
     def test_prospective_view_excludes_exact_q_and_binds_the_shared_node(self):
         from literate_ai.adapters import project_layout_predecessor as pp
@@ -1580,8 +2024,10 @@ class RetainedSharedContractTests(_Scoped, ProtectingFixture):
 
         with self.scoped():
             retention = self.retention()
-            rows = {path: self.hp.shared_row(retention, path)
-                    for path in ("litai", "litai/.literate")}
+            rows = {
+                path: self.hp.shared_row(retention, path)
+                for path in ("litai", "litai/.literate")
+            }
             shared = self.issue(retained_shared=rows)
             observations, contents = _capture(self.root, selected_scopes=("litai",))
             self.assertIn("litai/.literate/framework-placement-x", observations)
@@ -1589,12 +2035,18 @@ class RetainedSharedContractTests(_Scoped, ProtectingFixture):
             self.assertEqual(sorted(observations), ["litai", "litai/.literate"])
             # A shared directory that is not its bound node refuses.
             observations, contents = _capture(self.root, selected_scopes=("litai",))
-            observations["litai"] = {**observations["litai"],
-                                     "stamp": (0, 0, *observations["litai"]["stamp"][2:])}
+            observations["litai"] = {
+                **observations["litai"],
+                "stamp": (0, 0, *observations["litai"]["stamp"][2:]),
+            }
             self.assertEqual(
-                self.invalid(lambda: pp.prospective_view(
-                    shared, self.root, observations, contents, None)),
-                "project.layout.retained_member_changed")
+                self.invalid(
+                    lambda: pp.prospective_view(
+                        shared, self.root, observations, contents, None
+                    )
+                ),
+                "project.layout.retained_member_changed",
+            )
 
 
 class DiscoveryScanTests(ProtectingFixture):
@@ -1623,19 +2075,22 @@ class DiscoveryScanTests(ProtectingFixture):
 
         literate = self.root / "litai/.literate"
         journal = literate / "framework-placement-x"
-        self.assertEqual(composer._owner_journals(literate, "framework-placement-", set()),
-                         [journal])
+        self.assertEqual(
+            composer._owner_journals(literate, "framework-placement-", set()), [journal]
+        )
         with self.assertRaises(ProjectLayoutPlanError):
             completed_framework_prefix(self.root)  # unscoped: it is "a journal"
         with scope.protecting(self.retention()):
             self.assertEqual(
-                composer._owner_journals(literate, "framework-placement-", set()), [])
+                composer._owner_journals(literate, "framework-placement-", set()), []
+            )
             self.assertIsNone(completed_framework_prefix(self.root))
             os.rename(journal, literate / "moved")
             journal.mkdir()  # same name, new node: discovered, refuses as today
             self.assertEqual(
                 composer._owner_journals(literate, "framework-placement-", set()),
-                [journal])
+                [journal],
+            )
             with self.assertRaises(ProjectLayoutPlanError):
                 completed_framework_prefix(self.root)
 
@@ -1656,23 +2111,38 @@ class C1Tests(C1Fixture):
         retention = self.retention()
         row = self.hp.retained_coordination(retention, "litai/component.lock")
         self.assertTrue(row["preexisting"])
-        self.assertEqual(row["node"][:2], list(hr._node_at(self.root / "litai/component.lock")))
+        self.assertEqual(
+            row["node"][:2], list(hr._node_at(self.root / "litai/component.lock"))
+        )
         self.assertIsNone(self.hp.retained_coordination(retention, "litai/other.lock"))
         self.assertIsNone(self.hp.retained_coordination(None, "litai/component.lock"))
         self.assertTrue(self.hp.excluded(retention, "root", "litai/component.lock"))
         # Never residue, never deleted: a V effect on it refuses.
-        self.assertEqual(self.refused(lambda: self.hp.require_not_retained(
-            retention, "litai/component.lock")), "project.layout.retained_target_conflict")
+        self.assertEqual(
+            self.refused(
+                lambda: self.hp.require_not_retained(retention, "litai/component.lock")
+            ),
+            "project.layout.retained_target_conflict",
+        )
         self.assertTrue(self.hp.effect_problems(retention, "litai/component.lock"))
 
     def test_replaced_or_directory_coordination_refuses(self):
         retention = self.retention()
-        self.assertEqual(self.refused(lambda: self.hp.retained_coordination(
-            retention, "litai/.literate/framework-placement-x")),
-            "project.layout.retained_target_conflict")
+        self.assertEqual(
+            self.refused(
+                lambda: self.hp.retained_coordination(
+                    retention, "litai/.literate/framework-placement-x"
+                )
+            ),
+            "project.layout.retained_target_conflict",
+        )
         self.replace_same_bytes(self.root / "litai/component.lock")
-        self.assertEqual(self.refused(lambda: self.hp.retained_coordination(
-            retention, "litai/component.lock")), "project.layout.retained_member_changed")
+        self.assertEqual(
+            self.refused(
+                lambda: self.hp.retained_coordination(retention, "litai/component.lock")
+            ),
+            "project.layout.retained_member_changed",
+        )
 
 
 class LaterVTests(ProtectingFixture):
@@ -1681,25 +2151,35 @@ class LaterVTests(ProtectingFixture):
     def test_names_admitted_only_through_the_witnessed_record(self):
         retention = self.retention()
         (self.root / "litai/.literate/history").mkdir()  # observed only
-        self.assertEqual(self.refused(lambda: self.hp.revalidate(retention)),
-                         "project.layout.retained_member_changed")
+        self.assertEqual(
+            self.refused(lambda: self.hp.revalidate(retention)),
+            "project.layout.retained_member_changed",
+        )
         self.hp.record_v_members(retention, self.V, {"litai/.literate": ["history"]})
-        self.assertEqual(self.hp.admitted_v_names(retention),
-                         {"litai/.literate": ["history"]})
+        self.assertEqual(
+            self.hp.admitted_v_names(retention), {"litai/.literate": ["history"]}
+        )
         self.hp.revalidate(self.retention())
         # Idempotent for the identical record; another one refuses.
         self.hp.record_v_members(retention, self.V, {"litai/.literate": ["history"]})
-        self.assertEqual(self.refused(lambda: self.hp.record_v_members(
-            retention, self.V, {"litai/.literate": ["other"]})),
-            "project.layout.anchor_invalid")
+        self.assertEqual(
+            self.refused(
+                lambda: self.hp.record_v_members(
+                    retention, self.V, {"litai/.literate": ["other"]}
+                )
+            ),
+            "project.layout.anchor_invalid",
+        )
 
     def test_tampered_record_refuses(self):
         retention = self.retention()
         self.hp.record_v_members(retention, self.V, {"litai/.literate": ["history"]})
         record = self.hp.v_directory(retention, self.V) / self.hp.MEMBERS_NAME
         os.chmod(record, 0o644)
-        self.assertEqual(self.refused(lambda: self.hp.admitted_v_names(retention)),
-                         "project.layout.anchor_invalid")
+        self.assertEqual(
+            self.refused(lambda: self.hp.admitted_v_names(retention)),
+            "project.layout.anchor_invalid",
+        )
 
     def test_crash_after_record_resumes(self):
         retention = self.retention()
@@ -1707,8 +2187,9 @@ class LaterVTests(ProtectingFixture):
         self.hp.record_v_members(retention, self.V, {"litai/.literate": ["history"]})
         # A rerun of the committed boundary (crash after the record) is a no-op.
         self.assertEqual(self.hp.prepare_v_history(self.retention(), self.V), node)
-        self.hp.record_v_members(self.retention(), self.V,
-                                 {"litai/.literate": ["history"]})
+        self.hp.record_v_members(
+            self.retention(), self.V, {"litai/.literate": ["history"]}
+        )
         self.hp.revalidate(self.retention())
 
 
@@ -1732,7 +2213,9 @@ class AuthenticAcceptanceTests(unittest.TestCase):
     def test_recover_then_full_update(self):
         from tests.critical.test_update_layout_cli import invoke
 
-        manifest = json.loads(Path(os.environ["LITAI_LEGACY_LADDER_FIXTURES"]).read_bytes())
+        manifest = json.loads(
+            Path(os.environ["LITAI_LEGACY_LADDER_FIXTURES"]).read_bytes()
+        )
         for case, expected in sorted(manifest["cases"].items()):
             with self.subTest(case=case):
                 root = expected["root"]
@@ -1740,7 +2223,12 @@ class AuthenticAcceptanceTests(unittest.TestCase):
                 self.assertEqual(packet.get("status"), "recovery-required", packet)
                 identity = packet["update_plan_identity"]
                 code, packet = invoke(
-                    "update", root, "--recover", "--acknowledge", "--expect-plan", identity
+                    "update",
+                    root,
+                    "--recover",
+                    "--acknowledge",
+                    "--expect-plan",
+                    identity,
                 )
                 self.assertEqual(code, 0, packet)
                 _code, packet = invoke("update", root)
@@ -1804,8 +2292,16 @@ class _ProtectedRootFixture(Base):
         if not (self.root / ".git").exists():
             self.git("init", "-q", "-b", "main")
         self.git("add", "-A", ".")
-        self.git("-c", "user.name=Fixture", "-c", "user.email=layout@example.invalid",
-                 "commit", "-qm", "Original", "--allow-empty")
+        self.git(
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=layout@example.invalid",
+            "commit",
+            "-qm",
+            "Original",
+            "--allow-empty",
+        )
 
     def _model_u(self):
         from literate_ai.adapters import project_layout_migration as migration
@@ -1836,39 +2332,65 @@ class _ProtectedRootFixture(Base):
         copy.write_bytes(b"copy")
         os.chmod(copy, stat.S_IMODE(os.lstat(self.journal / "original" / path).st_mode))
         o, c = os.lstat(self.journal / "original" / path), os.lstat(copy)
-        rows = {path: {
-            "from": hr.content_identity((self.journal / "original" / path).read_bytes()),
-            "to": hr.content_identity(b"copy"),
-            "mode": stat.S_IMODE(o.st_mode),
-            "node": [o.st_dev, o.st_ino, o.st_mode],
-            "placed_node": [c.st_dev, c.st_ino, c.st_mode],
-        }}
-        projection = hr.historical_projection(self.root, self.journal,
-                                              {"files": rows, "edits": {}}, "L5b")
+        rows = {
+            path: {
+                "from": hr.content_identity(
+                    (self.journal / "original" / path).read_bytes()
+                ),
+                "to": hr.content_identity(b"copy"),
+                "mode": stat.S_IMODE(o.st_mode),
+                "node": [o.st_dev, o.st_ino, o.st_mode],
+                "placed_node": [c.st_dev, c.st_ino, c.st_mode],
+            }
+        }
+        projection = hr.historical_projection(
+            self.root, self.journal, {"files": rows, "edits": {}}, "L5b"
+        )
         os.rename(self.journal / "original" / path, self.root / path)  # M4
-        body = {"schema": "x", "reason": "historical", "chain": [["metadata", "m"]],
-                "recoveries": [{"owner": "metadata"}],
-                "compatibility": projection["binding"]}
+        body = {
+            "schema": "x",
+            "reason": "historical",
+            "chain": [["metadata", "m"]],
+            "recoveries": [{"owner": "metadata"}],
+            "compatibility": projection["binding"],
+        }
         self.U = canonical_identity(body).uri
         orphan = {**body, "update_plan_identity": self.U}
         anchor_root, git, key = hr._key_directory(self.root, coordination)
         udir = key / hr.plan_digest(self.U)
         hr.create_anchor_suffix(anchor_root.parent, udir)
-        hr._write_planned(udir, {"schema": hr.PLANNED_SCHEMA, "orphan": orphan,
-                                 "projection": projection})
-        binding = {"project_key": key.name, "U": self.U,
-                   "root_node": list(hr._node_at(self.root)),
-                   "git_admin_node": list(hr._node_at(git))}
+        hr._write_planned(
+            udir,
+            {"schema": hr.PLANNED_SCHEMA, "orphan": orphan, "projection": projection},
+        )
+        binding = {
+            "project_key": key.name,
+            "U": self.U,
+            "root_node": list(hr._node_at(self.root)),
+            "git_admin_node": list(hr._node_at(git)),
+        }
         attempt, _ = hr._attempt_for(
-            udir, binding,
-            lambda n: hr.Coordinates(self.root, git, hr.attempt_digest(self.U, n)))
+            udir,
+            binding,
+            lambda n: hr.Coordinates(self.root, git, hr.attempt_digest(self.U, n)),
+        )
         hr._open_attempt(attempt, ["metadata"])
         for index, (selected, row) in enumerate(
-                sorted(projection["binding"]["selection"].items())):
-            target = attempt.coordinates.held / "copies" / Path(selected).relative_to("litai")
-            hr._transfer(attempt, index, self.root / selected, target, row, lambda: None)
-        hr._write_exclusive(udir, hr.COMPLETE_NAME, {
-            "schema": hr.COMPLETE_SCHEMA, **binding, "n": attempt.number})
+            sorted(projection["binding"]["selection"].items())
+        ):
+            target = (
+                attempt.coordinates.held
+                / "copies"
+                / Path(selected).relative_to("litai")
+            )
+            hr._transfer(
+                attempt, index, self.root / selected, target, row, lambda: None
+            )
+        hr._write_exclusive(
+            udir,
+            hr.COMPLETE_NAME,
+            {"schema": hr.COMPLETE_SCHEMA, **binding, "n": attempt.number},
+        )
         self.retained = _census(self.journal)
         self.placement = _census(placement)
 
@@ -1891,7 +2413,8 @@ class _ProtectedRootFixture(Base):
             if not plan.get("applicable"):
                 return state, plan, None
             result = composer.apply_update_layout(
-                self.root, plan["update_plan_identity"], decisions, steps=steps)
+                self.root, plan["update_plan_identity"], decisions, steps=steps
+            )
         return state, plan, result
 
     @staticmethod
@@ -1927,18 +2450,26 @@ class _ProtectedRootFixture(Base):
         decisions = {"rewrite_reference": ("docs/user/project-layout.md",)}
         with modeled_origin():
             return composer.apply_update_layout(
-                self.root, plan["update_plan_identity"], decisions,
-                steps=self.default_steps(), after_step=after_step)
+                self.root,
+                plan["update_plan_identity"],
+                decisions,
+                steps=self.default_steps(),
+                after_step=after_step,
+            )
 
     def _outside(self, result):
         """The root census outside ``.git`` and the composer's reported
         retained coordination (each listed with its witness)."""
         retained = [row["path"] for row in result.get("retained_coordination", ())]
         census = _nodes(self.root)
-        return {path: value for path, value in census.items()
-                if not (path == ".git" or path.startswith(".git/"))
-                and not any(path == item or path.startswith(item + "/")
-                            for item in retained)}
+        return {
+            path: value
+            for path, value in census.items()
+            if not (path == ".git" or path.startswith(".git/"))
+            and not any(
+                path == item or path.startswith(item + "/") for item in retained
+            )
+        }
 
     def _assert_clean(self, before, litai, manifest, result):
         from literate_ai.adapters import project_layout_historical_retention as hp
@@ -1946,12 +2477,14 @@ class _ProtectedRootFixture(Base):
         self.assertEqual((self.root / "literate.project.json").read_bytes(), manifest)
         self.assertEqual(_nodes(self.root / "litai"), litai)
         self.assertEqual(_census(self.journal), self.retained)
-        self.assertEqual(_census(self.root / "litai/.literate/framework-placement-x"),
-                         self.placement)
+        self.assertEqual(
+            _census(self.root / "litai/.literate/framework-placement-x"), self.placement
+        )
         self.assertEqual(self._outside(result), before)
         retained = [row["path"] for row in result.get("retained_coordination", ())]
-        self.assertFalse([path for path in retained if path.startswith("litai")],
-                         retained)
+        self.assertFalse(
+            [path for path in retained if path.startswith("litai")], retained
+        )
         hp.revalidate(hp.load_retention(self.root, self.coordination))
 
     def _residue_record(self, plan):
@@ -1959,8 +2492,9 @@ class _ProtectedRootFixture(Base):
         from literate_ai.adapters import project_layout_migration as migration
 
         metadata = next(row for row in plan["steps"] if row["owner"] == "metadata")
-        live = hp.v_journal_coordinate(hp.load_retention(self.root, self.coordination),
-                                       metadata["plan_identity"])
+        live = hp.v_journal_coordinate(
+            hp.load_retention(self.root, self.coordination), metadata["plan_identity"]
+        )
         return live / migration.SUCCESSOR_RESIDUE
 
     def first_v(self):
@@ -1971,25 +2505,32 @@ class _ProtectedRootFixture(Base):
         self.assertIn("historical retention protected", state.reasons)
         self.assertIn("historical_protects", plan)
         self.assertIsNotNone(result, plan)
-        self.assertEqual((result["status"], result["exit_status"]), ("applied", 0), result)
+        self.assertEqual(
+            (result["status"], result["exit_status"]), ("applied", 0), result
+        )
         self.assertNotIn("unresolved", result)
         # A5: V's own NEW manifest node in the shared litai/; Q untouched.
         manifest = self.root / "litai/literate.project.json"
         self.assertTrue(manifest.is_file())
         self.assertEqual(_census(self.journal), self.retained)
-        self.assertEqual(_census(self.root / "litai/.literate/framework-placement-x"),
-                         self.placement)
+        self.assertEqual(
+            _census(self.root / "litai/.literate/framework-placement-x"), self.placement
+        )
         # A3: V's metadata journal never used the singleton; archived (§7).
         metadata = next(row for row in plan["steps"] if row["owner"] == "metadata")
         archived = migration.history_path(self.root, metadata["plan_identity"])
         self.assertTrue((archived / migration.MEMBER_PLACEMENT).is_file())
-        leftovers = [name for name in os.listdir(self.root / ".git")
-                     if name.startswith("literate-layout-migration")]
+        leftovers = [
+            name
+            for name in os.listdir(self.root / ".git")
+            if name.startswith("literate-layout-migration")
+        ]
         self.assertEqual(leftovers, ["literate-layout-migration"])
         retention = hp.load_retention(self.root, self.coordination)
         hp.revalidate(retention)  # V's names only through its members record
-        self.assertIn("literate.project.json",
-                      hp.admitted_v_names(retention).get("litai", []))
+        self.assertIn(
+            "literate.project.json", hp.admitted_v_names(retention).get("litai", [])
+        )
 
     def invoke(self, *options):
         import io
@@ -2003,8 +2544,11 @@ class _ProtectedRootFixture(Base):
             mock.patch.object(dispatch, "maybe_host_self_update", return_value=None),
             mock.patch.object(dispatch, "ensure_user_mcp_catalog", return_value=False),
         ):
-            status = dispatch.main(["--json", "update", str(self.root), *options],
-                                   stdout=output, stderr=error)
+            status = dispatch.main(
+                ["--json", "update", str(self.root), *options],
+                stdout=output,
+                stderr=error,
+            )
         return status, output.getvalue(), error.getvalue()
 
 
@@ -2018,7 +2562,8 @@ def _nodes(root: Path) -> dict:
             path = Path(current) / name
             info = os.lstat(path)
             result[path.relative_to(root).as_posix()] = (
-                info.st_ino, info.st_mode,
+                info.st_ino,
+                info.st_mode,
                 path.read_bytes() if stat.S_ISREG(info.st_mode) else None,
             )
     return result
@@ -2034,8 +2579,10 @@ class ResidueRecordWriteTests(Base):
     final record is complete, or the call refuses typed and links nothing."""
 
     def _record(self):
-        return {"schema": "x", "units": [{"path": "litai/a" * 40, "n": i}
-                                         for i in range(16)]}
+        return {
+            "schema": "x",
+            "units": [{"path": "litai/a" * 40, "n": i} for i in range(16)],
+        }
 
     def _patched(self, behaviour):
         from unittest import mock
@@ -2062,7 +2609,9 @@ class ResidueRecordWriteTests(Base):
 
         patcher, calls = self._patched(behaviour)
         with patcher:
-            migration._write_complete_or_absent(self.base, "record.json", self._record())
+            migration._write_complete_or_absent(
+                self.base, "record.json", self._record()
+            )
         expected = canonical_json_bytes(self._record()) + b"\n"
         self.assertGreater(len(calls), len(expected))
         self.assertEqual((self.base / "record.json").read_bytes(), expected)
@@ -2080,8 +2629,11 @@ class ResidueRecordWriteTests(Base):
                 with patcher:
                     with self.assertRaises(ProjectLayoutPlanError) as raised:
                         migration._write_complete_or_absent(
-                            self.base, "record.json", self._record())
-                self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
+                            self.base, "record.json", self._record()
+                        )
+                self.assertEqual(
+                    raised.exception.code, "project.layout.recovery_conflict"
+                )
                 # Never linked; this call's own partial stage is gone.
                 self.assertEqual(os.listdir(self.base), [])
         # A later run with an honest OS writes the complete record.
@@ -2095,7 +2647,9 @@ class ResidueRecordWriteTests(Base):
         stage.write_bytes(b"{")
         os.chmod(stage, 0o600)
         with self.assertRaises(ProjectLayoutPlanError) as raised:
-            migration._write_complete_or_absent(self.base, "record.json", self._record())
+            migration._write_complete_or_absent(
+                self.base, "record.json", self._record()
+            )
         self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
         self.assertEqual(stage.read_bytes(), b"{")
         self.assertFalse((self.base / "record.json").exists())
@@ -2117,9 +2671,14 @@ class ResidueRecordWriteTests(Base):
         data = canonical_json_bytes(self._record()) + b"\n"
         stage.write_bytes(data if content is None else content)
         os.chmod(stage, 0o666)  # what os.lstat reports for a writable file
-        kernel.set_security(stage, kernel.private if security == "private"
-                            else kernel.foreign if security == "foreign"
-                            else _ModelledWindowsKernel.identity("S-1-5-32-545"))
+        kernel.set_security(
+            stage,
+            kernel.private
+            if security == "private"
+            else kernel.foreign
+            if security == "foreign"
+            else _ModelledWindowsKernel.identity("S-1-5-32-545"),
+        )
         return kernel, stage, data
 
     def test_windows_owned_stage_0666_resumes_through_the_native_proof(self):
@@ -2143,9 +2702,11 @@ class ResidueRecordWriteTests(Base):
                 before = stage.read_bytes()
                 with self.assertRaises(ProjectLayoutPlanError) as raised:
                     migration._write_complete_or_absent(
-                        self.base, "record.json", self._record())
-                self.assertEqual(raised.exception.code,
-                                 "project.layout.recovery_conflict")
+                        self.base, "record.json", self._record()
+                    )
+                self.assertEqual(
+                    raised.exception.code, "project.layout.recovery_conflict"
+                )
                 self.assertEqual(stage.read_bytes(), before)
                 self.assertFalse((self.base / "record.json").exists())
                 stage.unlink()
@@ -2185,7 +2746,8 @@ class ResidueRecordWriteTests(Base):
         ):
             with self.assertRaises(ProjectLayoutPlanError) as raised:
                 migration._write_complete_or_absent(
-                    self.base, "record.json", self._record())
+                    self.base, "record.json", self._record()
+                )
         self.assertEqual(raised.exception.code, "project.layout.recovery_conflict")
         self.assertEqual(unlinked, ["record.json.stage"])
         self.assertEqual(os.listdir(self.base), [])
@@ -2207,7 +2769,8 @@ class ResidueRecordWriteTests(Base):
         with mock.patch.object(migration.os, "write", replaced):
             with self.assertRaises(ProjectLayoutPlanError):
                 migration._write_complete_or_absent(
-                    self.base, "record.json", self._record())
+                    self.base, "record.json", self._record()
+                )
         self.assertEqual(stage.read_bytes(), b"foreign")
         self.assertFalse((self.base / "record.json").exists())
 
@@ -2215,8 +2778,11 @@ class ResidueRecordWriteTests(Base):
 def _sid_bytes(text: str) -> bytes:
     parts = [int(part) for part in text.split("-")[2:]]
     authority, subs = parts[0], parts[1:]
-    return (bytes([1, len(subs)]) + authority.to_bytes(6, "big")
-            + b"".join(sub.to_bytes(4, "little") for sub in subs))
+    return (
+        bytes([1, len(subs)])
+        + authority.to_bytes(6, "big")
+        + b"".join(sub.to_bytes(4, "little") for sub in subs)
+    )
 
 
 def _nt_identity(owner, grants, *, null_dacl=False) -> dict:
@@ -2229,8 +2795,13 @@ def _nt_identity(owner, grants, *, null_dacl=False) -> dict:
         body = _sid_bytes(sid)
         aces += struct.pack("<BBHI", kind, 0x3, 8 + len(body), mask) + body
     dacl = struct.pack("<BBHHH", 2, 0, 8 + len(aces), len(grants), 0) + aces
-    return {"kind": "nt", "owner": owner, "group": owner, "control": 0x1004,
-            "dacl": None if null_dacl else dacl.hex()}
+    return {
+        "kind": "nt",
+        "owner": owner,
+        "group": owner,
+        "control": 0x1004,
+        "dacl": None if null_dacl else dacl.hex(),
+    }
 
 
 class _ModelledWindowsKernel:
@@ -2247,8 +2818,9 @@ class _ModelledWindowsKernel:
 
     def __init__(self, private_roots=()):
         self.private = self.identity(self.USER)
-        self.foreign = _nt_identity(self.USER, [(self.USER, 0x1F01FF),
-                                                (self.EVERYONE, 0x1200A9)])
+        self.foreign = _nt_identity(
+            self.USER, [(self.USER, 0x1F01FF), (self.EVERYONE, 0x1200A9)]
+        )
         self.by_node, self.handles, self.next = {}, {}, 1
         self.private_roots = {os.path.realpath(path) for path in private_roots}
         self.write_behaviour, self.created_security = None, None
@@ -2269,8 +2841,9 @@ class _ModelledWindowsKernel:
     def _security_at(self, path):
         node = self._node(path)
         if node not in self.by_node:
-            private = (os.path.realpath(path) in self.private_roots
-                       or self.is_private_root(path))
+            private = os.path.realpath(
+                path
+            ) in self.private_roots or self.is_private_root(path)
             return self.private if private else self.foreign
         return self.by_node[node]
 
@@ -2289,11 +2862,17 @@ class _ModelledWindowsKernel:
     def information(self, handle):
         kind, _path, value = self.handles[handle]
         info = value if kind == "link" else os.fstat(value)
-        attributes = (0x400 if kind == "link"
-                      else 0x10 if stat.S_ISDIR(info.st_mode) else 0x80)
-        return {"attributes": attributes, "volume": info.st_dev, "index": info.st_ino,
-                "links": info.st_nlink, "size": info.st_size,
-                "written": info.st_mtime_ns}
+        attributes = (
+            0x400 if kind == "link" else 0x10 if stat.S_ISDIR(info.st_mode) else 0x80
+        )
+        return {
+            "attributes": attributes,
+            "volume": info.st_dev,
+            "index": info.st_ino,
+            "links": info.st_nlink,
+            "size": info.st_size,
+            "written": info.st_mtime_ns,
+        }
 
     def read(self, handle, size):
         return os.read(self.handles[handle][2], size)
@@ -2301,7 +2880,8 @@ class _ModelledWindowsKernel:
     def _inherit(self, path):
         inherited = self._security_at(Path(path).parent)
         self.by_node[self._node(path)] = (
-            self.created_security if self.created_security is not None else inherited)
+            self.created_security if self.created_security is not None else inherited
+        )
 
     def create_new(self, path):
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -2370,7 +2950,9 @@ class WindowsAnchorPolicyTests(unittest.TestCase):
         sid = "S-1-5-21-11-22-33-1001"
         self.assertEqual(native.sid_string(_sid_bytes(sid)), sid)
         self.assertIsNone(native.sid_string(b"\x01\x05"))
-        triples = native.ace_triples(_nt_identity(sid, [(sid, 7), ("S-1-1-0", 1, 1)])["dacl"])
+        triples = native.ace_triples(
+            _nt_identity(sid, [(sid, 7), ("S-1-1-0", 1, 1)])["dacl"]
+        )
         self.assertEqual(triples, [(0, 7, sid), (1, 1, "S-1-1-0")])
 
     def test_privacy_decision(self):
@@ -2382,21 +2964,37 @@ class WindowsAnchorPolicyTests(unittest.TestCase):
             native.require_private(kernel.private, code="anchor_root_unsafe", label="x")
             for label, value in (
                 ("other reader", kernel.foreign),
-                ("administrators owner", _ModelledWindowsKernel.identity("S-1-5-32-544")),
+                (
+                    "administrators owner",
+                    _ModelledWindowsKernel.identity("S-1-5-32-544"),
+                ),
                 ("null dacl", _nt_identity(user, [], null_dacl=True)),
                 ("posix identity", {"kind": "posix", "mode": 0o700}),
-                ("undecodable allow", {**kernel.private, "dacl": (
-                    __import__("struct").pack("<BBHHH", 2, 0, 16, 1, 0)
-                    + __import__("struct").pack("<BBHI", 0, 0, 8, 1)).hex()}),
+                (
+                    "undecodable allow",
+                    {
+                        **kernel.private,
+                        "dacl": (
+                            __import__("struct").pack("<BBHHH", 2, 0, 16, 1, 0)
+                            + __import__("struct").pack("<BBHI", 0, 0, 8, 1)
+                        ).hex(),
+                    },
+                ),
             ):
                 with self.subTest(label):
                     with self.assertRaises(hr.HistoricalRecoveryError) as raised:
-                        native.require_private(value, code="anchor_root_unsafe", label=label)
-                    self.assertEqual(raised.exception.code, "project.layout.anchor_root_unsafe")
+                        native.require_private(
+                            value, code="anchor_root_unsafe", label=label
+                        )
+                    self.assertEqual(
+                        raised.exception.code, "project.layout.anchor_root_unsafe"
+                    )
             # A DENY ACE for another principal narrows access: still private.
             native.require_private(
                 _nt_identity(user, [(user, 0x1F01FF), ("S-1-1-0", 0x1F01FF, 1)]),
-                code="anchor_root_unsafe", label="deny")
+                code="anchor_root_unsafe",
+                label="deny",
+            )
 
 
 class WindowsAnchorCustodyTests(Base):
@@ -2420,32 +3018,46 @@ class WindowsAnchorCustodyTests(Base):
     def test_chain_and_records_round_trip_through_native_custody(self):
         hr.create_anchor_suffix(self.state, self.target)
         self.assertEqual(hr.validate_anchor_chain(self.state, self.target), [])
-        record = hr._write_exclusive(self.target, "attempt-0.json", {"schema": "x", "n": 0})
+        record = hr._write_exclusive(
+            self.target, "attempt-0.json", {"schema": "x", "n": 0}
+        )
         self.assertEqual(hr.read_anchor(self.target, "attempt-0.json"), record)
         self.assertGreater(self.kernel.opened, 0)
         with hr.held_directory(self.target) as held:
             facts = hr.read_held_file(held, "attempt-0.json")
         self.assertEqual(facts.security["kind"], "nt")
-        self.assertEqual(self.code(lambda: hr._write_exclusive(
-            self.target, "attempt-0.json", {"schema": "x"})), "project.layout.anchor_conflict")
+        self.assertEqual(
+            self.code(
+                lambda: hr._write_exclusive(
+                    self.target, "attempt-0.json", {"schema": "x"}
+                )
+            ),
+            "project.layout.anchor_conflict",
+        )
         hr._write_planned(self.target, {"schema": hr.PLANNED_SCHEMA, "orphan": {}})
         self.assertEqual(hr._read_planned(self.target)["schema"], hr.PLANNED_SCHEMA)
 
     def test_foreign_or_unowned_state_root_refuses_without_any_write(self):
-        for label, value in (("readable", self.kernel.foreign),
-                             ("owner", _ModelledWindowsKernel.identity("S-1-5-32-544"))):
+        for label, value in (
+            ("readable", self.kernel.foreign),
+            ("owner", _ModelledWindowsKernel.identity("S-1-5-32-544")),
+        ):
             with self.subTest(label):
                 self.kernel.set_security(self.state, value)
-                self.assertEqual(self.code(lambda: hr.create_anchor_suffix(
-                    self.state, self.target)), "project.layout.anchor_root_unsafe")
+                self.assertEqual(
+                    self.code(lambda: hr.create_anchor_suffix(self.state, self.target)),
+                    "project.layout.anchor_root_unsafe",
+                )
                 self.assertEqual(os.listdir(self.state), [])
 
     def test_existing_component_not_private_refuses_and_is_never_repaired(self):
         hr.create_anchor_suffix(self.state, self.target)
         middle = self.state / "layout-recovery" / "key"
         self.kernel.set_security(middle, self.kernel.foreign)
-        self.assertEqual(self.code(lambda: hr.validate_anchor_chain(self.state, self.target)),
-                         "project.layout.anchor_root_unsafe")
+        self.assertEqual(
+            self.code(lambda: hr.validate_anchor_chain(self.state, self.target)),
+            "project.layout.anchor_root_unsafe",
+        )
         self.assertEqual(self.kernel._security_at(middle), self.kernel.foreign)
 
     def test_reparse_point_component_refuses(self):
@@ -2453,18 +3065,28 @@ class WindowsAnchorCustodyTests(Base):
         elsewhere = self.state / "elsewhere"
         elsewhere.mkdir(mode=0o700)
         os.symlink(elsewhere, self.state / "layout-recovery" / "key")
-        self.assertEqual(self.code(lambda: hr.create_anchor_suffix(self.state, self.target)),
-                         "project.layout.anchor_root_unsafe")
+        self.assertEqual(
+            self.code(lambda: hr.create_anchor_suffix(self.state, self.target)),
+            "project.layout.anchor_root_unsafe",
+        )
         self.assertEqual(os.listdir(elsewhere), [])
 
     def test_record_not_private_at_birth_refuses_before_any_byte(self):
         hr.create_anchor_suffix(self.state, self.target)
         self.kernel.created_security = self.kernel.foreign
-        self.assertEqual(self.code(lambda: hr._write_exclusive(
-            self.target, "attempt-0.json", {"schema": "x"})), "project.layout.anchor_invalid")
+        self.assertEqual(
+            self.code(
+                lambda: hr._write_exclusive(
+                    self.target, "attempt-0.json", {"schema": "x"}
+                )
+            ),
+            "project.layout.anchor_invalid",
+        )
         self.assertEqual((self.target / "attempt-0.json").read_bytes(), b"")
-        self.assertEqual(self.code(lambda: hr.read_anchor(self.target, "attempt-0.json")),
-                         "project.layout.anchor_invalid")
+        self.assertEqual(
+            self.code(lambda: hr.read_anchor(self.target, "attempt-0.json")),
+            "project.layout.anchor_invalid",
+        )
 
     def test_short_and_interrupted_writes_complete_or_refuse(self):
         hr.create_anchor_suffix(self.state, self.target)
@@ -2477,11 +3099,17 @@ class WindowsAnchorCustodyTests(Base):
             return os.write(fd, data[:3])
 
         self.kernel.write_behaviour = short
-        record = hr._write_exclusive(self.target, "a.json", {"schema": "x", "pad": "y" * 64})
+        record = hr._write_exclusive(
+            self.target, "a.json", {"schema": "x", "pad": "y" * 64}
+        )
         self.assertEqual(hr.read_anchor(self.target, "a.json"), record)
         self.kernel.write_behaviour = lambda fd, data: 0
-        self.assertEqual(self.code(lambda: hr._write_exclusive(
-            self.target, "b.json", {"schema": "x"})), "project.layout.anchor_invalid")
+        self.assertEqual(
+            self.code(
+                lambda: hr._write_exclusive(self.target, "b.json", {"schema": "x"})
+            ),
+            "project.layout.anchor_invalid",
+        )
 
     def test_creation_witness_survives_write_flush_and_close_errors(self):
         """Codex #12b-2: the owner's creation witness is read from the
@@ -2525,9 +3153,14 @@ class WindowsAnchorCustodyTests(Base):
         # A leaf that already exists (not created by this writer) is never
         # witnessed.
         with hr.creation_witness() as created:
-            self.assertEqual(self.code(lambda: hr._write_exclusive(
-                self.target, "write.json", {"schema": "x"})),
-                "project.layout.anchor_conflict")
+            self.assertEqual(
+                self.code(
+                    lambda: hr._write_exclusive(
+                        self.target, "write.json", {"schema": "x"}
+                    )
+                ),
+                "project.layout.anchor_conflict",
+            )
         self.assertEqual(created, [])
 
     def test_held_node_renamed_under_the_model_refuses(self):
@@ -2543,11 +3176,19 @@ class WindowsAnchorCustodyTests(Base):
     def test_separation_and_key_use_native_identity(self):
         project = self.base / "project"
         (project / ".git").mkdir(parents=True)
-        hr.require_anchor_separation(self.state / "layout-recovery", project, project / ".git")
+        hr.require_anchor_separation(
+            self.state / "layout-recovery", project, project / ".git"
+        )
         key = hr.project_key(project, project / ".git")
         self.assertEqual(len(key), 64)
-        self.assertEqual(self.code(lambda: hr.require_anchor_separation(
-            project / "inside", project, project / ".git")), "project.layout.anchor_root_unsafe")
+        self.assertEqual(
+            self.code(
+                lambda: hr.require_anchor_separation(
+                    project / "inside", project, project / ".git"
+                )
+            ),
+            "project.layout.anchor_root_unsafe",
+        )
 
 
 class WindowsBoundedEnumerationTests(Base):
@@ -2581,8 +3222,9 @@ class WindowsBoundedEnumerationTests(Base):
         directory = self._directory(40)
         with hr.held_directory(directory, code="anchor_invalid") as held:
             before = self.kernel.enumerated
-            with mock.patch.object(os, "listdir",
-                                   side_effect=AssertionError("listdir")):
+            with mock.patch.object(
+                os, "listdir", side_effect=AssertionError("listdir")
+            ):
                 with self.assertRaises(hr.HistoricalRecoveryError) as raised:
                     hr.observe_held_directory(held, code="anchor_invalid", maximum=5)
         self.assertEqual(raised.exception.code, "project.layout.anchor_invalid")
@@ -2595,10 +3237,12 @@ class WindowsBoundedEnumerationTests(Base):
 
         directory = self._directory(5)
         with hr.held_directory(directory, code="anchor_invalid") as held:
-            with mock.patch.object(os, "listdir",
-                                   side_effect=AssertionError("listdir")):
-                observed = hr.observe_held_directory(held, code="anchor_invalid",
-                                                     maximum=5)
+            with mock.patch.object(
+                os, "listdir", side_effect=AssertionError("listdir")
+            ):
+                observed = hr.observe_held_directory(
+                    held, code="anchor_invalid", maximum=5
+                )
         self.assertEqual(observed["children"], [f"m{i:03d}" for i in range(5)])
         self.assertEqual(self.kernel.searches, 0)
 
@@ -2646,17 +3290,24 @@ class _CatalogProtectedRootFixture(_ProtectedRootFixture):
 
         with self.modeled():
             return composer.plan_update_layout(
-                self.root, self.DECISIONS, steps=steps or self.default_steps(),
-                content=composer.content_decisions())
+                self.root,
+                self.DECISIONS,
+                steps=steps or self.default_steps(),
+                content=composer.content_decisions(),
+            )
 
     def _apply(self, plan, after_step=None):
         from literate_ai.adapters import project_layout_update as composer
 
         with self.modeled():
             return composer.apply_update_layout(
-                self.root, plan["update_plan_identity"], self.DECISIONS,
-                steps=self.default_steps(), after_step=after_step,
-                content=composer.content_decisions())
+                self.root,
+                plan["update_plan_identity"],
+                self.DECISIONS,
+                steps=self.default_steps(),
+                after_step=after_step,
+                content=composer.content_decisions(),
+            )
 
     def update(self, steps=None):
         from literate_ai.adapters import project_layout_update as composer
@@ -2690,17 +3341,22 @@ class _CatalogProtectedRootFixture(_ProtectedRootFixture):
             if name == owner:
                 previous = last["litai"]
                 seen["litai"] = sorted(
-                    path for path in set(previous) | set(now)
-                    if previous.get(path) != now.get(path))
+                    path
+                    for path in set(previous) | set(now)
+                    if previous.get(path) != now.get(path)
+                )
                 raise ValueError(f"injected after {owner}")
             last["litai"] = now
 
         result = self._apply(plan, boom)
         self.assertEqual(order[-1], owner, order)
         self.assertIn("metadata", order[:-1], order)
-        self.assertTrue(seen.get("litai"), f"no effect of {owner} reached the shared litai")
-        self.assertEqual((result["status"], result["exit_status"]), ("compensated", 1),
-                         result)
+        self.assertTrue(
+            seen.get("litai"), f"no effect of {owner} reached the shared litai"
+        )
+        self.assertEqual(
+            (result["status"], result["exit_status"]), ("compensated", 1), result
+        )
         statuses = {row["owner"]: row["status"] for row in result["compensation"]}
         applied = order
         for name in applied:
