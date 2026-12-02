@@ -2870,6 +2870,7 @@ _SUCCESSOR_OWNERS = frozenset(
         "finalization",
         "framework",
         "renewal",
+        "source intelligence",
     }
 )
 
@@ -2887,6 +2888,9 @@ def _residue_delegates():
     from literate_ai.adapters.project_layout_renewal_step import (
         admit_renewal_residue,
     )
+    from literate_ai.adapters.project_layout_source_intelligence_step import (
+        admit_source_index_residue,
+    )
     from literate_ai.adapters.project_update_journal import (
         admit_content_step_residue,
     )
@@ -2897,6 +2901,7 @@ def _residue_delegates():
         "finalization": admit_finalization_residue,
         "framework": admit_framework_residue,
         "renewal": admit_renewal_residue,
+        "source intelligence": admit_source_index_residue,
     }
 
 
@@ -2928,6 +2933,10 @@ _RESIDUE_OWNERS = {
     "renewal": (
         "literate_ai.adapters.project_layout_renewal_step",
         "admit_renewal_residue",
+    ),
+    "source intelligence": (
+        "literate_ai.adapters.project_layout_source_intelligence_step",
+        "admit_source_index_residue",
     ),
 }
 _RESIDUE_PINS: dict = {}

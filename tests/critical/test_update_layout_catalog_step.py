@@ -78,6 +78,7 @@ class CatalogStepTests(LegacyFixture):
                 "finalization",
                 "output/config",
                 "content",
+                "source intelligence",
             ],
         )
 

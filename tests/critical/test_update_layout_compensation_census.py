@@ -287,17 +287,23 @@ class CoreCompensationCensusTests(LegacyFixture):
                 "finalization",
                 "output/config",
                 "content",
+                "source intelligence",
             ],
         )
-        # Every REGISTERED owner, in the registered order (renewal and
-        # content included). The content owner is the registered one, bound
+        # Every REGISTERED owner, in the registered order (renewal, content
+        # and source intelligence included). The content owner is the registered one, bound
         # to the fixture's initializing origin exactly as content's own
         # journeys bind it (its default provider reads the installed origin).
         from literate_ai.adapters.project_layout_content_step import content_step
         from tests.critical.test_update_layout_content import _origin
 
         origin = _origin(self.root)
-        self.steps = (*registered[:-1], content_step(origin_provider=lambda: origin))
+        self.steps = tuple(
+            content_step(origin_provider=lambda: origin)
+            if step.name == "content"
+            else step
+            for step in registered
+        )
 
     def plan(self):
         plan = composer.plan_update_layout(self.root, _DECISIONS, steps=self.steps)
@@ -334,10 +340,11 @@ class CoreCompensationCensusTests(LegacyFixture):
         self.assertEqual(result["status"], "compensated", result)
         self.assertEqual(
             [(row["owner"], row["status"]) for row in result["compensation"]],
-            # The REVERSE of the seven registered owners: content never
-            # applied (failure after output/config); renewal and
+            # The REVERSE of all eight registered owners: source intelligence
+            # and content never applied (failure after output/config); renewal and
             # finalization wrote nothing on this non-RENEW fixture.
             [
+                ("source intelligence", "refused_before_write"),
                 ("content", "refused_before_write"),
                 ("output/config", "compensated"),
                 ("finalization", "refused_before_write"),
@@ -481,10 +488,11 @@ class CoreCompensationCensusTests(LegacyFixture):
         result = self.apply(plan, substitute)
         self.assertEqual(result["status"], "recovery_required", result)
         self.assertEqual(
-            # Reverse order: content (never applied) first, then the
+            # Reverse order: source intelligence and content never applied; then the
             # output/config owner's typed refusal.
-            result["compensation"][:2],
+            result["compensation"][:3],
             [
+                {"owner": "source intelligence", "status": "refused_before_write"},
                 {"owner": "content", "status": "refused_before_write"},
                 {
                     "owner": "output/config",
@@ -578,10 +586,11 @@ class CoreCompensationCensusTests(LegacyFixture):
         result = self.apply(plan, tamper)
         self.assertEqual(result["status"], "recovery_required", result)
         self.assertEqual(
-            # Reverse order: content (never applied) first, then the
+            # Reverse order: source intelligence and content never applied; then the
             # output/config owner's typed refusal.
-            result["compensation"][:2],
+            result["compensation"][:3],
             [
+                {"owner": "source intelligence", "status": "refused_before_write"},
                 {"owner": "content", "status": "refused_before_write"},
                 {
                     "owner": "output/config",
@@ -830,11 +839,17 @@ class RenewCompensationCensusTests(unittest.TestCase):
                 "finalization",
                 "output/config",
                 "content",
+                "source intelligence",
             ],
         )
         self.origin = origin
         bound = origin()
-        self.steps = (*registered[:-1], content_step(origin_provider=lambda: bound))
+        self.steps = tuple(
+            content_step(origin_provider=lambda: bound)
+            if step.name == "content"
+            else step
+            for step in registered
+        )
 
     def modeled(self):
         """The modeled initialization origin, plus the content owner's parent

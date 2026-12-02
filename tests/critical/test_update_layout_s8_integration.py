@@ -50,6 +50,7 @@ class ComposerOutputRegistrationTests(unittest.TestCase):
                 "finalization",
                 "output/config",
                 "content",
+                "source intelligence",
             ],
         )
         self.assertNotIn("output/config", composer.PENDING_OWNERS)

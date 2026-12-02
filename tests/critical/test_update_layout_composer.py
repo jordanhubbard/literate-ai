@@ -188,6 +188,7 @@ class ComposerTests(unittest.TestCase):
                 "finalization",
                 "output/config",
                 "content",
+                "source intelligence",
             ],
         )
         # Members no registered owner's plan covers stay typed blockers (here

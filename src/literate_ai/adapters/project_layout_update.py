@@ -1715,14 +1715,17 @@ def default_steps() -> tuple[OwnerStep, ...]:
     # the manifest move (S8-OWNER-CONTRACT.md).
     # Finalization (design §5.2 order 5) closes the Component source
     # namespaces the catalog/framework intents leave, after renewal.
-    # Content (design §5.2 step 7) plans LAST against the latest issued
-    # predecessor and applies through its own journal (G7).
+    # Content (design §5.2 step 7) plans against the latest issued predecessor
+    # and applies through its own journal (G7), before the maintenance index.
     from literate_ai.adapters.project_layout_content_step import content_step
     from literate_ai.adapters.project_layout_finalization_step import (
         finalization_step,
     )
     from literate_ai.adapters.project_layout_framework_step import framework_step
     from literate_ai.adapters.project_layout_output_owner import output_config_step
+    from literate_ai.adapters.project_layout_source_intelligence_step import (
+        source_intelligence_step,
+    )
 
     renewal: tuple[OwnerStep, ...] = ()
     if _RENEWAL_REGISTERED:
@@ -1737,11 +1740,52 @@ def default_steps() -> tuple[OwnerStep, ...]:
         finalization_step(),
         output_config_step(),
         content_step(),
+        # C2: REQUIRED project-maintenance source intelligence, after content
+        # (it indexes the final tree); the canonical no-op for none/off/
+        # preferred policies.
+        source_intelligence_step(),
     )
 
 
 # --------------------------------------------------------------------------
 # Plan
+
+
+# C2 issuer custody (mirrors core-13 "CORE ISSUER CUSTODY", 80be075ba): the
+# source-intelligence delegation is issued only from objects THIS composer
+# issued, registered by object identity, never from caller data.
+
+
+@dataclass(frozen=True, eq=False, slots=True, weakref_slot=True)
+class PlanningCustody:
+    """The composer's LIVE planning chain (registered only while
+    ``_plan_update_layout`` plans; retired when planning ends)."""
+
+    root: Path
+    selected: tuple
+
+
+_LIVE_PLANNING: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+# The ROOT each issued update plan was planned for (composer-recorded at
+# issue, keyed by the issued object's identity; removes only its own entry).
+_ISSUED_ROOTS: dict[int, tuple] = {}
+
+
+def require_live_planning(custody) -> PlanningCustody:
+    if type(custody) is not PlanningCustody or _LIVE_PLANNING.get(custody) != (
+        custody.root,
+        custody.selected,
+    ):
+        _fail("issuer_custody_invalid", "not the composer's live planning chain")
+    return custody
+
+
+def issued_update_plan_root(issued) -> Path:
+    """The project root the composer recorded when it issued ``issued``."""
+    row = _ISSUED_ROOTS.get(id(issued))
+    if row is None or row[0]() is not issued:
+        _fail("issuer_custody_invalid", "no composer-recorded root for this plan")
+    return row[1]
 
 
 def plan_update_layout(
@@ -1835,11 +1879,30 @@ def _plan_update_layout(
     }
     selected, planned = (), []
     if state.state in {LEGACY, PARTIAL}:
+        from literate_ai.adapters.project_layout_source_intelligence_step import (
+            offer_source_intelligence_delegation,
+            source_intelligence_requirements,
+        )
+
         selected = tuple(default_steps() if steps is None else steps)
-        with planned_steps(root, decisions, selected) as planned:
-            planned = list(planned)
+        planning = PlanningCustody(Path(root), selected)
+        _LIVE_PLANNING[planning] = (planning.root, planning.selected)
+        try:
+            with ExitStack() as offered:
+                # C2: the REQUIRED source-intelligence offer, issued only
+                # from this LIVE planning chain for its registered owner
+                # step (last); its claims are bound below.
+                offer = offer_source_intelligence_delegation(planning)
+                delegation = None if offer is None else offered.enter_context(offer)
+                with planned_steps(root, decisions, selected) as planned:
+                    planned = list(planned)
+        finally:
+            _LIVE_PLANNING.pop(planning, None)
         plan["steps"] = [item.to_dict() for item in planned]
         blockers = [row for item in planned for row in item.blockers]
+        blockers.extend(
+            source_intelligence_requirements(delegation, selected, planned)
+        )
         local_blockers, plan["local_edit_dispositions"] = _local_edit_requirements(
             selected, planned
         )
@@ -1947,6 +2010,12 @@ def _plan_update_layout(
             del _ISSUED_UPDATE_PLANS[key]
 
     _ISSUED_UPDATE_PLANS[key] = weakref.ref(issued, _drop)
+
+    def _drop_root(ref, key=key):
+        if _ISSUED_ROOTS.get(key, (None,))[0] is ref:
+            del _ISSUED_ROOTS[key]
+
+    _ISSUED_ROOTS[key] = (weakref.ref(issued, _drop_root), Path(root))
     return plan, issued
 
 
@@ -2319,6 +2388,23 @@ def apply_update_layout(
         if not plan["applicable"]:
             _fail("plan_blocked", "the reviewed update plan is not applicable")
         bound = {row["owner"]: row for row in plan["steps"]}
+        # C2: bind the REQUIRED delegation to the reviewed owner row of the
+        # identity-checked re-plan (none when the plan binds no such row).
+        from literate_ai.adapters.project_layout_source_intelligence_step import (
+            bind_source_intelligence_delegation,
+        )
+
+        binding = bind_source_intelligence_delegation(issued_plan, expected)
+        if binding is not None:
+            # ADR 0082 §10: the REQUIRED source-intelligence owner runs only
+            # in the protected owner recorded at process entry, before any of
+            # its custody exists (typed refusal before the envelope).
+            from literate_ai.adapters.project_layout_source_intelligence_step import (
+                require_protected_update_owner,
+            )
+
+            require_protected_update_owner(expected)
+            locks.enter_context(binding)
         # P2-local: ONE issued authorization for the re-planned, identity-
         # checked whole plan; handed only to the step whose bound effects
         # carry the P2-local placements (data, not a step name).

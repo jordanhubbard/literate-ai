@@ -76,6 +76,7 @@ class FrameworkStepTests(LegacyFixture):
                 "finalization",
                 "output/config",
                 "content",
+                "source intelligence",
             ],
         )
         self.assertNotIn("framework", composer.PENDING_OWNERS)

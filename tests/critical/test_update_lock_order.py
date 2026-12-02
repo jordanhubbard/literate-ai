@@ -204,6 +204,7 @@ class StaticAuditTests(unittest.TestCase):
             # The normal producer's Component stores (declared L5 sites).
             "adapters/component_locks.py",
             "adapters/component_resolution_audits.py",
+            "adapters/project_layout_source_intelligence_step.py",
         )
         for relative in modules:
             tree = ast.parse((_SRC / relative).read_text(encoding="utf-8"))

@@ -560,7 +560,9 @@ def _validator(root: Path):
 SOURCE_INTELLIGENCE_RENEWAL = "litai project source-intelligence sync"
 
 
-def source_intelligence_gate(definition) -> tuple[tuple[dict, ...], dict | None]:
+def source_intelligence_gate(
+    definition, root: Path | None = None
+) -> tuple[tuple[dict, ...], dict | None]:
     """The content validator's source-intelligence decision for the PLANNED
     project definition, made by the validation owner's own policy reading
     (``mode_for(PROJECT_MAINTENANCE)``) before any write.
@@ -570,8 +572,9 @@ def source_intelligence_gate(definition) -> tuple[tuple[dict, ...], dict | None]
     ``required`` -> refusal (``project.source_intelligence_readonly_unsupported``)
     and ``preferred`` -> ``unavailable``. A required policy is refused HERE, at
     plan time, typed, instead of after the journal wrote and rolled back; a
-    preferred policy is reported as pending renewal by its owner.
-    Returns (blockers, pending)."""
+    preferred policy is reported as pending renewal by its owner. A required
+    policy DELEGATED to the registered source-intelligence owner step (C2)
+    is neither refused nor pending here. Returns (blockers, pending)."""
     from literate_ai.contracts.projects import (
         SourceIntelligenceMode,
         SourceIntelligenceStage,
@@ -582,6 +585,25 @@ def source_intelligence_gate(definition) -> tuple[tuple[dict, ...], dict | None]
     if mode is SourceIntelligenceMode.OFF or policy.provider_id == "none":
         return (), None
     if mode is SourceIntelligenceMode.REQUIRED:
+        from literate_ai.project_source_index import (
+            ProjectSourceIntelligenceError,
+            claim_source_intelligence_delegation,
+        )
+
+        # C2: a REQUIRED policy the composer's registered source-intelligence
+        # owner step binds (its own reviewed ``source-index`` row; the
+        # composer refuses an unbound claim at plan time) is that step's
+        # effect, not content's: no content refusal and no pending row.
+        try:
+            delegated = root is not None and claim_source_intelligence_delegation(
+                policy, root
+            )
+        except ProjectSourceIntelligenceError as exc:
+            raise ProjectLayoutPlanError(
+                "source_intelligence_delegation_invalid", exc.message
+            ) from exc
+        if delegated:
+            return (), None
         _identity, blockers = _blocked(
             "project.layout.source_intelligence_unbound",
             "the project requires source intelligence for project maintenance; "
@@ -661,7 +683,7 @@ def _live_pending(root: Path) -> tuple[dict, ...]:
     from literate_ai.projects import ProjectConfigurationStore
 
     _refused, pending = source_intelligence_gate(
-        ProjectConfigurationStore(Path(root)).read().definition
+        ProjectConfigurationStore(Path(root)).read().definition, Path(root)
     )
     return () if pending is None else (pending,)
 
@@ -881,7 +903,7 @@ def content_step(*, origin_provider=None, validator=None, after_phase=None):
                 # The validator's provider decision over the PLANNED policy
                 # (the predecessor's own manifest), before any write.
                 refused, pending = source_intelligence_gate(
-                    observation.project(Path(root)).definition
+                    observation.project(Path(root)).definition, Path(root)
                 )
                 pending = () if pending is None else (pending,)
                 placements = local_edit_placements(planned, previous)
