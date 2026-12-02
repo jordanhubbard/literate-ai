@@ -1575,15 +1575,27 @@ def _publish_composition(
 
 
 def configured_composition_profile() -> str | None:
-    """The operator's composition-profile hint: NONE exists.
+    """The operator's composition-profile hint, or None (canonical).
 
-    The development-evidence configuration schema has no composition-profile
-    field, and adding one is an explicit schema change that is not authorized
-    here, so no configuration is read and the route stays canonical. Tests
-    that show the composed route patch this hint inside the test.
+    Reads ONLY the optional ``composition_profile`` field of the operator's
+    private development-evidence configuration (absent or null: None). It is
+    consulted only by ``documentation_review_route`` for a resolved
+    ``development`` purpose while some profile is REVIEWED; today none is, so
+    in source it is never called. A configuration that refuses (unknown
+    profile, unsafe or unreadable file) is canonical here, never composed: an
+    unknown hint means fresh execution. The hint grants nothing; every
+    participant still loads and validates the full configuration.
     """
 
-    return None
+    from .development_evidence_configuration import (
+        DevelopmentEvidenceConfigurationError,
+        read_development_evidence_composition_profile,
+    )
+
+    try:
+        return read_development_evidence_composition_profile()
+    except DevelopmentEvidenceConfigurationError:
+        return None
 
 
 def production_documentation_gate(run: Callable) -> Callable:

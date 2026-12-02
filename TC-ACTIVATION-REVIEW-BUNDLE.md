@@ -1,0 +1,154 @@
+# TC activation review bundle: C_D / C_C reuse (TEST-CACHE-001 R1, R2-adjacent, R3)
+
+Purpose: everything an independent source/counter/authority review needs to
+decide whether the documentation-graph participant (`P_D`, contract `C_D`)
+and the documentation-authority composition (`P_C`, contract `C_C`) may be
+activated for development reuse, and through which callers. This bundle
+ACTIVATES NOTHING. In source every approval set and registration stays
+CLOSED/EMPTY (section 6 lists them). Branch `work/test-cache-r136`
+(tc-r136-wt); contract text: ADR 0081 (`docs/decisions/0081-covered-semantic-composition.md`),
+PTD (`docs/roadmap/pinned-test-dispatch.md`) rows :84-98, `TC-R13-DESIGN.md`.
+
+Status words: the C_D/C_C contracts are PROPOSED (built inactive) until this
+review accepts the exact bytes listed in section 2. R1/R3 are NOT closed by
+inactive wiring; R9 (measured benefit) is open.
+
+## 1. Exact identities at the bundle's source (compute again after any edit)
+
+| Item | Value |
+|---|---|
+| `C_D` consumer identity (`documentation_consumer_identity`) | `sha256:0f010fb788a23d7571046bc448d8d5402eb41c8e6f05622aaae852a71abe8c26` |
+| `C_C` consumer = contract identity | `sha256:613aa09917dd3bf3d0ac849ac7b2041f06808dbd915a3cb5f945c23af20d63bf` |
+| `C_C` target (`composition_target_identity`) | `sha256:faf574b008d8a1d9710e67bd63ae6ae7ae237ede0fbe399b5b7fa7e806828ffa` |
+| TCB `adapters.documentation_composition` | `sha256:78483b138580cc6791db298a59f65dd611531ab2bfb461849e8f3f185620bafa` |
+| TCB `contracts.documentation_composition` | `sha256:73863cac4a39105bfbddbccbc853fb777358746888de3cd84ef6d49e78fcba3b` (changed in this batch: `DEFINED_COMPOSITION_PROFILES`) |
+| TCB `contracts.identity` | `sha256:730437c1a4ac356474b45d6b260dbf16b76a42bff3125d1674d0627fc4b2fb3b` |
+| Profile name | `documentation-authority@1` (`COMPOSITION_PROFILE`) |
+| Shared coordinates | `framework-release-policy`, `goal-manifest`, `selected-queues`, `project-definition` |
+| Composition residuals | `composition-participant-residual`, `composition-participant-not-current`, `composition-snapshot-mismatch`, `composition-contract-unreviewed` |
+
+The `C_C` approval artifact (section 6) must name exactly these TCB digests of
+the FINAL reviewed bytes; any later byte change invalidates it by
+construction (`_module_digest` at final linearization).
+
+## 2. Closure inputs and invalidation rules (the contract under review)
+
+All decisions go through the one owner (`development_evidence._ConsumptionSession`
+via `PinDispatchService`, fresh markers). A SKIP needs: registered shape;
+complete signed graph verified; trust policy scoped to exactly (repository,
+workflow = consumer contract, target, store); current revocation/validity; an
+EMPTY production residual gate at the tail; the closing recheck.
+
+### `P_D` (coordinate `documentation-graph`, `C_D`)
+Closure inputs (served to the mediated child; the child opens nothing):
+1. bytes of every file under the documentation roots (filesystem walk:
+   ignored files included), the agent skill bytes;
+2. held directory listings of every directory walked (pinned through the
+   same no-follow descriptor; full listing stamps in the catalog);
+3. every link resolution, derived from HELD listings and cross-checked with
+   the canonical `resolve_link_target` (a walk outside held custody keeps
+   `documentation-link-target-metadata-unheld` open: RUN);
+4. the approved unit modules and bound bootstrap (digests), the served
+   stdlib closure, the mediated runtime namespace and archive;
+5. `C_D` = mediated unit contract + documentation consumer policy
+   (including `DOCUMENTATION_CONSUMER_INPUT_CLOSURES`, FOR REVIEW);
+6. target `T` = the profile runtime's documentation target identity.
+
+Invalidation (any one => RUN): a byte, listing entry, link-target listing,
+served stdlib module, runtime identity, `C_D` or `T` change; a stamp that
+fails currentness or a filesystem not eligible for stamps (only ext4/xfs on a
+named block device); a missing/unlisted operator mediated profile; trust,
+revocation, expiry; any open residual; mutation during the operation
+(Unknown, nothing published).
+
+### `P_R` (unchanged, `C_R`, already registered)
+See ADR 0077-0079; its release policy is its own (not `P_D`'s).
+
+### `P_C` (coordinate `documentation-authority`, `C_C`)
+Inputs: the two participant bindings this operation trusted or published,
+each participant's snapshot of the shared coordinates (complete shared
+coverage: an omission is `composition-snapshot-incomplete`, a disagreement
+`composition-snapshot-mismatch`, an empty intersection never composes),
+`C_C`, its in-process target. Invalidation: any participant pin change or
+non-current participant, a snapshot mismatch, an open composition residual,
+an unapproved TCB.
+
+## 3. Counter evidence (focused, labelled TEST trust; not production evidence)
+
+Real composed route (real mediated roadmap unit, real documentation unit,
+real owners; registry/approval patched INSIDE each test only).
+
+Existing (`tests/critical/test_documentation_authority_run.py`): warm = all
+reuse with no `P_D` child, listing or documentation open; release policy =>
+{R, C}; ordinary document => {D, C}; shared queue => {R, D, C}; mutation after
+owner checks never publishes a mixed composition; shared change between
+decisions => snapshot mismatch; forged catalog/pointer never skips;
+interrupted publication => later miss; concurrent producers converge;
+deadline expiry per phase.
+
+New (`tests/critical/test_tc_activation_counters.py`):
+- agent skill change => {R reuse, D run, C run};
+- new linked document (listing + bytes) => {R reuse, D run, C run};
+- change in a directory outside every closure => all reuse, nothing published;
+- new project-root entry => `P_D` and `P_C` never reuse (conservative held
+  root listing for the skill's link);
+- after a warm run, the SOURCE registry and EMPTY approval set => `P_D`/`P_C`
+  never reuse and nothing of theirs is published;
+- configuration field: absent/null => None; a defined name is held but the
+  route stays canonical (`composition_profile_unreviewed`); unknown values
+  refuse (`development_evidence.composition_profile_invalid`) in both the
+  hint reader and the full loader; the hint maps a refusal to canonical.
+
+Not yet covered by a counter (reviewer to decide whether required before
+activation): a served-stdlib byte change and a runtime-target change for
+`P_D` (both fold into `T`/served closure, so they are RUN by construction of
+the signed binding, but no test flips them on the real route); `C_D` /
+`C_C` contract byte change (trust scoped to the old workflow => not
+configured => RUN).
+
+## 4. Configuration (implemented in this batch)
+
+`development-evidence.json` gains an OPTIONAL `composition_profile` field:
+absent or `null` = canonical; any other value must be in
+`DEFINED_COMPOSITION_PROFILES` (`{"documentation-authority@1"}`) or the
+configuration refuses. It is held on `HeldDevelopmentEvidenceConfiguration`
+and read for routing by `read_development_evidence_composition_profile`
+(bounded, private-guarded; grants no trust). `configured_composition_profile`
+returns it; it is consulted only when `REVIEWED_COMPOSITION_PROFILES` is
+non-empty (it is empty), and a refusal is canonical. Nobody's configuration is
+populated by this change.
+
+## 5. Callers (implemented inactive)
+
+`litai project documentation-review` (ADR 0081) and `litai project validate`
+(8d57a1c3d): reconciled purpose first; `release-fresh` from argument,
+environment or CI dominates; composed only for `development` AND a reviewed,
+configured profile. Review question: is extending the blast radius to
+`project validate` accepted (ADR 0081 open question 5)?
+
+## 6. Activation steps and who must act (all CLOSED in source)
+
+| # | Step | Location | Who | Notes |
+|---|---|---|---|---|
+| A1 | Accept the exact `C_D`, `C_C` contracts and counters (sections 2-3) | this bundle | independent reviewer | may require the extra counters in 3 |
+| A2 | Accept `DOCUMENTATION_CONSUMER_INPUT_CLOSURES` and the documentation mediated unit / bootstrap digest | `contracts/mediated_consumer_closure.py`, `contracts/documentation_unit.py` | reviewer | FOR REVIEW today |
+| A3 | Register `DOCUMENTATION_PIN_SHAPE`, `COMPOSITION_PIN_SHAPE` | `adapters/development_evidence.py` `REGISTERED_PIN_SHAPES` | maintainer commit after A1 | NOT `:386`; separate line |
+| A4 | Add the profile to `REVIEWED_COMPOSITION_PROFILES` | `contracts/documentation_composition.py` | maintainer after A1 | |
+| A5 | Add the `C_C` TCB approval artifact over the final bytes | `contracts/documentation_composition_approval.py` | reviewer produces, maintainer commits | |
+| A6 | Close `NATIVE_RESIDUALS_PENDING_REVIEW` / `KEY_PURPOSE_RESIDUALS_PENDING_REVIEW`, open the key-purpose gate | `adapters/development_evidence.py` | reviewer decision | production gate is never empty until then |
+| A7 | Create the ADR 0078 purpose-bound development key and trust policy; write `development-evidence.json` with `composition_profile` | operator's private config | the OPERATOR only | never an agent; K0 untouched and unrelated |
+| A8 | R2 `development_evidence.py:386` applicability guard | denied edit | the USER | external blocker, not reclassified |
+| A9 | Production run under the legitimate operator configuration; R9 measurement | candidate | qualification owner | |
+
+## 7. Re-pins owed (listed, not recorded)
+
+`scripts/review_lifecycle_driver.py --record` (lifecycle driver TCB in
+`literate.project.json`) and `litai project documentation-review --record`
+(documentation authority marker in `docs/architecture/design-traceability.md`)
+are mechanical, but recording them ASSERTS REVIEW of the drift (the script's
+own rule: an independent reviewer that did not author the drift). This writer
+authored the drift on this branch, so it does not record them. They belong to
+the consolidated TC batch after review of the drift since the last re-pin on this line (this branch adds 4ca78bd39..HEAD:
+(gate_attempts, installed_e2e_gate, project_validation, cli/project,
+cli/dispatch, development_evidence_configuration, documentation_authority_run,
+contracts/documentation_composition), together with any R2-line drift.

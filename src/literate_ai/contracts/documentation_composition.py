@@ -33,6 +33,9 @@ COMPOSITION_PROFILE = "documentation-authority@1"
 # EMPTY: no composition profile is reviewed, so the documentation-review route
 # is canonical for every purpose and every configuration.
 REVIEWED_COMPOSITION_PROFILES: frozenset[str] = frozenset()
+# Every composition profile name a configuration may NAME (schema validation).
+# Naming a defined profile grants nothing; only a REVIEWED one routes.
+DEFINED_COMPOSITION_PROFILES: frozenset[str] = frozenset({COMPOSITION_PROFILE})
 
 ROADMAP_COORDINATE = "roadmap-dependencies"
 DOCUMENTATION_COORDINATE = "documentation-graph"
@@ -312,6 +315,7 @@ __all__ = [
     "COMPOSITION_COORDINATE",
     "COMPOSITION_ENTRY",
     "COMPOSITION_PROFILE",
+    "DEFINED_COMPOSITION_PROFILES",
     "COMPOSITION_RESIDUALS",
     "COMPOSITION_SHARED_COORDINATES",
     "COMPOSITION_TCB_MODULES",

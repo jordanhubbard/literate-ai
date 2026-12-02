@@ -154,6 +154,10 @@ class HeldDevelopmentEvidenceConfiguration:
     # is held and re-observed by that operation (never by this value). None for
     # every standalone load, which captures and holds its own isolation.
     delegated_release_isolation: object = field(default=None, repr=False)
+    # ADR 0081 (inactive): the composition profile the operator named, or
+    # None. Only a DEFINED profile name is accepted; naming one grants
+    # nothing: the route also requires it in REVIEWED_COMPOSITION_PROFILES.
+    composition_profile: str | None = None
 
     def require_unchanged(self) -> None:
         if self.delegated_release_isolation is not None:
@@ -222,6 +226,67 @@ def _mediated_profile(value) -> str | None:
     ):
         _refuse("profile_invalid")
     return name
+
+
+def _composition_profile(value) -> str | None:
+    """The optional composition profile: absent or null is None (canonical).
+
+    Any other value must be exactly one DEFINED composition profile name
+    (``contracts.documentation_composition.DEFINED_COMPOSITION_PROFILES``);
+    an unknown name, a non-string or an empty string refuses. Defined is not
+    reviewed: the route separately requires ``REVIEWED_COMPOSITION_PROFILES``.
+    """
+
+    from literate_ai.contracts.documentation_composition import (
+        DEFINED_COMPOSITION_PROFILES,
+    )
+
+    name = value.get("composition_profile")
+    if name is None:
+        return None
+    if type(name) is not str or name not in DEFINED_COMPOSITION_PROFILES:
+        _refuse("composition_profile_invalid")
+    return name
+
+
+def read_development_evidence_composition_profile(
+    *, path: Path | None = None
+) -> str | None:
+    """Route hint ONLY: the operator-named composition profile, or None.
+
+    The same bounded, private-guarded read as the mediated-profile bootstrap.
+    It grants no trust and validates no key, policy or scope; every
+    participant of a composed operation still loads and validates the full
+    configuration under its own contract. ``None`` for no file, a disabled
+    configuration, or no ``composition_profile``; an invalid value refuses.
+    """
+
+    if os.name != "posix":
+        return None
+    path = development_evidence_configuration_path() if path is None else path
+    try:
+        path = _path(str(path))
+        if not os.path.lexists(path):
+            return None
+        before = private_input_guard(path, private=True)
+        part = PinnedInputClosure(
+            maximum_files=1,
+            maximum_file_bytes=_MAXIMUM_CONFIGURATION_BYTES,
+            maximum_total_bytes=_MAXIMUM_CONFIGURATION_BYTES,
+        )
+        raw = part.pin(path, boundary=path.parent, label="configuration")
+        if private_input_guard(path, private=True) != before:
+            _refuse("configuration_changed")
+        decoded = _decode(raw)
+        if type(decoded) is not dict or decoded.get("enabled") is not True:
+            return None
+        return _composition_profile(decoded)
+    except DevelopmentEvidenceConfigurationError:
+        raise
+    except PrivateInputUnsafeError:
+        _refuse("private_input_unsafe")
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        _refuse("configuration_unavailable")
 
 
 def read_development_evidence_profile(
@@ -349,9 +414,10 @@ def load_development_evidence_configuration(
                     "telemetry_scopes",
                 }
             ),
-            optional=frozenset({"mediated_profile"}),
+            optional=frozenset({"mediated_profile", "composition_profile"}),
         )
         mediated_profile = _mediated_profile(value)
+        composition_profile = _composition_profile(value)
         if value["purpose"] != DEVELOPMENT_EVIDENCE_PURPOSE:
             _refuse("purpose_invalid")
         projects = value["projects"]
@@ -485,6 +551,7 @@ def load_development_evidence_configuration(
             tuple(guards),
             mediated_profile,
             release_isolation,
+            composition_profile,
         )
         held.require_unchanged()
         return held
@@ -509,5 +576,6 @@ __all__ = [
     "HeldDevelopmentEvidenceConfiguration",
     "development_evidence_configuration_path",
     "load_development_evidence_configuration",
+    "read_development_evidence_composition_profile",
     "read_development_evidence_profile",
 ]
