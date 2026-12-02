@@ -26888,8 +26888,8 @@ PR #228 conflict-resolution evidence: merged main `9550a17743cf983a790dd22de471f
 - **Depends on:** none
 - **Completion prerequisites:** none
 - **Implementation:**
-  - [ ] Resolve all declared readable targets consistently for provider discovery, retained-review recovery, Standard composition and remote materialization; forbid unbound or raw directory fallback.
-  - [ ] Determine exact requested Component/target applicability before provider ambiguity, using existing authenticated current authority or a separately reviewed selector; retain refusal for genuinely ambiguous applicable membership.
+  - [x] Resolve all declared readable targets consistently for provider discovery, retained-review recovery, Standard composition and remote materialization; forbid unbound or raw directory fallback.
+  - [x] Determine exact requested Component/target applicability before provider ambiguity, using existing authenticated current authority or a separately reviewed selector; retain refusal for genuinely ambiguous applicable membership.
 - **Evidence:**
   - [ ] Execute actual public retained-source admission, accepted-only build and run without coding-agent calls for default and project-relative targets, successive revisions and multiple Components. Verify absent, stale, malformed and ambiguous membership controls and unchanged historical bytes.
   - [ ] Run focused cache/discovery and installed/native/integrated checks; preserve all remaining 1.4 qualification requirements.
@@ -26935,6 +26935,17 @@ PR #228 conflict-resolution evidence: merged main `9550a17743cf983a790dd22de471f
   and historical-membership selection remain release blockers.
 - **Next unchecked action:** complete exact integrated and installed/native
   qualification for declared-cache transport and Component/project-root selection.
+- **Implementation-status reconciliation:** Source inspection at `34cae0414`
+  confirms the later implementation and development records below supersede the
+  two unchecked implementation markers. The shared read-only declared-target
+  resolver serves discovery and composition; verified membership is filtered by
+  explicit entry identity and current Component lock before provider ambiguity.
+  Project-root rebuild validates selections against its complete current lock
+  set and partitions them before executing any Component. Controller dispatch
+  carries the same selection, and receiver discovery uses its restored custody.
+  This corrects stale status only: the two evidence boxes and parent remain open,
+  including native Windows, aligned SSH, noneditable installed and exact final
+  integration requirements. No new execution or release qualification is claimed.
 - **Installed continuation execution plan:** Extend the canonical wheel harness
   with actual installed-distribution observation and public retained admission,
   accepted-only build and run. Exercise default and declared project-relative
