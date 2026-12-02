@@ -104,11 +104,23 @@ class ResidueDriftTests(_ProtectedRootFixture):
                 rows = [row for row in result.get("compensation", ())
                         if row.get("status") == "recovery_required"]
                 self.assertEqual(len(rows), 1, result)
-                self.assertEqual(rows[0].get("owner"), "metadata", result)
-                code = rows[0].get("error")
+                # The FIRST owner (reverse order) whose own re-proof covers
+                # the drifted residue refuses: the framework owner re-proves
+                # its rolled-back residue during its re-compensation, or the
+                # metadata owner's relocation re-proves it before the move.
+                owner, code = rows[0].get("owner"), rows[0].get("error")
+                self.assertIn((owner, code), {
+                    ("framework", "project.layout.framework_transaction_conflict"),
+                    ("metadata", "project.layout.recovery_conflict"),
+                    ("metadata", "project.layout.recovery_pending"),
+                }, result)
+                # Every owner before it re-compensated or never wrote.
+                before = result["compensation"][:result["compensation"].index(rows[0])]
+                self.assertTrue(all(row["status"] in ("compensated",
+                                                      "refused_before_write")
+                                    for row in before), result)
         self.assertIsInstance(code, str)
-        self.assertIn(code, {"project.layout.recovery_conflict",
-                             "project.layout.recovery_pending"}, code)
+        self.assertTrue(code.startswith("project.layout."), code)
         # No move: litai and future are exactly as the crash left them
         # (plus the drift), and the record is unchanged.
         self.assertEqual(_nodes(self.root / "litai"), litai)
