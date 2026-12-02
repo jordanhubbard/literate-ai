@@ -102,9 +102,20 @@ def _read_cargo_claim(key: Path) -> str | None:
         return None
     if path_is_link_or_reparse(key) or not stat.S_ISREG(metadata.st_mode):
         raise LocalStandardLifecycleError("Cargo workspace claim is unsafe")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    descriptor = os.open(key, flags)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     try:
+        descriptor = os.open(key, flags)
+    except OSError as exc:
+        raise LocalStandardLifecycleError("Cargo workspace claim is unsafe") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise LocalStandardLifecycleError("Cargo workspace claim is unsafe")
         content = os.read(descriptor, _CARGO_CLAIM_READ_BYTES + 1)
     finally:
         os.close(descriptor)
