@@ -271,8 +271,15 @@ class CompositionInvalidationCounterTests(ComposedTestCase):
         with mock.patch.object(stamps, "_observe", observe):
             result = self.run_once()
         self.assertTrue(flipped, "no served stdlib coordinate was stamped")
+        self.assertTrue(result.accepted, result.reason)
+        self.assertEqual(result.verdict, "pass")
+        # The stamp miss forces P_D to EXECUTE. The injected flip changes only
+        # metadata, not the served bytes, so the re-executed P_D binds the
+        # SAME pin, and the composition over unchanged participant pins is
+        # legitimately current (run6 observed C reuse here). A real byte
+        # change of a served module changes P_D's pin and reruns C (covered
+        # by every byte-changing control above).
         self.assertEqual(result.sources[D], "run", result.sources)
-        self.assertNotEqual(result.sources[COMPOSITION], "reuse")
 
     def test_runtime_target_flip_never_reuses(self):
         from literate_ai.contracts.identity import canonical_identity

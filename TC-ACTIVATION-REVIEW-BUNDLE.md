@@ -114,7 +114,10 @@ from this batch on; baseline cold run + warm all-reuse in every test):
   root listing for the skill's link);
 - **served-stdlib flip** (a runtime-anchored `.py` stamp observed changed;
   injected at the `lstat` observation boundary, the host runtime is never
-  written) => `P_D` RUN, `P_C` not reused;
+  written) => `P_D` EXECUTES. `P_C` then reuses (observed in run6): the
+  flip changes only metadata, so the re-executed `P_D` binds the same pin
+  and the composition over unchanged participant pins is current. A real
+  served-byte change changes `P_D`'s pin and reruns `P_C`;
 - **runtime-target flip** (`documentation_target_identity` yields another
   runtime's `T`) => `P_D` and `P_C` never reuse;
 - **`C_D` contract byte change** (the consumer contract document gains a
