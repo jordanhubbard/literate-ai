@@ -146,6 +146,7 @@ lists the per-project fields and their defaults.
 - [Same-execution native-input mediation, observation only](decisions/0079-native-input-mediation.md)
 - [Accepted admitted-source continuation in the admitting command](decisions/0080-admitted-source-continuation.md)
 - [Proposed covered semantic composition for project documentation](decisions/0081-covered-semantic-composition.md)
+- [Proposed closed provider broker for required source intelligence (design only)](decisions/0082-closed-provider-broker.md)
 - [User-directed work loop](architecture/user-directed-work-loop.md)
 - [Project release protocol](architecture/project-releases.md)
 - [Skill architecture](architecture/skills.md)
