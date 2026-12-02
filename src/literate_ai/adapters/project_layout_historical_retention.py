@@ -450,14 +450,67 @@ def v_journal_coordinate(retention: Retention, v_identity: str) -> Path:
 
 def classify(retention: Retention) -> dict:
     """A3: refuse unless ``litai/`` is exactly Q, Q-ancestors and U's
-    anchored candidates (``revalidate`` with no V names) and holds no
-    contained manifest; then the root is a LEGACY ROOT WITH PROTECTED
-    RETENTION (never ``framework_directory = "litai"``)."""
+    anchored candidates plus the names a COMMITTED V's witnessed members
+    record admits (``revalidate``; never observation). No contained
+    manifest: a LEGACY ROOT WITH PROTECTED RETENTION (never
+    ``framework_directory = "litai"``). A contained manifest is admitted
+    ONLY when a committed V's own members record lists it (the root was
+    contained by that V): a CONTAINED ROOT WITH PROTECTED RETENTION, routed
+    to the original contained owners. Any other contained manifest refuses
+    ``retained_member_changed``."""
     revalidate(retention)
     if hr._node_at(retention.root / "litai" / "literate.project.json") is not None:
-        hr._fail("retained_member_changed", "a contained manifest sits in the retained litai/")
+        if "literate.project.json" not in admitted_v_names(retention).get("litai", ()):
+            hr._fail("retained_member_changed",
+                     "a contained manifest sits in the retained litai/")
+        return {"classification": "contained-protected-retention",
+                "protects": retention.binding()}
     return {"classification": "legacy-protected-retention",
             "protects": retention.binding()}
+
+
+def contained_update_guard(root, targets) -> None:
+    """§7.3 (DESIGN-AMENDMENT-7.5 §3.4) for the ORIGINAL contained template
+    owner (``apply_project_update``) BEFORE its first write. A constant
+    no-op unless a completed historical recovery U protects ``root`` (no
+    singleton journal: one ``lexists``, nothing else read). Otherwise:
+    every Q row, the child-set rule (a committed V's names admitted only
+    through its witnessed members record) and U's anchors re-validate; each
+    write target passes the A5 proof (never a Q row, below one or an
+    anchored candidate); and a target that would ADD a name directly below
+    a child-checked Q directory refuses typed (no witnessed record would
+    ever admit it), all before any write."""
+    from literate_ai.adapters.project_layout_migration import layout_coordination
+    from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+    root = Path(root)
+    try:
+        coordination = layout_coordination(root)
+    except ProjectLayoutPlanError:
+        return
+    if not os.path.lexists(coordination.journal):
+        return
+    retention = load_retention(root, coordination)
+    if retention is None:
+        return
+    revalidate(retention)
+    directories = q_directories(retention)
+    for target in targets:
+        relative = _root_relative(root, target)
+        if relative is None or relative.startswith("../"):
+            continue
+        found = effect_problems(retention, relative)
+        if found:
+            hr._fail("retained_target_conflict", "; ".join(found[:20]))
+        for directory in directories:
+            if relative.startswith(directory + "/"):
+                head = relative[len(directory) + 1:].split("/", 1)[0]
+                if not os.path.lexists(root / directory / head):
+                    hr._fail(
+                        "retained_target_conflict",
+                        "a contained update would add an unrecorded name to a "
+                        f"protected directory: {directory}/{head}",
+                    )
 
 
 # ---------------------------------------------------------------------------

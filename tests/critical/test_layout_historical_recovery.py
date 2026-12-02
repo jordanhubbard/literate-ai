@@ -2236,5 +2236,108 @@ class EndToEndProtectedUpdateTests(_ProtectedRootFixture):
 
 
 
+class LaterAppliedVTests(_ProtectedRootFixture):
+    """Item 3 (focused, replaces the hand-written ``errors.log`` fixture,
+    which had no owner facts): a SECOND APPLIED commit on the contained
+    protecting root through the ORIGINAL public issuer. After the first V
+    committed, the upstream template of a V-placed framework file changes
+    (the fixture's upstream text, exactly as the contained root update
+    tests model it); the PUBLIC ``litai update --apply`` routes to the
+    contained root owner (three-way template update) and APPLIES it with
+    exit 0, Q intact and the first V's members admitted only through its
+    witnessed members record; the FOLLOWING update is a clean no-op."""
+
+    first_v = EndToEndProtectedUpdateTests.first_v
+
+    def invoke(self, *options):
+        import io
+        from unittest import mock
+
+        from literate_ai.cli import dispatch
+
+        output, error = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"LITAI_NO_SELF_UPDATE": "1"}),
+            mock.patch.object(dispatch, "maybe_host_self_update", return_value=None),
+            mock.patch.object(dispatch, "ensure_user_mcp_catalog", return_value=False),
+        ):
+            status = dispatch.main(["--json", "update", str(self.root), *options],
+                                   stdout=output, stderr=error)
+        return status, output.getvalue(), error.getvalue()
+
+    @unittest.skipUnless(os.name == "posix", "member-wise placement is POSIX-only")
+    def test_later_template_change_commits_through_the_public_update(self):
+        from unittest import mock
+
+        from literate_ai.adapters import project_layout_historical_retention as hp
+        from literate_ai.adapters import project_layout_update as composer
+        from literate_ai.adapters import project_update_apply as publication
+        from literate_ai.adapters import project_updates as updates
+        from literate_ai.cli import project
+        from tests.critical.test_update_layout_framework_predecessor import (
+            modeled_origin,
+        )
+        from tests.support.fixtures_test_repository_initialization_e2e import origin
+
+        self.first_v()
+        retention = hp.load_retention(self.root, self.coordination)
+        first = hp.admitted_v_names(retention)
+        relative = "litai/SKILL.md"
+        target = self.root / relative
+        self.assertIn("SKILL.md", first.get("litai", []), first)
+        before = target.read_bytes()
+        after = before + b"\nLater upstream guidance.\n"
+        render = updates._upstream_template
+
+        def upstream(*args, **kwargs):
+            content = dict(render(*args, **kwargs))
+            content[relative] = after
+            return content
+
+        with (
+            modeled_origin(),
+            mock.patch.object(updates, "_upstream_template", side_effect=upstream),
+            mock.patch.object(publication, "_upstream_template", side_effect=upstream),
+            mock.patch.object(
+                project, "FilesystemProjectUpdateAdapter",
+                side_effect=lambda: updates.FilesystemProjectUpdateAdapter(
+                    origin_provider=origin)),
+        ):
+            # The contained protecting root is CONTAINED: the layout stage is
+            # a clean no-op and the public update reaches the contained owner.
+            self.assertEqual(composer.detect_layout_state(self.root).state,
+                             composer.CONTAINED)
+            status, out, err = self.invoke("--apply")
+            self.assertEqual(status, 0, out + err)
+            result = json.loads(out)["result"]
+            self.assertEqual(result["mode"], "applied", result)
+            self.assertIn(relative, result["application"]["applied"], result)
+            self.assertEqual(target.read_bytes(), after)
+            self.assertEqual(_census(self.journal), self.retained)
+            self.assertEqual(
+                _census(self.root / "litai/.literate/framework-placement-x"),
+                self.placement)
+            hp.revalidate(hp.load_retention(self.root, self.coordination))
+            # The FOLLOWING update: nothing upstream moved, nothing applied.
+            status, out, err = self.invoke()
+            self.assertEqual(status, 0, out + err)
+            again = json.loads(out)["result"]
+            self.assertEqual(again["mode"], "read-only-plan", again)
+            rows = {row["path"]: row for row in again["framework"]["files"]}
+            self.assertIn(rows.get(relative, {}).get("classification", "unchanged"),
+                          {"unchanged", "already-current"}, rows.get(relative))
+            self.assertFalse(
+                [path for path, row in rows.items()
+                 if row.get("classification") not in ("unchanged", "already-current",
+                                                      "preserved-dynamic")],
+                rows)
+        later = hp.admitted_v_names(hp.load_retention(self.root, self.coordination))
+        for directory, names in first.items():
+            self.assertLessEqual(set(names), set(later.get(directory, ())))
+        state, plan, result = self.update()
+        self.assertEqual(state.state, composer.CONTAINED, state)
+        self.assertEqual((plan["blockers"], plan["steps"], result), ([], [], None))
+
+
 if __name__ == "__main__":
     unittest.main()

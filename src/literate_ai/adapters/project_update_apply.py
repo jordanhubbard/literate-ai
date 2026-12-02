@@ -415,6 +415,20 @@ def apply_project_update(
     checkpoint_before_write = checkpoint_guard if native else None
     if native:
         _require_native_update_git_boundary(root, native_paths)
+    # §7.3: on a root a completed historical recovery protects, the contained
+    # owner's targets are proved against U's Q before the first write (a
+    # constant no-op on every other root).
+    from literate_ai.adapters.project_layout_historical_retention import (
+        contained_update_guard,
+    )
+
+    contained_update_guard(
+        root,
+        [
+            *(_project_path(root, path) for path in write_content),
+            Path(bases.checkpoint),
+        ],
+    )
     written: list[str] = []
     receipts = {}
     advanced = []
