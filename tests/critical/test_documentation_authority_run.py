@@ -407,6 +407,60 @@ class ComposedControlTests(ComposedTestCase):
         delegated = [item for item in self.trust.loads if item[2]]
         self.assertEqual(delegated, self.trust.loads)
 
+    def test_a_definition_edited_after_load_never_binds_new_stamps_to_it(self):
+        """Codex source question: ``P_D`` interprets roots, skill and framework
+        directory from the CALLER's loaded project while it stamps the
+        CURRENT definition. A definition edited after the caller loaded it
+        (here: a new documentation root) must refuse, never publish the old
+        interpretation under the new definition's stamps, and never let a
+        later caller of the new definition reuse that interpretation."""
+        import dataclasses
+
+        from literate_ai.projects import LoadedProject, load_project
+
+        self.labelled_test_trust()
+        cold = self.run_once()
+        self.assertTrue(cold.accepted, cold.reason)
+        warm = self.run_once()
+        self.assertTrue(warm.accepted, warm.reason)
+        self.assertEqual(set(warm.sources.values()), {"reuse"}, warm.sources)
+        # A caller whose interpretation is another definition than the
+        # recorded one (same file on disk, same stamps): never a reuse.
+        snapshot = self.project._snapshot
+        other = snapshot.content.replace(b"}", b" }", 1)
+        self.assertNotEqual(other, snapshot.content)
+        foreign = LoadedProject(
+            self.project.root,
+            self.project.definition,
+            _snapshot=dataclasses.replace(snapshot, content=other),
+        )
+        project, self.project = self.project, foreign
+        mismatched = self.run_once()
+        self.project = project
+        self.assertFalse(mismatched.accepted)
+        self.assertIn("closure_capture_drift", mismatched.reason)
+        self.assertNotEqual(mismatched.sources.get(D), "reuse")
+        self.assertNotIn(D, mismatched.published)
+        # The load/capture race: the definition gains a documentation root
+        # AFTER the caller loaded it and BEFORE P_D captures.
+        self.touch_later()
+        (self.root / "more").mkdir()
+        (self.root / "more/extra.md").write_text("# Extra\n")
+        definition = self.root / "literate.project.json"
+        document = json.loads(definition.read_bytes())
+        document["documentation_roots"] = [*document["documentation_roots"], "more"]
+        definition.write_text(json.dumps(document) + "\n", encoding="utf-8")
+        raced = self.run_once()
+        self.assertFalse(raced.accepted)
+        self.assertIn("closure_capture_drift", raced.reason)
+        self.assertNotIn(D, raced.published)
+        self.assertNotIn(C, raced.published)
+        # A caller of the NEW definition never reuses the old interpretation.
+        self.project = load_project(self.root)
+        self.assertIn(self.root / "more", self.project.roots("documentation"))
+        current = self.run_once()
+        self.assertNotEqual(current.sources.get(D), "reuse", current.sources)
+
     def test_shared_change_between_decisions_is_a_snapshot_mismatch(self):
         self.labelled_test_trust()
         queue = self.root / BOUND_QUEUE

@@ -8,6 +8,7 @@ composition TCB sets stay EMPTY, and the tests that patch them say so.
 from __future__ import annotations
 
 import builtins
+import contextvars
 import dataclasses
 import importlib.util
 import io
@@ -547,6 +548,23 @@ def _in_child_process(call) -> int:
     return os.waitstatus_to_exitcode(status)
 
 
+def _refused_in_child(call, code: str, untouched) -> int:
+    """0 when a forked child is refused with ``code`` and, in the child,
+    ``untouched()`` still holds afterwards; 1 when admitted."""
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - child
+        result = 2
+        try:
+            call()
+            result = 1
+        except composition.CompositionUnknown as exc:
+            result = 0 if exc.code == code and untouched() else 3
+        finally:
+            os._exit(result)
+    _pid, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status)
+
+
 class ResourceScopeTests(unittest.TestCase):
     """No-op TEST capabilities model held closures; one real closure test."""
 
@@ -784,6 +802,63 @@ class ResourceScopeTests(unittest.TestCase):
         self.assertIs(
             composition.prepublication_boundary(scope, result).composition, result
         )
+
+    def test_a_foreign_release_leaves_the_owner_scope_and_custody_intact(self):
+        scope, *capabilities = self.held_scope()
+        foreign = "documentation_composition.scope_release_foreign"
+
+        def untouched():
+            return all(item.released == 0 for item in capabilities)
+
+        # Another thread of the same process.
+        self.assertEqual(_in_other_thread(scope.release), [foreign])
+        # A forked child: refused there, and nothing released in the child.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            self.assertEqual(_refused_in_child(scope.release, foreign, untouched), 0)
+        # Another (empty) context and a COPY of the owner's context.
+        for context in (contextvars.Context(), contextvars.copy_context()):
+            with self.assertRaises(composition.CompositionUnknown) as caught:
+                context.run(scope.release)
+            self.assertEqual(caught.exception.code, foreign)
+        # The owner's scope is still live and usable; nothing was released.
+        self.assertTrue(untouched())
+        scope._require_live()
+        result = self.compose(scope)
+        self.assertIs(
+            composition.prepublication_boundary(scope, result).composition, result
+        )
+        # The owner's own unwind releases every capability exactly once.
+        scope.release()
+        self.assertEqual([item.released for item in capabilities], [1, 1, 1])
+        scope.release()
+        self.assertEqual([item.released for item in capabilities], [1, 1, 1])
+        self.assertUnknown("scope_not_live", scope._require_live)
+
+    def test_a_foreign_release_of_a_held_participant_capability_is_refused(self):
+        from literate_ai.adapters import documentation_authority_run as run_module
+
+        released: list[str] = []
+        held = run_module._Held(contract.DOCUMENTATION_COORDINATE)
+        held.own(lambda: released.append("stack"))
+        held.attach(lambda: None)
+        foreign = (
+            "documentation_composition.capability_release_foreign:"
+            + contract.DOCUMENTATION_COORDINATE
+        )
+        self.assertEqual(_in_other_thread(held.release), [foreign])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            self.assertEqual(
+                _refused_in_child(held.release, foreign, lambda: not released), 0
+            )
+        # The owner's custody is intact: still current, nothing released.
+        self.assertEqual(released, [])
+        held.require_unchanged()
+        held.release()
+        self.assertEqual(released, ["stack"])
+        held.release()
+        self.assertEqual(released, ["stack"])
 
     def test_shared_snapshot_mismatch(self):
         scope, *_ = self.held_scope()

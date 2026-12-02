@@ -373,6 +373,7 @@ def observe_project_documentation_unit(
     adopt: Callable[[object], None] | None = None,
     mediation: bool = False,
     adopt_mediation: Callable[[object], None] | None = None,
+    bind_definition: bool = False,
 ) -> DocumentationUnitObservation:
     """Run the documentation unit fresh over a loaded project, or Unknown.
 
@@ -397,6 +398,16 @@ def observe_project_documentation_unit(
     resolution answered from held directory listings of this same closure.
     ``adopt_mediation`` receives the live mediated state of an observed result
     (the scope then rechecks and releases it); otherwise it is released here.
+
+    ``bind_definition=True`` (ADR 0081 composed ``P_D``, inactive) binds the
+    INTERPRETATION to the definition bytes: the roots, agent skill and
+    framework directory come from the passed project, so its held
+    configuration snapshot's exact manifest bytes are pinned into this same
+    closure (``definition:<relative>``) and must equal the bytes read now. A
+    project without a snapshot, or a definition edited after the caller
+    loaded it, is Unknown: new-definition stamps are never attached to an
+    old interpretation, and the pinned bytes are rechecked with every other
+    input through capture and the final linearization.
     """
 
     from literate_ai.documentation import resolve_link_target
@@ -429,16 +440,31 @@ def observe_project_documentation_unit(
     adopted = False
     state = None
     state_adopted = False
+    snapshot = getattr(project, "_snapshot", None) if bind_definition else None
+    if bind_definition and snapshot is None:
+        return unknown("definition_unbound")
+    # The skill (and, when bound, the definition) beyond the documentation set.
+    extra = 2 if bind_definition else 1
     closure = PinnedInputClosure(
-        maximum_files=DEFAULT_MAXIMUM_DOCUMENTATION_FILES + 1,
+        maximum_files=DEFAULT_MAXIMUM_DOCUMENTATION_FILES + extra,
         maximum_file_bytes=DEFAULT_MAXIMUM_DOCUMENTATION_FILE_BYTES,
         maximum_total_bytes=(
             documentation_total_byte_limit(project)
-            + DEFAULT_MAXIMUM_DOCUMENTATION_FILE_BYTES
+            + extra * DEFAULT_MAXIMUM_DOCUMENTATION_FILE_BYTES
         ),
     )
     try:
         try:
+            if snapshot is not None:
+                definition = Path(os.path.abspath(snapshot.manifest_path))
+                definition_relative = definition.relative_to(root).as_posix()
+                closure.pin(
+                    definition,
+                    boundary=root,
+                    label="definition:" + definition_relative,
+                    expected_content=snapshot.content,
+                )
+                io.append(("read", definition_relative, "pin", len(snapshot.content)))
             paths = _hold_documentation(project, closure, io)
             skill_bytes = closure.pin(
                 project.agent_skill,

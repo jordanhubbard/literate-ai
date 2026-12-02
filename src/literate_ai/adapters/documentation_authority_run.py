@@ -43,6 +43,7 @@ import json
 import os
 import platform
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
@@ -590,6 +591,10 @@ class _Held:
 
     It is attached exactly once (the original); a second attach refuses. The
     scope rechecks it and releases it (with every stack it owns) once.
+
+    Only its ORIGINAL owner (the process and thread that created it, inside
+    the operation) releases it; a foreign release is refused and changes
+    nothing, so the owner's custody stays held.
     """
 
     def __init__(self, name: str) -> None:
@@ -597,6 +602,8 @@ class _Held:
         self._check: Callable[[], None] | None = None
         self._releases: list[Callable[[], None]] = []
         self._released = False
+        self._pid = os.getpid()
+        self._thread = threading.get_ident()
 
     def attach(self, check: Callable[[], None]) -> None:
         if self._check is not None:
@@ -617,6 +624,8 @@ class _Held:
     def release(self) -> None:
         if self._released:
             return
+        if self._pid != os.getpid() or self._thread != threading.get_ident():
+            raise CompositionUnknown(f"capability_release_foreign:{self.name}")
         self._released = True
         failures = []
         for release in reversed(self._releases):
@@ -1137,6 +1146,38 @@ def _documentation_candidate(project, *, common, target, anchors, ledger, hold):
     return OwnedStampCandidate(pin.identity.uri, catalog, catalog.identity), documents
 
 
+def _definition_binding(project) -> tuple[str, str]:
+    """(closure label, content identity) of the definition bytes the caller's
+    project INTERPRETS; a project without its held snapshot is Unknown."""
+
+    snapshot = getattr(project, "_snapshot", None)
+    if snapshot is None:
+        raise CompositionUnknown("participant_unknown:documentation:definition_unbound")
+    root = Path(os.path.abspath(project.root))
+    relative = Path(os.path.abspath(snapshot.manifest_path)).relative_to(root)
+    return "definition:" + relative.as_posix(), snapshot.content_identity.uri
+
+
+def _definition_bound(project, documents) -> bool:
+    """Whether a reuse candidate's pinned definition is the caller's.
+
+    ``P_D`` pins the definition bytes it interpreted into its held closure
+    (``bind_definition``); its stamps then prove the CURRENT file is those
+    bytes. A reuse is sound only when the caller interprets the same bytes,
+    at the same location; anything else, or an unreadable record, is a miss.
+    """
+
+    label, identity = _definition_binding(project)
+    try:
+        inputs = json.loads(documents.manifests_bytes)["data"]["inputs"]
+        recorded = [
+            ident for labels, ident in inputs if any(item == label for item in labels)
+        ]
+    except (ValueError, KeyError, TypeError):
+        return False
+    return recorded == [identity]
+
+
 def _documentation(
     scope,
     project,
@@ -1158,6 +1199,9 @@ def _documentation(
     )
     from .roadmap_unit import _package_root
 
+    # The caller's interpretation must be bound to its held definition bytes
+    # (refused here, before any capability is taken, when it cannot be).
+    _definition_binding(project)
     held = scope.adopt(DOCUMENTATION_COORDINATE, _Held(DOCUMENTATION_COORDINATE))
     target = documentation_target_identity(runtime_executable)
     custody: list = []
@@ -1208,6 +1252,12 @@ def _documentation(
         # A candidate naming another pin than the documents it carries never
         # decides anything: RUN.
         selection = type(selection)("run", "candidate_pin_mismatch")
+    if selection.action == "reuse_candidate" and not _definition_bound(
+        project, candidate_documents
+    ):
+        # The candidate's verdict was computed for another interpretation of
+        # the project definition than the caller's: RUN.
+        selection = type(selection)("run", "candidate_definition_mismatch")
     if selection.action == "reuse_candidate":
         capability = _StampCapability(candidate.catalog, anchors, ledger, custody)
         subject = json.loads(candidate_documents.subject_bytes)
@@ -1280,6 +1330,7 @@ def _documentation(
                 adopt=adopt,
                 mediation=True,
                 adopt_mediation=adopt_mediation,
+                bind_definition=True,
             )
             ran.append(observed)
             built = None
