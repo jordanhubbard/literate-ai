@@ -995,24 +995,21 @@ def _load_lineage(root: Path):
     return FilesystemRepositoryLineageStore(root).load()
 
 
-def _protected_retention_selection(root: Path) -> None:
-    """§7.3 rev10 A3, BEFORE the inventory (which refuses an occupied
-    ``litai`` target): a singleton occupied by the PROTECTED historical
-    journal of a completed, host-anchored recovery is not a pending
-    migration. Q is re-validated with the child-set rule, the singleton must
-    be exactly Q and ``litai/`` exactly Q, Q-ancestors and U's anchored
-    candidates (a legacy root with protected retention); a failure refuses
-    typed. V is then refused ``historical_retained_update_owners`` at the
-    issued predecessor contract (A5/C1; see UNRESOLVED), before any write."""
+def _protected_retention_selection(root: Path):
+    """§7.3 rev10 A3, BEFORE the inventory: a singleton occupied by the
+    PROTECTED historical journal of a completed, host-anchored recovery is
+    not a pending migration. Q is re-validated with the child-set rule, the
+    singleton must be exactly Q and ``litai/`` exactly Q, Q-ancestors and
+    U's anchored candidates (a LEGACY ROOT WITH PROTECTED RETENTION); a
+    failure refuses typed. Returns the verified ``Retention`` (the caller
+    plans under its A4 scope and binds it), or None on every other root
+    (whose selection is then exactly as before)."""
     try:
         coordination = layout_coordination(root)
     except ProjectLayoutPlanError:
-        return  # refused again, in its original order, by the selection below
+        return None  # refused again, in its original order, below
     if not _owner_call("os.path.lexists", os.path.lexists, coordination.journal):
-        return
-    from literate_ai.adapters.project_layout_historical_recovery import (
-        refuse_unresolved,
-    )
+        return None
     from literate_ai.adapters.project_layout_historical_retention import (
         classify,
         load_retention,
@@ -1020,12 +1017,28 @@ def _protected_retention_selection(root: Path) -> None:
 
     retention = load_retention(root, coordination)
     if retention is None:
-        return  # an ordinary pending journal: ``recovery_pending`` below
-    classified = classify(retention)
-    refuse_unresolved(
-        "historical_retained_update_owners",
-        f"{classified['classification']}; protected: {coordination.journal}",
-    )
+        return None  # an ordinary pending journal: ``recovery_pending`` below
+    classify(retention)
+    return retention
+
+
+def _require_unprotected_apply(plan: dict) -> None:
+    """The metadata owner's APPLY on a protecting root (a plan binding
+    ``historical_protects``) needs A3's disjoint journal coordinate
+    (``<git-admin>/literate-layout-migration-<d(V)>`` through every journal
+    consumer) and A5's member-wise placement into the retained ``litai/``
+    (no whole-directory rename onto a Q-ancestor) with its member-wise
+    rollback. Neither is implemented: refuse typed BEFORE any write."""
+    if "historical_protects" in plan:
+        from literate_ai.adapters.project_layout_historical_recovery import (
+            refuse_unresolved,
+        )
+
+        refuse_unresolved(
+            "historical_retained_update_owners",
+            "metadata apply: A3 journal coordinate and A5 member-wise placement "
+            "into the retained litai/ are not implemented",
+        )
 
 
 def _read_selection(
@@ -1035,8 +1048,14 @@ def _read_selection(
     place_imported_catalogs: bool = False,
     place_release_policy: bool = False,
 ) -> tuple[dict, Path, dict]:
-    _protected_retention_selection(root)
-    inventory = plan_project_layout(root)
+    retention = _protected_retention_selection(root)
+    if retention is None:
+        inventory = plan_project_layout(root)
+    else:
+        from literate_ai.adapters.project_layout_historical_scope import protecting
+
+        with protecting(retention):
+            inventory = plan_project_layout(root)
     snapshot = _owner_call(
         "projects.discover", ProjectConfigurationStore.discover, root
     )
@@ -1060,7 +1079,9 @@ def _read_selection(
 
         plan, selection = plan_contained_catalog_continuation(root, references)
         return plan, coordination, {"catalog_continuation": selection}
-    if _owner_call("os.path.lexists", os.path.lexists, coordination.journal):
+    if retention is None and _owner_call(
+        "os.path.lexists", os.path.lexists, coordination.journal
+    ):
         _fail("recovery_pending", "inspect or recover the existing migration journal")
     files = {item["path"]: item for item in inventory["members"]}
     required = _required_sources(files)
@@ -1292,6 +1313,10 @@ def _read_selection(
         "full_containment": False,
         "writes": False,
     }
+    if retention is not None:
+        # §7.3 rev10 §3.6: bound ONLY on a protecting root (d(U) and U's
+        # anchor identities); every other plan identity is unchanged.
+        result["historical_protects"] = retention.binding()
     result["plan_identity"] = canonical_identity(result).uri
     return result, coordination, {"rewritten": rewritten, "edits": new_documents}
 
@@ -2236,9 +2261,15 @@ def compensated_lock_coordinates(root: Path, expected: str) -> list[dict]:
         return []
     prefix = coordination.rolled_back(0).name.removesuffix("0")
     rows = []
+    from literate_ai.adapters.project_layout_historical_scope import (
+        retained_excluded,
+    )
+
     for name in sorted(os.listdir(container)):
         if not name.startswith(prefix):
             continue
+        if retained_excluded(container / name):
+            continue  # A4 (§7.3): exactly a protecting U's Q row
         journal = container / name
         try:
             require_safe_directory(journal)
@@ -2598,6 +2629,7 @@ def _apply_legacy_layout_migration(
         )
         if plan["plan_identity"] != expected:
             _fail("plan_stale", "migration inputs changed after review")
+        _require_unprotected_apply(plan)
         if not plan["applicable"]:
             _fail(
                 "reference_authority", "review and authorize the listed reference edits"
@@ -2942,9 +2974,15 @@ def _compensated_successor_journals(
     if not os.path.lexists(container):
         return ()
     journals = []
+    from literate_ai.adapters.project_layout_historical_scope import (
+        retained_excluded,
+    )
+
     for name in sorted(os.listdir(container)):
         if not name.startswith(COMPENSATED_PREFIX):
             continue
+        if retained_excluded(container / name):
+            continue  # A4 (§7.3): exactly a protecting U's Q row
         envelope = require_retired_compensated(coordination, coordination.root, name)
         steps = [(row["owner"], row["plan_identity"]) for row in envelope["steps"]]
         preserved = envelope.get("preserved_predecessors") or []

@@ -917,6 +917,18 @@ def _stage_coordination(root, incoming, components, witnesses=None):
             if witnesses is not None:
                 witnesses[slot] = security
         else:
+            # C1 (§7.3, protecting root only): a kept coordination file that
+            # is a protecting U's Q row must be EXACTLY that row; it is then
+            # PREEXISTING coordination (never residue, never unlinked: every
+            # ``preexisting`` row is skipped by the rollback and retirement).
+            from literate_ai.adapters.project_layout_historical_retention import (
+                retained_coordination,
+            )
+            from literate_ai.adapters.project_layout_historical_scope import (
+                protecting_retention,
+            )
+
+            retained_coordination(protecting_retention(), destination)
             if existing["size"] == 0:
                 _fail(
                     "recovery_conflict",
@@ -2270,10 +2282,16 @@ def completed_catalog_prefix(root):
     literate = root / "litai" / ".literate"
     if not os.path.lexists(literate):
         return None
+    # A4 (§7.3): a protecting U's exact Q rows are never this owner's.
+    from literate_ai.adapters.project_layout_historical_scope import (
+        retained_excluded,
+    )
+
     candidates = [
         literate / name
         for name in sorted(os.listdir(literate))
         if name.startswith("catalog-placement-")
+        and not retained_excluded(literate / name)
         and not os.path.lexists(literate / name / "rolled-back")
     ]
     if not candidates:

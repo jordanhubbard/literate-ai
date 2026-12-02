@@ -820,6 +820,7 @@ def observe_project_layout(
     selected = Path(start).absolute()
     _owner_call("planning.require_selected", _require_selected_directory, selected)
     native_framework = False
+    retained_framework = False
     if predecessor is not None:
         from literate_ai.adapters.project_layout_predecessor import (
             require_original_predecessor,
@@ -833,8 +834,17 @@ def observe_project_layout(
         from literate_ai.adapters.project_layout_predecessor import applied_root
 
         native_framework = applied_root(predecessor) is not None
+        from literate_ai.adapters.project_layout_predecessor import (
+            predecessor_retained_shared,
+        )
+
+        # §7.3 A5: a RETAINED-SHARED ``litai`` (protecting root) is accepted
+        # here ONLY through its live re-validation (Q row, child-set rule,
+        # U's anchors) in ``prospective_view``; never as a creation.
+        retained_framework = "litai" in predecessor_retained_shared(predecessor)
         if context.framework_root != snapshot.root / "litai" or (
             "litai" not in predecessor_created(predecessor)
+            and not retained_framework
             and not (
                 native_framework
                 and _owner_call(
@@ -858,6 +868,11 @@ def observe_project_layout(
 
     def capture_git():
         state = _git_state(root)
+        if predecessor is not None and not native_framework and retained_framework:
+            # The retained ``litai`` holds only untracked Q and the planned
+            # untracked copies: the same empty-index prediction, proved the
+            # same way (refuses when the index names anything under it).
+            return state, _prospective_framework_git_state(root, state)
         if predecessor is not None and not native_framework:
             return state, _prospective_framework_git_state(root, state)
         return (
@@ -965,7 +980,11 @@ def observe_project_layout(
         # framework directory is CREATED with the predecessor's planned mode.
         modes = (
             stat.S_IMODE(_owner_call("os.lstat", os.lstat, root).st_mode),
-            predecessor_created(predecessor)["litai"]["mode"],
+            (
+                predecessor_retained_shared(predecessor)["litai"]["mode"]
+                if retained_framework
+                else predecessor_created(predecessor)["litai"]["mode"]
+            ),
         )
     else:
         binding = context.directory_binding
@@ -1155,11 +1174,31 @@ def observe_project_layout(
         and not conversion_records
         and not converted_provenance
     )
+    from literate_ai.adapters.project_layout_historical_scope import (
+        retained_excluded,
+    )
+
+    # A4 (§7.3, protecting root ONLY): an observed member under ``litai`` that
+    # is EXACTLY a protecting U's Q row is not an occupant of the target (A3
+    # proved ``litai/`` holds only Q, Q-ancestors and U's anchored
+    # candidates). Without the scope this filter is empty.
+    retained = {
+        path
+        for path in observed
+        if path.split("/", 1)[0] == "litai" and retained_excluded(root / path)
+    }
     if not contained and any(
         unicodedata.normalize("NFC", name.casefold()) == "litai"
-        for name in {path.split("/", 1)[0] for path in observed}
+        for name in {
+            path.split("/", 1)[0] for path in observed if path not in retained
+        }
     ):
         _fail("target_occupied", "the litai target is already occupied or aliased")
+    if retained:
+        # Invisible to ownership (never a member, blocker or residue);
+        # visible only to the I3 change detector that A3 already ran.
+        observed = {k: v for k, v in observed.items() if k not in retained}
+        contents = {k: v for k, v in contents.items() if k not in retained}
     if contained and not native:
         block(
             manifest,

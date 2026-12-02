@@ -1894,10 +1894,16 @@ def admit_output_config_residue(root: Path, base: Path) -> set[str]:
         return admitted
     from literate_ai.adapters.project_layout_rolled_back import chain
 
+    from literate_ai.adapters.project_layout_historical_scope import (
+        retained_excluded,
+    )
+
     for journal in sorted(literate.iterdir()):
         canonical = journal.name.split(_CHAIN_INFIX, 1)[0]
         if not _JOURNAL_NAME.fullmatch(canonical):
             continue
+        if retained_excluded(journal):
+            continue  # A4 (§7.3): exactly a protecting U's Q row
         if canonical != journal.name and journal not in chain(literate, canonical):
             # int7: a sibling off its plan's attempt chain is never admitted.
             _fail("recovery_conflict", "output/config journal is off its chain")

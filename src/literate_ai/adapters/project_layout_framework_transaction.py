@@ -1787,10 +1787,16 @@ def completed_framework_prefix(root):
     literate = root / "litai" / ".literate"
     if not os.path.lexists(literate):
         return None
+    # A4 (§7.3): a protecting U's exact Q rows are never this owner's.
+    from literate_ai.adapters.project_layout_historical_scope import (
+        retained_excluded,
+    )
+
     candidates = [
         literate / name
         for name in sorted(os.listdir(literate))
         if name.startswith(_PREFIX)
+        and not retained_excluded(literate / name)
         and not os.path.lexists(literate / name / "rolled-back")
     ]
     if not candidates:

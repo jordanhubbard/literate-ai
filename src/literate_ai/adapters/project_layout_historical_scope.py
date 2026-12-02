@@ -40,3 +40,59 @@ def leave(token) -> None:
 
 def active() -> bool:
     return _SCOPE.get() is not None
+
+
+# ---------------------------------------------------------------------------
+# A4 (rev3; rev10 §3.6): the PROTECTING retention scope of the discovery scans
+# ---------------------------------------------------------------------------
+#
+# While a fresh update V (or its detection) runs on a root a completed
+# historical recovery U protects, the owners' name-prefix discovery scans
+# (framework/catalog completed prefixes, the output/config journal admission,
+# the composer's owner-journal and renewal scans, the coordination-container
+# scans) must not take U's retained set Q for their own journals. The scope
+# holds the verified ``Retention``; a scan asks ``retained_excluded(path)``,
+# which is True ONLY for an exact Q row or an anchored candidate object of U
+# verified against its anchor (``project_layout_historical_retention.
+# excluded``). A partial match or a same-name replacement is NOT excluded:
+# the scan sees it and refuses as it always did. Outside the scope (every
+# non-protecting root) this is a constant False: no scan changes.
+
+_RETENTION: ContextVar = ContextVar("litai_historical_retention", default=None)
+
+
+def protecting(retention):
+    """Context manager: discovery scans exclude ``retention``'s exact Q."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def scope():
+        token = _RETENTION.set(retention)
+        try:
+            yield retention
+        finally:
+            _RETENTION.reset(token)
+
+    return scope()
+
+
+def protecting_retention():
+    return _RETENTION.get()
+
+
+def retained_excluded(path) -> bool:
+    """A4 for one discovered member at the absolute ``path``."""
+    retention = _RETENTION.get()
+    if retention is None:
+        return False
+    from literate_ai.adapters.project_layout_historical_retention import excluded
+
+    path = Path(path)
+    for tree, base in (("root", retention.root), ("git-admin", retention.git_admin)):
+        try:
+            relative = path.relative_to(base)
+        except ValueError:
+            continue
+        if relative.parts and not (tree == "root" and relative.parts[0] == ".git"):
+            return excluded(retention, tree, relative.as_posix())
+    return False

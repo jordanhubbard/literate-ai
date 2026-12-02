@@ -110,11 +110,6 @@ _FILE_FLAGS = (
 # Explicit UNRESOLVED design items (rev10). Each is a typed refusal with a
 # named code; none is waived or treated as accepted.
 UNRESOLVED = {
-    "historical_metadata_journal_retained": (
-        "the historical metadata journal holds unproven control members and "
-        "cannot be moved; DESIGN.md:241 requires the completed metadata journal "
-        "to be archived into history (rev10 §7.5)"
-    ),
     "historical_source_unproven": (
         "a ddbd8640f metadata copy has no complete public ownership join "
         "(rev10 §6.4); it stays retained and blocks its fresh target"
@@ -132,17 +127,12 @@ UNRESOLVED = {
         "project-scoped coordinate, so no anchor binding is defined for it"
     ),
     "historical_retained_update_owners": (
-        "A3 holds (Q re-validated, the singleton exactly Q, litai/ exactly Q, "
-        "Q-ancestors and U's anchored candidates), but the issued predecessor "
-        "chain (PlannedPredecessor / predecessor_created) records litai as "
-        "CREATED by the metadata owner and every successor's S6 closure proof "
-        "(catalog, framework, renewal, finalization, output/config, content) "
-        "relies on that claim; on a protecting root litai is a retained "
-        "Q-ancestor V did not create, and recording it as created is a false "
-        "creation claim (A5: never owner-created). A5/C1 need a retained-shared "
-        "dimension in that contract and in each successor's closure proof, with "
-        "A4 exclusion at their discovery scans; until then V is refused at "
-        "metadata planning, before any write"
+        "the issued predecessor chain holds litai as RETAINED-SHARED (a "
+        "protected Q-ancestor V did not create; never a creation claim), but "
+        "this owner's closure proof or apply still binds a CREATED or APPLIED "
+        "framework directory (successors: planned_directory_token without "
+        "retained=True) or the metadata owner's A3 journal coordinate and A5 "
+        "member-wise placement are not implemented; refused before any write"
     ),
 }
 
@@ -2237,10 +2227,10 @@ def archive_historical(root: Path, coordination, *, v_committed: bool,
     """§7.2-§7.4: inside V's committed boundary, the candidate METADATA owner
     moves H and its metadata-recovery journal, whole, to their declared
     history coordinates (two-phase, witnessed in S), after H1-H4. The private
-    anchors stay in the state root. Then the §7.5 DESIGN conflict is raised
-    typed (``historical_metadata_journal_retained``): the historical metadata
-    journal (Q) stays in the Git administration directory, contrary to
-    DESIGN.md:241, and is never moved or reported as success."""
+    anchors stay in the state root. The historical metadata journal (Q) is
+    never moved: under the §7.5 clarification it may remain ONLY in the Git
+    administration directory as exactly its anchored Q
+    (``require_git_admin_retention``); otherwise this refuses typed."""
     from literate_ai.adapters.exclusive_directory import (
         directory_node,
         publish_directory_between_owned_parents_exclusive,
@@ -2316,8 +2306,11 @@ def archive_historical(root: Path, coordination, *, v_committed: bool,
             complete_move(attempt.directory, move_kind, 0,
                           observed_node=anchor["directory"]["node"])
             results.append({"archived": str(target), "kind": kind})
-    refuse_unresolved(
-        "historical_metadata_journal_retained",
-        f"{coordination.journal} stays retained after V (archived: "
-        + ", ".join(row["archived"] for row in results) + ")",
-    )
+    # §7.5 as clarified (DESIGN-AMENDMENT-7.5-historical-git-admin-retention):
+    # the PREEXISTING historical metadata journal is U's protected Q, never a
+    # V-created or completed journal. It may stay ONLY in the Git
+    # administration directory, exactly its anchored Q; a root-visible or
+    # changed one refuses typed (nonzero), never a clean result.
+    retained = retention_.require_git_admin_retention(
+        retention_.load_retention(root, coordination, environment))
+    return {"archived": results, "retained": retained}

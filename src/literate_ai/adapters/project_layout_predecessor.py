@@ -71,16 +71,29 @@ class PlannedPredecessor:
     # ``_current``). It has no prospective effects: successors observe the
     # live native state, re-proved through this link at every boundary.
     applied: bool = False
+    # §7.3 rev10 A5 (RETAINED-SHARED dimension; protecting roots ONLY): the
+    # Q-ancestor directories this link writes BENEATH but did NOT create
+    # (``litai``, ``litai/.literate`` on a root a completed historical
+    # recovery U protects). Each row binds the directory's anchored Q row
+    # (node, mode, security, ``protects: d(U)``, the Q row identity). It is
+    # NEVER a creation: ``predecessor_created`` never lists it, and a
+    # successor admits it only where its proof re-validates the Q row and the
+    # child-set rule (``require_retained_shared``). Empty on every other root,
+    # where the identity and every fact are exactly as before.
+    retained_shared: object = MappingProxyType({})
 
     @property
     def identity(self) -> str:
-        return canonical_identity(
-            {
-                "owner": self.owner,
-                "plan_identity": self.plan_identity,
-                "previous": None if self.previous is None else self.previous.identity,
-            }
-        ).uri
+        value = {
+            "owner": self.owner,
+            "plan_identity": self.plan_identity,
+            "previous": None if self.previous is None else self.previous.identity,
+        }
+        if self.retained_shared:
+            # Bound only when present: a non-protecting link keeps its exact
+            # identity bytes.
+            value["retained_shared"] = _plain(self.retained_shared)
+        return canonical_identity(value).uri
 
     @observed("predecessor.require_current")
     def require_current(self) -> None:
@@ -224,6 +237,53 @@ def _mapping(value: dict) -> MappingProxyType:
     return _freeze(value)
 
 
+def _plain(value):
+    """JSON-shaped plain copy of frozen facts (tuples -> lists)."""
+    if isinstance(value, MappingProxyType):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_plain(item) for item in value]
+    return value
+
+
+RETAINED_SHARED_KEYS = frozenset(
+    {"kind", "node", "mode", "security", "protects", "q_row"}
+)
+
+
+def _retained_shared_rows(value) -> dict:
+    """The exact, bounded shape of the RETAINED-SHARED facts."""
+    from literate_ai.contracts.paths import canonical_relative_posix_path
+
+    if value is None:
+        return {}
+    if type(value) is not dict:
+        _fail("retained-shared facts must be a plain mapping")
+    for path, row in value.items():
+        try:
+            canonical = canonical_relative_posix_path(
+                path, label="retained-shared directory"
+            ).as_posix()
+        except (TypeError, ValueError):
+            _fail(f"retained-shared coordinate is not canonical: {path!r}")
+        if (
+            canonical != path
+            or type(row) is not dict
+            or set(row) != RETAINED_SHARED_KEYS
+            or row["kind"] != "directory"
+            or type(row["node"]) is not list
+            or len(row["node"]) != 3
+            or any(type(item) is not int for item in row["node"])
+            or not stat.S_ISDIR(row["node"][2])
+            or row["mode"] != stat.S_IMODE(row["node"][2])
+            or not _security_shape(row["security"])
+            or type(row["protects"]) is not str
+            or type(row["q_row"]) is not str
+        ):
+            _fail(f"malformed retained-shared fact: {path}")
+    return value
+
+
 def issue_predecessor(
     *,
     owner: str,
@@ -241,10 +301,31 @@ def issue_predecessor(
     previous: PlannedPredecessor | None = None,
     components: tuple = (),
     applied: bool = False,
+    retained_shared: dict | None = None,
 ) -> PlannedPredecessor:
-    """Issue one predecessor from an owner's planner (internal to owners)."""
+    """Issue one predecessor from an owner's planner (internal to owners).
+
+    ``retained_shared`` (§7.3 A5, protecting roots only): see
+    ``PlannedPredecessor.retained_shared``. Disjoint from every coordinate
+    this link or an earlier link creates, renames, removes or rewrites; an
+    applied link states none."""
     if applied is not True and applied is not False:
         _fail("predecessor applied state must be a bool")
+    retained_shared = _retained_shared_rows(retained_shared)
+    if retained_shared:
+        if applied:
+            _fail("an applied predecessor states no retained-shared directory")
+        claimed = (
+            set(created) | set(renamed) | set(removed) | set(rewritten or {})
+        )
+        if previous is not None:
+            from literate_ai.adapters.project_layout_planning import (
+                predecessor_created,
+            )
+
+            claimed |= set(predecessor_created(previous))
+        if set(retained_shared) & claimed:
+            _fail("a retained-shared directory is never also created or moved")
     if applied and (
         created or contents or renamed or removed or rewritten or components
     ):
@@ -278,6 +359,7 @@ def issue_predecessor(
         current,
         _freeze(list(components)),
         applied,
+        *((_mapping(retained_shared),) if retained_shared else ()),
     )
     return _register(value)
 
@@ -312,6 +394,109 @@ def prospective_view(
         current = current.previous
     for link in reversed(chain):
         _apply_link(link, observations, contents, census)
+    shared = predecessor_retained_shared(predecessor)
+    if shared:
+        _retained_view(predecessor, shared, observations, contents, census)
+
+
+def predecessor_retained_shared(predecessor) -> dict:
+    """Every RETAINED-SHARED directory of the issued chain (plain rows).
+
+    A later link that creates, renames or removes such a coordinate refuses:
+    a retained Q-ancestor is never replaced (rev3 I1)."""
+    require_original_predecessor(predecessor)
+    chain = []
+    link = predecessor
+    while link is not None:
+        chain.append(link)
+        link = link.previous
+    shared: dict = {}
+    for link in reversed(chain):
+        moved = (
+            set(link.created) | set(link.removed) | set(link.rewritten)
+            | set(link.renamed)
+        )
+        if moved & set(shared):
+            _fail("a later link replaces a retained-shared directory")
+        for path, row in link.retained_shared.items():
+            shared[path] = {**_plain(row), "link": link.identity}
+    return shared
+
+
+def require_retained_shared(predecessor, path: str) -> dict:
+    """Admit ``path`` as a RETAINED-SHARED directory of the chain, or refuse.
+
+    The re-validation every accepting successor proof runs: the whole chain
+    current (each link's own inputs, the issuing owner's Q re-validation),
+    then, LIVE and read-only, the protecting retention's exact Q (I3), the
+    child-set rule of every protected directory (rev4 §4), U's anchored
+    candidates, and this directory's own Q row: the bound node, mode,
+    security and Q row identity. Returns the plain row (with its ``link``)."""
+    require_original_predecessor(predecessor)
+    shared = predecessor_retained_shared(predecessor)
+    row = shared.get(path)
+    if row is None:
+        _fail(f"not a retained-shared directory of the chain: {path}")
+    predecessor.require_current()
+    from literate_ai.adapters.project_layout_historical_retention import (
+        require_shared_row,
+    )
+
+    require_shared_row(predecessor.root, path, row)
+    return row
+
+
+def _retained_view(predecessor, shared, observations, contents, census) -> None:
+    """The capture under a retained-shared chain (§7.3 A4/A5).
+
+    Each retained-shared directory must be observed LIVE as exactly its bound
+    node and mode (never replaced; no planned row). Below it, a member is
+    removed from the prospective view ONLY when it is exactly a Q row or an
+    anchored candidate object of the protecting U (A4,
+    ``project_layout_historical_retention.excluded``); a partial match or a
+    same-name replacement stays visible and the consumer refuses it as
+    always. The shared directories themselves are never excluded."""
+    from literate_ai.adapters.project_layout_historical_retention import (
+        excluded,
+        retention_for,
+    )
+
+    for path in shared:
+        require_retained_shared(predecessor, path)
+        observed = observations.get(path)
+        row = shared[path]
+        if (
+            observed is None
+            or observed.get("kind") != "directory"
+            or observed.get("stamp") is None
+            or list(observed["stamp"][:3]) != list(row["node"])
+            or observed.get("mode") != row["mode"]
+        ):
+            raise ProjectLayoutPlanError(
+                "retained_member_changed",
+                f"retained-shared directory is not its bound Q node: {path}",
+            )
+    retention = retention_for(predecessor.root)
+    hidden = set()
+    for path in sorted(observations):
+        # Inside an excluded Q directory each member must itself be an exact
+        # Q row: never hidden by its parent alone (checked below).
+        if path in shared or "planned" in observations[path]:
+            continue
+        if not any(path.startswith(prefix + "/") for prefix in shared):
+            continue
+        if excluded(retention, "root", path):
+            hidden.add(path)
+    for path in hidden:
+        observations.pop(path)
+        contents.pop(path, None)
+        _census_remove(census, path)
+    for path in sorted(observations):
+        if any(path.startswith(prefix + "/") for prefix in hidden):
+            raise ProjectLayoutPlanError(
+                "retained_member_changed",
+                f"a member below a retained Q directory is not exactly Q: {path}",
+            )
 
 
 def _predecessor_sources(predecessor) -> tuple[str, ...]:
@@ -384,7 +569,9 @@ def applied_root(predecessor) -> PlannedPredecessor | None:
     return link if link.applied else None
 
 
-def planned_directory_token(predecessor, path: str) -> dict | list:
+def planned_directory_token(
+    predecessor, path: str, *, retained: bool = False
+) -> dict | list:
     """Public, plain token of a directory the chain CREATES (no native node).
 
     ``{"planned": <issuing link identity>, "mode": <planned mode>}``; refuses
@@ -400,6 +587,29 @@ def planned_directory_token(predecessor, path: str) -> dict | list:
     link = predecessor
     while link is not None and path not in link.created:
         link = link.previous
+    if link is None and path in predecessor_retained_shared(predecessor):
+        # §7.3 A5: the directory is a RETAINED Q-ancestor, never created.
+        # Only a consumer whose own proof re-validates the Q row and the
+        # child-set rule (``retained=True``) may bind it; every other
+        # closure proof keeps requiring a created (or applied) directory and
+        # refuses typed (never a false creation claim).
+        if not retained:
+            from literate_ai.adapters.project_layout_historical_recovery import (
+                refuse_unresolved,
+            )
+
+            refuse_unresolved(
+                "historical_retained_update_owners",
+                f"{path} is retained-shared (protecting root); this successor's "
+                "closure proof binds a created or applied framework directory",
+            )
+        row = require_retained_shared(predecessor, path)
+        return {
+            "retained": row["link"],
+            "node": list(row["node"]),
+            "mode": row["mode"],
+            "protects": row["protects"],
+        }
     if link is None:
         applied = applied_root(predecessor)
         if applied is not None and path == "litai":
@@ -631,7 +841,21 @@ def metadata_predecessor(root: Path, references: tuple[str, ...]):
     observation = [record.observation(plan["plan_identity"])]
     if not plan["applicable"]:
         _fail("an inapplicable metadata plan issues no predecessor")
-    if os.path.lexists(root / "litai"):
+    retention = None
+    if "historical_protects" in plan:
+        # §7.3 A5 (protecting root): ``litai`` is a retained Q-ancestor this
+        # owner did NOT create. It is issued RETAINED-SHARED, bound to its
+        # anchored Q row, never as a creation.
+        from literate_ai.adapters.project_layout_historical_retention import (
+            retention_for,
+        )
+
+        retention = retention_for(root)
+        if retention.binding() != plan["historical_protects"]:
+            raise ProjectLayoutPlanError(
+                "anchor_invalid", "the protecting anchors are not the plan's"
+            )
+    elif os.path.lexists(root / "litai"):
         raise ProjectLayoutPlanError(
             "target_occupied", "the contained framework directory already exists"
         )
@@ -675,6 +899,28 @@ def metadata_predecessor(root: Path, references: tuple[str, ...]):
             "security": native_security_identity(root / path),
         }
         planned[path] = data
+    retained_shared = {}
+    if retention is not None:
+        from literate_ai.adapters.project_layout_historical_retention import (
+            effect_problems,
+            shared_row,
+        )
+
+        for target in sorted(created):
+            if created[target]["kind"] == "directory" and os.path.lexists(
+                root / target
+            ):
+                # A Q-ancestor V writes beneath: shared, never created (a
+                # live directory that is not a child-checked Q row refuses).
+                retained_shared[target] = shared_row(retention, target)
+            elif target.startswith("litai/") or target == "litai":
+                found = effect_problems(retention, target)
+                if found:
+                    raise ProjectLayoutPlanError(
+                        "retained_target_conflict", "; ".join(found[:20])
+                    )
+        for target in retained_shared:
+            created.pop(target)
     manifest = planned["litai/" + PROJECT_FILENAME]
     definition = parse_project_configuration(manifest)
     snapshot = ProjectConfigurationSnapshot(
@@ -703,12 +949,29 @@ def metadata_predecessor(root: Path, references: tuple[str, ...]):
             raise ProjectLayoutPlanError(
                 "plan_stale", "the metadata predecessor's inputs changed"
             )
-        if os.path.lexists(root / "litai"):
+        if retained_shared:
+            # Protecting root: every shared Q-ancestor re-validated (its Q
+            # row, the child-set rule, U's anchors); every created target
+            # still absent.
+            from literate_ai.adapters.project_layout_historical_retention import (
+                require_shared_row,
+            )
+
+            for path, row in retained_shared.items():
+                require_shared_row(root, path, row)
+            for path in created:
+                if path.startswith("litai/") and os.path.lexists(root / path):
+                    raise ProjectLayoutPlanError(
+                        "target_occupied", f"a planned target appeared: {path}"
+                    )
+        elif os.path.lexists(root / "litai"):
             raise ProjectLayoutPlanError(
                 "target_occupied", "the contained framework directory appeared"
             )
         # The planned copy policy is the sources' CURRENT security identity.
         for target, source in created_directory_sources(plan).items():
+            if target in retained_shared:
+                continue
             if native_security_identity(root / source) != bound_security[target]:
                 raise ProjectLayoutPlanError(
                     "capture_changed", f"source security changed: {source}"
@@ -734,6 +997,7 @@ def metadata_predecessor(root: Path, references: tuple[str, ...]):
         context=context,
         current=current,
         previous=None,
+        retained_shared=retained_shared or None,
     )
     return value, plan
 
@@ -1125,9 +1389,15 @@ def _preserved_compensated(coordination, root: Path, plan_identity: str) -> list
 
     container = coordination.container
     retired = []
+    from literate_ai.adapters.project_layout_historical_scope import (
+        retained_excluded,
+    )
+
     for name in sorted(os.listdir(container)):
         if not name.startswith(COMPENSATED_PREFIX):
             continue
+        if retained_excluded(container / name):
+            continue  # A4 (§7.3): exactly a protecting U's Q row
         value = require_retired_compensated(coordination, root, name)
         if (value.get("preserved_predecessors") or [])[:1] == ["metadata"] and {
             "owner": "metadata",

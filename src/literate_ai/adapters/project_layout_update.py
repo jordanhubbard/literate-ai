@@ -267,7 +267,6 @@ def _pending_root_archival(root: Path, coordination) -> dict | None:
 ORPHAN_RECOVERY_SCHEMA = "literate-ai/project-layout-owner-recovery@1"
 NATIVE_CLOSE_NOT_FINALIZED = "native close not finalized"
 HISTORICAL_RETENTION_PROTECTED = "historical retention protected"
-HISTORICAL_JOURNAL_RETAINED = "project.layout.historical_metadata_journal_retained"
 METADATA_NOT_TERMINAL = "metadata journal is not terminal"
 # Owner coordinates under ``litai/.literate`` whose chain binding cannot be
 # proved without an envelope (content: an opaque plan identity bound only by
@@ -390,11 +389,17 @@ def _envelope_bound_names(coordination, metadata_identity: str) -> set[tuple]:
 def _owner_journals(literate: Path, prefix: str, excluded: set) -> list[Path]:
     from literate_ai.adapters.project_layout_rolled_back import is_chain_name
 
+    from literate_ai.adapters.project_layout_historical_scope import (
+        retained_excluded,
+    )
+
     return [
         literate / name
         for name in _scan(literate)
         if name.startswith(prefix)
         and not any(is_chain_name(name, canonical) for canonical in excluded)
+        # A4 (§7.3): exactly a protecting U's Q row is never an owner journal.
+        and not retained_excluded(literate / name)
     ]
 
 
@@ -606,9 +611,15 @@ def _orphan_renewal(
     custodies = {"framework": framework, "catalog": catalog}
     bound_candidates, bounds = [], set()
     standalone = {"framework": [], "catalog": []}
+    from literate_ai.adapters.project_layout_historical_scope import (
+        retained_excluded,
+    )
+
     for name in _scan(literate):
         if not name.startswith(("framework-renewal-", "catalog-renewal-")):
             continue
+        if retained_excluded(literate / name):
+            continue  # A4 (§7.3): exactly a protecting U's Q row
         path = literate / name
         owner = "framework" if name.startswith("framework-renewal-") else "catalog"
         try:
@@ -2590,17 +2601,18 @@ def _finalize_committed(
     if after_step is not None:
         after_step("locks-retired")
     declared = tuple(envelope.get("declared_application", ()))
-    findings = containment_audit(root, declared=declared)
+    protects = envelope.get("historical_protects")
+    if protects is None:
+        findings = containment_audit(root, declared=declared)
+    else:
+        # §7.3 A4: the post-commit audit sees a protecting U's exact Q as
+        # retained (never residue); any changed Q row refuses first (I3).
+        from literate_ai.adapters.project_layout_historical_scope import protecting
+
+        with protecting(_historical_protection_rows(root, protects)):
+            findings = containment_audit(root, declared=declared)
     result = _result(plan, envelope, results, status="applied", archived=archived)
     result["full_containment"] = not findings
-    unresolved = archived.get("historical", {}).get("unresolved", [])
-    if unresolved:
-        # §7.5: the historical metadata journal (Q) stays in the Git
-        # administration directory, contrary to DESIGN.md:241. The committed
-        # update is reported WITH that typed unresolved conflict and a
-        # NONZERO exit (the post-commit residue rule), never clean success.
-        result["unresolved"] = list(unresolved)
-        result["exit_status"] = 1
     if findings:
         result["post_commit_residue"] = list(findings)
         # int21 (DESIGN 6.5): exit 0 ONLY when every step AND the canonical
@@ -2966,7 +2978,13 @@ def _children_reported(path: Path, reported: set, root: Path) -> list[str] | Non
     """Sorted member names when EVERY member of ``path`` is itself a reported
     row; ``None`` otherwise (a foreign member keeps the directory unreported,
     so it stays visible to an exact census)."""
-    names = sorted(os.listdir(path))
+    from literate_ai.adapters.project_layout_historical_scope import (
+        retained_excluded,
+    )
+
+    # A4 (§7.3): a protecting U's exact Q rows are not foreign members.
+    names = sorted(name for name in os.listdir(path)
+                   if not retained_excluded(path / name))
     prefix = path.relative_to(root).as_posix() + "/"
     if all(prefix + name in reported for name in names):
         return names
@@ -3093,11 +3111,17 @@ def _retained_artifacts(coordination) -> list[str]:
 
     if not _exists(coordination.container):
         return []
+    from literate_ai.adapters.project_layout_historical_scope import (
+        retained_excluded,
+    )
+
     owned = {coordination.journal.name, envelope_path(coordination).name}
     return [
         str(coordination.container / name)
         for name in sorted(os.listdir(coordination.container))
-        if name in owned
+        # A4 (§7.3): a protecting U's retained singleton is never residue.
+        if not retained_excluded(coordination.container / name)
+        and name in owned
         or name.startswith(
             (
                 "rolled-back-",
@@ -3130,6 +3154,18 @@ def _complete_archival(
 
         v_history = prepare_v_history(
             _historical_protection_rows(root, protects), plan["update_plan_identity"]
+        )
+        # Later V (§7.3): V's own names in protected directories, from V's
+        # witnessed records only, so a LATER V admits them to its child-set
+        # rule through this record (never by observation).
+        from literate_ai.adapters.project_layout_historical_retention import (
+            record_v_members,
+        )
+
+        record_v_members(
+            _historical_protection_rows(root, protects),
+            plan["update_plan_identity"],
+            {"litai/.literate": ["history"]},
         )
         if after_step is not None:
             after_step("historical-history")
@@ -3171,24 +3207,24 @@ def _historical_protection_rows(root: Path, protects: list):
 def _archive_historical(root: Path, coordination, v_history: list) -> dict:
     """§7.2-§7.5 inside V's committed boundary, after the owners' journals
     are archived and before the envelope: H and the metadata-recovery
-    journal move to their declared history coordinates, then the §7.5 DESIGN
-    conflict is raised typed by ``archive_historical``. ONLY that conflict is
-    recorded (the committed payload is never compensated); any other refusal
-    propagates and leaves the committed envelope for ``--recover``."""
+    journal move to their declared history coordinates, and the retained
+    historical metadata journal is proved to be in the Git administration
+    directory ONLY, exactly its anchored Q (§7.5 as clarified by
+    DESIGN-AMENDMENT-7.5). That is a clean state (no ``unresolved``). Any
+    refusal (archive, Q, location or target conflict) propagates typed and
+    leaves the committed envelope for ``--recover`` (nonzero)."""
     from literate_ai.adapters.project_layout_historical_recovery import (
-        HistoricalRecoveryError,
         archive_historical,
     )
 
-    try:
-        archive_historical(
-            root, coordination, v_committed=True, v_history_node=v_history
-        )
-    except HistoricalRecoveryError as exc:
-        if exc.code != HISTORICAL_JOURNAL_RETAINED:
-            raise
-        return {"unresolved": [{"code": exc.code, "message": str(exc)}]}
-    _fail("recovery_conflict", "historical archival ended without its §7.5 state")
+    result = archive_historical(
+        root, coordination, v_committed=True, v_history_node=v_history
+    )
+    if type(result) is not dict or result.get("retained", {}).get(
+        "location"
+    ) != "git-admin":
+        _fail("recovery_conflict", "historical archival ended without its §7.5 proof")
+    return {"archived": result["archived"], "retained": result["retained"]}
 
 
 def recover_update_layout(

@@ -1145,42 +1145,44 @@ class VHistoryTests(ProtectingFixture):
 
 class ArchivalTests(ProtectingFixture):
     """§7: H and the metadata-recovery journal archived under V's committed
-    boundary, then the §7.5 conflict, never success."""
+    boundary; the retained historical journal proved Git-admin-only and
+    exactly its anchored Q (§7.5 as clarified): a CLEAN state."""
 
     def archive(self, node, committed=True):
         return hr.archive_historical(self.root, self.coordination, v_committed=committed,
                                      v_history_node=node, environment=self.environment)
 
-    def test_archives_then_raises_the_design_conflict(self):
+    def test_archives_and_proves_git_admin_retention(self):
         retention = self.retention()
         node = self.hp.prepare_v_history(retention, self.V)
         coordinates = self.attempt.coordinates
         held_node = hr._node_at(coordinates.held)
         metadata_node = hr._node_at(coordinates.progress("metadata"))
         singleton = _census(self.journal)
-        self.assertEqual(self.code(lambda: self.archive(node)),
-                         "project.layout.historical_metadata_journal_retained")
+        result = self.archive(node)
+        self.assertEqual(result["retained"]["location"], "git-admin")
+        self.assertEqual(result["retained"]["retained"], str(self.journal))
+        self.assertEqual(sorted(row["kind"] for row in result["archived"]),
+                         ["held", "metadata"])
         self.assertEqual(hr._node_at(coordinates.archived("held")), held_node)
         self.assertEqual(hr._node_at(coordinates.archived("metadata")), metadata_node)
         self.assertIsNone(hr._node_at(coordinates.held))
         self.assertEqual(_census(self.journal), singleton)  # Q never moved
         self.assertTrue(self.journal.is_dir())
-        # Idempotent: the conflict stands on every rerun; nothing moves again.
+        # Idempotent: a rerun is clean again and nothing moves.
         census = _census(self.base)
-        self.assertEqual(self.code(lambda: self.archive(node)),
-                         "project.layout.historical_metadata_journal_retained")
+        self.assertEqual(self.archive(node)["retained"]["location"], "git-admin")
         self.assertEqual(_census(self.base), census)
         self.hp.revalidate(self.retention(), self.hp.v_created_names(self.V))
 
     def test_crash_after_prepare_before_rename_resumes(self):
         node = self.hp.prepare_v_history(self.retention(), self.V)
-        self.code(lambda: self.archive(node))
+        self.archive(node)
         coordinates = self.attempt.coordinates
         _prepare, done = hr._move_names("archive-held", 0)
         os.unlink(self.attempt.directory / done)
         os.rename(coordinates.archived("held"), coordinates.held)
-        self.assertEqual(self.code(lambda: self.archive(node)),
-                         "project.layout.historical_metadata_journal_retained")
+        self.assertEqual(self.archive(node)["retained"]["location"], "git-admin")
         self.assertIsNotNone(hr._node_at(coordinates.archived("held")))
 
     def test_refusals_write_nothing_and_leave_h_in_place(self):
@@ -1200,6 +1202,53 @@ class ArchivalTests(ProtectingFixture):
         self.assertEqual(self.refused(lambda: self.archive(node)),
                          "project.layout.retained_member_changed")
 
+    def test_retained_journal_changed_after_archival_refuses(self):
+        node = self.hp.prepare_v_history(self.retention(), self.V)
+        self.archive(node)
+        (self.journal / "planted").write_text("x")  # foreign top-level child
+        self.assertEqual(self.refused(lambda: self.archive(node)),
+                         "project.layout.retained_member_changed")
+
+    def test_root_visible_retention_is_never_clean(self):
+        from dataclasses import replace
+
+        retention = self.retention()
+        visible = self.root / ".literate-layout-migration"
+        moved = replace(retention, git_admin=self.root, journal=visible)
+        self.assertEqual(self.code(lambda: self.hp.require_git_admin_retention(moved)),
+                         "project.layout.historical_journal_root_visible")
+        nested = replace(retention, git_admin=self.root / "admin",
+                         journal=self.root / "admin" / self.journal.name)
+        self.assertEqual(self.code(lambda: self.hp.require_git_admin_retention(nested)),
+                         "project.layout.historical_journal_root_visible")
+        stray = replace(retention, journal=self.git / "sub" / self.journal.name)
+        self.assertEqual(self.code(lambda: self.hp.require_git_admin_retention(stray)),
+                         "project.layout.historical_journal_root_visible")
+        # Under the root's OWN .git administration directory the location is
+        # admissible; the journal must still be exactly its anchored Q.
+        (self.root / ".git").mkdir()
+        dotgit = replace(retention, git_admin=self.root / ".git",
+                         journal=self.root / ".git" / self.journal.name)
+        self.assertEqual(self.code(lambda: self.hp.require_git_admin_retention(dotgit)),
+                         "project.layout.retained_member_changed")
+        self.assertEqual(self.hp.require_git_admin_retention(retention)["location"],
+                         "git-admin")
+
+    def test_later_v_inherits_history_and_stays_clean(self):
+        retention = self.retention()
+        node = self.hp.prepare_v_history(retention, self.V)
+        self.hp.record_v_members(retention, self.V, {"litai/.literate": ["history"]})
+        self.archive(node)
+        later = "urn:example:v-later"
+        again = self.retention()
+        self.assertEqual(self.hp.prepare_v_history(again, later), node)
+        self.assertEqual(self.hp.v_history_node(again, later), node)
+        census = _census(self.base)
+        self.assertEqual(self.archive(node)["retained"]["location"], "git-admin")
+        self.assertEqual(_census(self.base), census)
+        # V1's history is admitted to V2's child-set rule ONLY by V1's record.
+        self.hp.revalidate(again)
+
 
 class AnchorLifetimeTests(ProtectingFixture):
     def test_never_retired_while_q_exists(self):
@@ -1211,85 +1260,362 @@ class AnchorLifetimeTests(ProtectingFixture):
     def test_protection_survives_v(self):
         retention = self.retention()
         node = self.hp.prepare_v_history(retention, self.V)
-        self.code(lambda: hr.archive_historical(
+        hr.archive_historical(
             self.root, self.coordination, v_committed=True, v_history_node=node,
-            environment=self.environment))
+            environment=self.environment)
         again = self.retention()  # U's anchors still exist and validate after V
         self.assertEqual(again.binding(), retention.binding())
         self.hp.rows_unchanged(again)
 
 
-class ComposerProtectionTests(ProtectingFixture):
-    """The composer seams: V metadata planning (A3) and the committed
-    finalization reporting the §7.5 conflict, never clean success."""
+class _Scoped:
+    """Patches the coordination resolver and the PROCESS environment's state
+    root, as the composer's own resolution would see them."""
 
-    def test_metadata_planning_refuses_at_the_predecessor_contract(self):
+    def scoped(self):
+        from contextlib import ExitStack
         from unittest import mock
 
         from literate_ai.adapters import project_layout_migration as migration
 
-        with mock.patch.object(migration, "layout_coordination",
-                               lambda root: self.coordination), \
-                mock.patch.dict(os.environ, {"LITAI_STATE_DIR": str(self.state)}):
-            code = self.refused(lambda: migration._protected_retention_selection(self.root))
-            self.assertEqual(code, "project.layout.historical_retained_update_owners")
+        stack = ExitStack()
+        stack.enter_context(mock.patch.object(
+            migration, "layout_coordination", lambda root: self.coordination))
+        stack.enter_context(mock.patch.dict(
+            os.environ, {"LITAI_STATE_DIR": str(self.state)}))
+        return stack
+
+
+class ComposerProtectionTests(_Scoped, ProtectingFixture):
+    """The composer seams: V metadata planning (A3), the metadata apply's
+    typed refusal before any write, and the committed finalization reporting
+    CLEAN success once the retained journal is proved Git-admin-only."""
+
+    def test_a3_selection_returns_the_verified_retention(self):
+        from literate_ai.adapters import project_layout_migration as migration
+
+        with self.scoped():
+            before = _census(self.base)
+            retention = migration._protected_retention_selection(self.root)
+            self.assertEqual(_census(self.base), before)  # read-only
+            self.assertEqual(retention.binding(), self.retention().binding())
             os.chmod(self.journal / "intent.json", 0o600)
             code = self.refused(lambda: migration._protected_retention_selection(self.root))
             self.assertEqual(code, "project.layout.retained_member_changed")
 
-    def test_archival_wrapper_records_only_the_design_conflict(self):
+    def test_metadata_apply_refuses_before_any_write(self):
+        from literate_ai.adapters import project_layout_migration as migration
+
+        self.assertIsNone(migration._require_unprotected_apply({"plan_identity": "x"}))
+        code = self.refused(lambda: migration._require_unprotected_apply(
+            {"historical_protects": self.retention().binding()}))
+        self.assertEqual(code, "project.layout.historical_retained_update_owners")
+
+    def test_archival_wrapper_is_clean_only_with_the_git_admin_proof(self):
         from unittest import mock
 
         from literate_ai.adapters import project_layout_update as composer
 
-        def conflict(*_a, **_k):
-            hr.refuse_unresolved("historical_metadata_journal_retained")
+        clean = {"archived": [], "retained": {"location": "git-admin", "retained": "j"}}
 
         def other(*_a, **_k):
             hr._fail("historical_archival_refused", "x")
 
-        with mock.patch.object(hr, "archive_historical", conflict):
+        with mock.patch.object(hr, "archive_historical", lambda *a, **k: clean):
             result = composer._archive_historical(self.root, self.coordination, [1, 2])
-        self.assertEqual([row["code"] for row in result["unresolved"]],
-                         ["project.layout.historical_metadata_journal_retained"])
+        self.assertEqual(result["retained"]["location"], "git-admin")
+        self.assertNotIn("unresolved", result)
         with mock.patch.object(hr, "archive_historical", other):
             with self.assertRaises(hr.HistoricalRecoveryError):
                 composer._archive_historical(self.root, self.coordination, [1, 2])
-        with mock.patch.object(hr, "archive_historical", lambda *a, **k: {}):
-            with self.assertRaises(ProjectLayoutPlanError):
-                composer._archive_historical(self.root, self.coordination, [1, 2])
+        for bad in ({}, {"archived": [], "retained": {"location": "root"}}):
+            with mock.patch.object(hr, "archive_historical", lambda *a, b=bad, **k: b):
+                with self.assertRaises(ProjectLayoutPlanError):
+                    composer._archive_historical(self.root, self.coordination, [1, 2])
+        self.assertNotIn("historical_metadata_journal_retained", hr.UNRESOLVED)
 
-    def test_committed_result_carries_the_conflict_and_a_nonzero_exit(self):
+    def test_committed_result_is_clean_success(self):
         from contextlib import ExitStack
         from unittest import mock
 
         from literate_ai.adapters import project_layout_update as composer
 
-        unresolved = [{"code": "project.layout.historical_metadata_journal_retained",
-                       "message": "retained"}]
         plan = {"update_plan_identity": "urn:v", "pending_qualification": []}
-        envelope = {"identity": "urn:e", "historical_protects": []}
-        for findings in ((), ("residue",)):
-            with self.subTest(findings=findings), \
-                    mock.patch.object(composer, "_complete_archival",
-                                      lambda *a, **k: {"historical":
-                                                       {"unresolved": unresolved}}), \
-                    mock.patch.object(composer, "_retire_composer_locks",
-                                      lambda *a: []), \
-                    mock.patch.object(composer, "containment_audit",
-                                      lambda *a, **k: findings):
-                result = composer._finalize_committed(
-                    self.root, (), plan, envelope, self.coordination, ExitStack(), [])
-                self.assertEqual(result["status"], "applied")  # committed, never compensated
-                self.assertEqual(result["exit_status"], 1)
-                self.assertEqual(result["unresolved"], unresolved)
-        with mock.patch.object(composer, "_complete_archival", lambda *a, **k: {}), \
+        envelope = {"identity": "urn:e",
+                    "historical_protects": self.retention().binding()}
+        archived = {"historical": {"archived": [], "retained": {"location": "git-admin"}}}
+        with mock.patch.object(composer, "_complete_archival", lambda *a, **k: archived), \
                 mock.patch.object(composer, "_retire_composer_locks", lambda *a: []), \
+                mock.patch.object(composer, "_historical_protection_rows",
+                                  lambda *a: self.retention()), \
                 mock.patch.object(composer, "containment_audit", lambda *a, **k: ()):
             result = composer._finalize_committed(
-                self.root, (), plan, {"identity": "urn:e"}, self.coordination,
-                ExitStack(), [])
-        self.assertEqual((result["exit_status"], "unresolved" in result), (0, False))
+                self.root, (), plan, envelope, self.coordination, ExitStack(), [])
+        self.assertEqual((result["status"], result["exit_status"]), ("applied", 0))
+        self.assertNotIn("unresolved", result)
+        with mock.patch.object(composer, "_complete_archival", lambda *a, **k: archived), \
+                mock.patch.object(composer, "_retire_composer_locks", lambda *a: []), \
+                mock.patch.object(composer, "_historical_protection_rows",
+                                  lambda *a: self.retention()), \
+                mock.patch.object(composer, "containment_audit",
+                                  lambda *a, **k: ("residue",)):
+            result = composer._finalize_committed(
+                self.root, (), plan, envelope, self.coordination, ExitStack(), [])
+        self.assertEqual(result["exit_status"], 1)  # a real residue stays nonzero
+
+
+class RetainedSharedContractTests(_Scoped, ProtectingFixture):
+    """The RETAINED-SHARED dimension of the issued predecessor contract."""
+
+    def issue(self, **overrides):
+        from literate_ai.adapters.exclusive_directory import directory_node
+        from literate_ai.adapters.project_layout_predecessor import issue_predecessor
+
+        values = dict(owner="metadata", plan_identity="urn:example:p", root=self.root,
+                      root_node=tuple(directory_node(self.root)), created={},
+                      contents={}, renamed={}, removed={}, snapshot=object(),
+                      context=object(), current=lambda: None)
+        values.update(overrides)
+        return issue_predecessor(**values)
+
+    def invalid(self, call):
+        with self.assertRaises(ProjectLayoutPlanError) as raised:
+            call()
+        return raised.exception.code
+
+    def test_non_protecting_contract_and_identity_bytes_unchanged(self):
+        from literate_ai.adapters import project_layout_predecessor as pp
+        from literate_ai.adapters.project_layout_planning import predecessor_created
+        from literate_ai.contracts import canonical_identity
+
+        plain = self.issue()
+        self.assertEqual(plain.identity, canonical_identity(
+            {"owner": "metadata", "plan_identity": "urn:example:p",
+             "previous": None}).uri)
+        default = pp.PlannedPredecessor.__dataclass_fields__["retained_shared"].default
+        self.assertIs(plain.retained_shared, default)
+        self.assertEqual(dict(plain.retained_shared), {})
+        self.assertEqual(pp.predecessor_retained_shared(plain), {})
+        child = self.issue(plan_identity="urn:example:c", previous=plain)
+        self.assertEqual(child.identity, canonical_identity(
+            {"owner": "metadata", "plan_identity": "urn:example:c",
+             "previous": plain.identity}).uri)
+        self.assertEqual(predecessor_created(child), {})
+        with self.scoped():
+            self.assertEqual(self.invalid(lambda: pp.planned_directory_token(plain, "litai")),
+                             "project.layout.predecessor_invalid")
+
+    def test_retained_shared_is_never_a_creation(self):
+        from literate_ai.adapters import project_layout_predecessor as pp
+        from literate_ai.adapters.project_layout_planning import predecessor_created
+
+        with self.scoped():
+            row = self.hp.shared_row(self.retention(), "litai")
+            shared = self.issue(retained_shared={"litai": row})
+            self.assertNotEqual(shared.identity, self.issue().identity)
+            self.assertNotIn("litai", predecessor_created(shared))
+            self.assertEqual(pp.predecessor_retained_shared(shared)["litai"]["node"],
+                             row["node"])
+            # Every closure proof that binds a CREATED directory refuses typed.
+            self.assertEqual(self.refused(lambda: pp.planned_directory_token(shared, "litai")),
+                             "project.layout.historical_retained_update_owners")
+            token = pp.planned_directory_token(shared, "litai", retained=True)
+            self.assertEqual(token["retained"], shared.identity)
+            self.assertEqual(token["node"], row["node"])
+            self.assertEqual(token["protects"], hr.plan_digest(self.U))
+
+    def test_acceptance_revalidates_q_and_the_child_set_rule(self):
+        from literate_ai.adapters import project_layout_predecessor as pp
+
+        with self.scoped():
+            row = self.hp.shared_row(self.retention(), "litai")
+            shared = self.issue(retained_shared={"litai": row})
+            pp.require_retained_shared(shared, "litai")
+            (self.root / "litai/foreign").write_text("x")
+            self.assertEqual(self.refused(lambda: pp.require_retained_shared(shared, "litai")),
+                             "project.layout.retained_member_changed")
+            (self.root / "litai/foreign").unlink()
+            pp.require_retained_shared(shared, "litai")
+            self.replace_same_bytes(self.journal / "intent.json")
+            self.assertEqual(self.refused(lambda: pp.require_retained_shared(shared, "litai")),
+                             "project.layout.retained_member_changed")
+
+    def test_issue_validation(self):
+        from literate_ai.adapters import project_layout_predecessor as pp
+
+        with self.scoped():
+            row = self.hp.shared_row(self.retention(), "litai")
+            directory = {"kind": "directory", "mode": 0o755,
+                         "security": row["security"]}
+            cases = {
+                "overlap": dict(retained_shared={"litai": row},
+                                created={"litai": directory}),
+                "applied": dict(retained_shared={"litai": row}, applied=True),
+                "mode": dict(retained_shared={"litai": {**row, "mode": 0o777 ^ row["mode"]}}),
+                "shape": dict(retained_shared={"litai": {**row, "extra": 1}}),
+                "path": dict(retained_shared={"litai/../x": row}),
+                "file": dict(retained_shared={"litai": {
+                    **row, "node": [row["node"][0], row["node"][1], 0o100644],
+                    "mode": 0o644}}),
+            }
+            for name, values in cases.items():
+                with self.subTest(case=name):
+                    self.assertEqual(self.invalid(lambda v=values: self.issue(**v)),
+                                     "project.layout.predecessor_invalid")
+            first = self.issue(retained_shared={"litai": row})
+            later = self.issue(plan_identity="urn:example:l", previous=first,
+                               created={"litai": directory})
+            self.assertEqual(self.invalid(lambda: pp.predecessor_retained_shared(later)),
+                             "project.layout.predecessor_invalid")
+
+    def test_shared_row_requires_a_child_checked_q_directory(self):
+        retention = self.retention()
+        self.assertEqual(self.refused(lambda: self.hp.shared_row(retention, "litai/src")),
+                         "project.layout.retained_target_conflict")
+        self.assertEqual(
+            self.refused(lambda: self.hp.shared_row(
+                retention, "litai/.literate/framework-placement-x")),
+            "project.layout.retained_target_conflict")
+        (self.root / "litai/.literate/foreign").mkdir()
+        self.assertEqual(self.refused(lambda: self.hp.shared_row(retention, "litai")),
+                         "project.layout.retained_member_changed")
+
+    def test_prospective_view_excludes_exact_q_and_binds_the_shared_node(self):
+        from literate_ai.adapters import project_layout_predecessor as pp
+        from literate_ai.adapters.project_layout_planning import _capture
+
+        with self.scoped():
+            retention = self.retention()
+            rows = {path: self.hp.shared_row(retention, path)
+                    for path in ("litai", "litai/.literate")}
+            shared = self.issue(retained_shared=rows)
+            observations, contents = _capture(self.root, selected_scopes=("litai",))
+            self.assertIn("litai/.literate/framework-placement-x", observations)
+            pp.prospective_view(shared, self.root, observations, contents, None)
+            self.assertEqual(sorted(observations), ["litai", "litai/.literate"])
+            # A shared directory that is not its bound node refuses.
+            observations, contents = _capture(self.root, selected_scopes=("litai",))
+            observations["litai"] = {**observations["litai"],
+                                     "stamp": (0, 0, *observations["litai"]["stamp"][2:])}
+            self.assertEqual(
+                self.invalid(lambda: pp.prospective_view(
+                    shared, self.root, observations, contents, None)),
+                "project.layout.retained_member_changed")
+
+
+class DiscoveryScanTests(ProtectingFixture):
+    """A4 wired into the owners' discovery scans (scope-gated)."""
+
+    def test_scope_excludes_exact_rows_only(self):
+        from literate_ai.adapters import project_layout_historical_scope as scope
+
+        journal = self.root / "litai/.literate/framework-placement-x"
+        self.assertFalse(scope.retained_excluded(journal))  # no scope: unchanged
+        with scope.protecting(self.retention()):
+            self.assertTrue(scope.retained_excluded(journal))
+            self.assertTrue(scope.retained_excluded(self.journal))
+            self.assertTrue(scope.retained_excluded(self.journal / "intent.json"))
+            self.assertFalse(scope.retained_excluded(self.root / "litai/.literate/x"))
+            (journal / "planted").write_text("x")
+            self.assertFalse(scope.retained_excluded(journal))  # partial: discovered
+        self.assertIsNone(scope.protecting_retention())
+
+    def test_owner_scans_skip_exact_q_and_see_replacements(self):
+        from literate_ai.adapters import project_layout_historical_scope as scope
+        from literate_ai.adapters import project_layout_update as composer
+        from literate_ai.adapters.project_layout_framework_transaction import (
+            completed_framework_prefix,
+        )
+
+        literate = self.root / "litai/.literate"
+        journal = literate / "framework-placement-x"
+        self.assertEqual(composer._owner_journals(literate, "framework-placement-", set()),
+                         [journal])
+        with self.assertRaises(ProjectLayoutPlanError):
+            completed_framework_prefix(self.root)  # unscoped: it is "a journal"
+        with scope.protecting(self.retention()):
+            self.assertEqual(
+                composer._owner_journals(literate, "framework-placement-", set()), [])
+            self.assertIsNone(completed_framework_prefix(self.root))
+            os.rename(journal, literate / "moved")
+            journal.mkdir()  # same name, new node: discovered, refuses as today
+            self.assertEqual(
+                composer._owner_journals(literate, "framework-placement-", set()),
+                [journal])
+            with self.assertRaises(ProjectLayoutPlanError):
+                completed_framework_prefix(self.root)
+
+
+class C1Fixture(ProtectingFixture):
+    """A kept coordination file at a fresh owner's coordinate is part of Q."""
+
+    def build(self, *args, **kwargs):
+        intent = super().build(*args, **kwargs)
+        lock = self.root / "litai/component.lock"
+        lock.write_bytes(b"held\n")
+        os.chmod(lock, 0o644)
+        return intent
+
+
+class C1Tests(C1Fixture):
+    def test_kept_coordination_is_preexisting_bound_to_q(self):
+        retention = self.retention()
+        row = self.hp.retained_coordination(retention, "litai/component.lock")
+        self.assertTrue(row["preexisting"])
+        self.assertEqual(row["node"][:2], list(hr._node_at(self.root / "litai/component.lock")))
+        self.assertIsNone(self.hp.retained_coordination(retention, "litai/other.lock"))
+        self.assertIsNone(self.hp.retained_coordination(None, "litai/component.lock"))
+        self.assertTrue(self.hp.excluded(retention, "root", "litai/component.lock"))
+        # Never residue, never deleted: a V effect on it refuses.
+        self.assertEqual(self.refused(lambda: self.hp.require_not_retained(
+            retention, "litai/component.lock")), "project.layout.retained_target_conflict")
+        self.assertTrue(self.hp.effect_problems(retention, "litai/component.lock"))
+
+    def test_replaced_or_directory_coordination_refuses(self):
+        retention = self.retention()
+        self.assertEqual(self.refused(lambda: self.hp.retained_coordination(
+            retention, "litai/.literate/framework-placement-x")),
+            "project.layout.retained_target_conflict")
+        self.replace_same_bytes(self.root / "litai/component.lock")
+        self.assertEqual(self.refused(lambda: self.hp.retained_coordination(
+            retention, "litai/component.lock")), "project.layout.retained_member_changed")
+
+
+class LaterVTests(ProtectingFixture):
+    """A later V admits an earlier V's names only through its record."""
+
+    def test_names_admitted_only_through_the_witnessed_record(self):
+        retention = self.retention()
+        (self.root / "litai/.literate/history").mkdir()  # observed only
+        self.assertEqual(self.refused(lambda: self.hp.revalidate(retention)),
+                         "project.layout.retained_member_changed")
+        self.hp.record_v_members(retention, self.V, {"litai/.literate": ["history"]})
+        self.assertEqual(self.hp.admitted_v_names(retention),
+                         {"litai/.literate": ["history"]})
+        self.hp.revalidate(self.retention())
+        # Idempotent for the identical record; another one refuses.
+        self.hp.record_v_members(retention, self.V, {"litai/.literate": ["history"]})
+        self.assertEqual(self.refused(lambda: self.hp.record_v_members(
+            retention, self.V, {"litai/.literate": ["other"]})),
+            "project.layout.anchor_invalid")
+
+    def test_tampered_record_refuses(self):
+        retention = self.retention()
+        self.hp.record_v_members(retention, self.V, {"litai/.literate": ["history"]})
+        record = self.hp.v_directory(retention, self.V) / self.hp.MEMBERS_NAME
+        os.chmod(record, 0o644)
+        self.assertEqual(self.refused(lambda: self.hp.admitted_v_names(retention)),
+                         "project.layout.anchor_invalid")
+
+    def test_crash_after_record_resumes(self):
+        retention = self.retention()
+        node = self.hp.prepare_v_history(retention, self.V)
+        self.hp.record_v_members(retention, self.V, {"litai/.literate": ["history"]})
+        # A rerun of the committed boundary (crash after the record) is a no-op.
+        self.assertEqual(self.hp.prepare_v_history(self.retention(), self.V), node)
+        self.hp.record_v_members(self.retention(), self.V,
+                                 {"litai/.literate": ["history"]})
+        self.hp.revalidate(self.retention())
 
 
 @unittest.skipUnless(
@@ -1300,11 +1626,14 @@ class AuthenticAcceptanceTests(unittest.TestCase):
     """P1-P4 (rev10): on the SAME authentic root, ``litai update`` reports
     recovery-required with U; ``--recover --acknowledge --expect-plan U``
     completes; a fresh plan and full apply run; H and the metadata-recovery
-    journal are archived under V's commit and the §7.5 conflict
-    ``historical_metadata_journal_retained`` is reported with a nonzero exit.
-    Today the fresh plan refuses ``historical_retained_update_owners`` at the
-    issued predecessor contract (A5/C1), after A3; detection reports LEGACY
-    with protected retention. Never reported as a pass while either stands."""
+    journal are archived under V's commit, the retained historical journal is
+    proved Git-admin-only and exactly Q (DESIGN-AMENDMENT-7.5), and the
+    result is CLEAN success (exit 0, no ``unresolved``); a LATER update is
+    clean too. Today the successors still refuse
+    ``historical_retained_update_owners`` at their closure proofs (the
+    framework directory is retained-shared) and the metadata apply refuses
+    it before any write (A3 journal coordinate / A5 placement). Never
+    reported as a pass while either stands."""
 
     def test_recover_then_full_update(self):
         from tests.critical.test_update_layout_cli import invoke
@@ -1326,15 +1655,19 @@ class AuthenticAcceptanceTests(unittest.TestCase):
                 code, packet = invoke(
                     "update", root, "--acknowledge", "--expect-plan", fresh
                 )
-                # §7.5: the committed update carries the typed design
-                # conflict and a nonzero exit; never a clean success.
+                # §7.5 (clarified): clean success, no unresolved state.
                 self.assertEqual(packet.get("status"), "applied", packet)
-                self.assertEqual(code, 1, packet)
-                self.assertEqual(
-                    [row["code"] for row in packet.get("unresolved", [])],
-                    ["project.layout.historical_metadata_journal_retained"],
-                    packet,
-                )
+                self.assertEqual(code, 0, packet)
+                self.assertNotIn("unresolved", packet)
+                # A LATER update on the same root is clean as well.
+                _code, packet = invoke("update", root)
+                later = packet.get("update_plan_identity")
+                if packet.get("status") not in ("current", "contained"):
+                    code, packet = invoke(
+                        "update", root, "--acknowledge", "--expect-plan", later
+                    )
+                    self.assertEqual(code, 0, packet)
+                    self.assertNotIn("unresolved", packet)
 
 
 if __name__ == "__main__":

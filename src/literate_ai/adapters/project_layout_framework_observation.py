@@ -702,8 +702,19 @@ def prospective_framework_source_scope(predecessor, snapshot, context, live):
     while link is not None and created is None:
         created = link.created.get(framework)
         link = link.previous
-    from literate_ai.adapters.project_layout_predecessor import applied_root
+    from literate_ai.adapters.project_layout_predecessor import (
+        applied_root,
+        planned_directory_token,
+        predecessor_retained_shared,
+    )
 
+    if created is None and framework in predecessor_retained_shared(predecessor):
+        # §7.3 A5: a RETAINED-SHARED framework directory (protecting root).
+        # This closure proof binds a CREATED (or applied) directory with
+        # nothing live below it; it does not yet re-prove the retained Q
+        # below ``litai``, so it refuses typed
+        # (``historical_retained_update_owners``), never a false creation.
+        planned_directory_token(predecessor, framework)
     if created is None and applied_root(predecessor) is not None:
         # PARTIAL continuation (design §4.2): the chain's FIRST link is the
         # metadata owner's APPLIED link for its COMPLETED placement, whose

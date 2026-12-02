@@ -38,19 +38,31 @@ do not depend on the successor owners:
 * ``retirement_refusal`` (rev10 §3.6): U's anchors are never retired while
   any protected member exists (and no retirement operation is designed).
 
-NOT IMPLEMENTED HERE (typed, never success): V's successor owners. The issued
-predecessor chain (``PlannedPredecessor``; ``predecessor_created``) records
-``litai`` as CREATED by the metadata owner and every successor's S6 closure
-proof depends on that claim. On a protecting root ``litai`` is a retained
-Q-ancestor V did not create; recording it as created is a false creation
-claim (A5: "NOT as owner-created"), so V's metadata planning refuses
-``historical_retained_update_owners`` at that exact point after A3's checks
-pass (``project_layout_migration._read_selection``).
+* ``shared_row`` / ``require_shared_row`` (A5): the RETAINED-SHARED fact of
+  a Q-ancestor directory V writes beneath (bound to its anchored Q row and
+  node; never a creation) and its re-validation for an accepting successor;
+* ``retained_coordination`` (C1): a kept coordination file at a fresh owner's
+  coordinate is PREEXISTING coordination bound to its exact Q row, never
+  residue and never deleted; a changed one refuses;
+* ``record_v_members`` / ``admitted_v_names`` (later V): a committed V's
+  names in Q directories are admitted into a LATER V's child-set rule only
+  through that V's own witnessed record in S (never by observation);
+* ``require_git_admin_retention`` (§7.5 as clarified by
+  DESIGN-AMENDMENT-7.5-historical-git-admin-retention.md): the retained
+  historical journal is in the Git administration directory only, never
+  root-visible, and exactly its anchored Q.
+
+Still refused typed (``historical_retained_update_owners``): every successor
+closure proof that binds a CREATED or APPLIED framework directory
+(``planned_directory_token`` without ``retained=True``), and the metadata
+owner's own A3 journal coordinate / A5 member-wise placement apply
+(``project_layout_migration._require_unprotected_apply``).
 """
 
 from __future__ import annotations
 
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -236,8 +248,9 @@ def _left(protection: Protection) -> frozenset:
 
 def problems(retention: Retention, v_created: Mapping | None = None) -> list[str]:
     found = []
+    prior = admitted_v_names(retention)
     for protection in retention.protections:
-        created = _merge(candidate_names(retention, protection), v_created)
+        created = _merge(candidate_names(retention, protection), prior, v_created)
         found += hr.q_problems(retention.root, retention.journal, protection.projection,
                                created, left=_left(protection))
         found += singleton_problems(retention, protection)
@@ -486,6 +499,10 @@ def prepare_v_history(retention: Retention, v_identity: str) -> list:
     literate = retention.root / "litai/.literate"
     stage, history = literate / _stage_name(v_identity), literate / "history"
     prepare, _done = hr._move_names(V_HISTORY_KIND, 0)
+    inherited = _inherited_history(retention, v_identity)
+    if inherited is not None:
+        # A LATER V: history/ is an earlier committed V's witnessed directory.
+        return inherited
     if hr._exists_in(directory, prepare):
         state = hr.resume_move(directory, V_HISTORY_KIND, 0)
     else:
@@ -525,6 +542,9 @@ def prepare_v_history(retention: Retention, v_identity: str) -> list:
 
 def v_history_node(retention: Retention, v_identity: str) -> list:
     """The witnessed node of V's history directory (``done`` required)."""
+    inherited = _inherited_history(retention, v_identity)
+    if inherited is not None:
+        return inherited
     directory = v_directory(retention, v_identity)
     if hr.resume_move(directory, V_HISTORY_KIND, 0) != "done":
         hr._fail("historical_archival_refused", "V's history directory is not witnessed")
@@ -560,3 +580,261 @@ def retirement_refusal(retention: Retention) -> None:
 
 def identity(retention: Retention) -> str:
     return canonical_identity(retention.binding()).uri
+
+
+# ---------------------------------------------------------------------------
+# A5: the RETAINED-SHARED fact of a Q-ancestor V writes beneath
+# ---------------------------------------------------------------------------
+
+
+def retention_for(root: Path, environment=None) -> Retention:
+    """The protecting retention of ``root`` (the active A4 scope's, when it
+    is this root's; else freshly loaded from the host anchors). Refuses
+    ``recovery_unanchored`` when nothing protects it."""
+    from literate_ai.adapters.project_layout_historical_scope import (
+        protecting_retention,
+    )
+
+    active = protecting_retention()
+    if active is not None and Path(active.root) == Path(root):
+        return active
+    from literate_ai.adapters import project_layout_migration as migration
+
+    retention = load_retention(Path(root), migration.layout_coordination(Path(root)),
+                               environment)
+    if retention is None:
+        hr._fail("recovery_unanchored", "no protecting historical recovery for this root")
+    return retention
+
+
+def _protection_of(retention: Retention, protects: str) -> Protection:
+    for protection in retention.protections:
+        if hr.plan_digest(protection.U) == protects:
+            return protection
+    hr._fail("anchor_invalid", f"no protecting U {protects}")
+
+
+def shared_row(retention: Retention, relative: str) -> dict:
+    """The RETAINED-SHARED fact of the child-checked Q-ancestor directory at
+    ``relative``: its anchored Q row's node, mode and security, ``protects:
+    d(U)`` and the Q row identity. Never a creation. Refuses
+    ``retained_target_conflict`` unless the A5 shared-target proof holds,
+    and ``retained_member_changed`` unless Q (and the child-set rule) hold."""
+    found = effect_problems(retention, relative, share=True)
+    if found:
+        hr._fail("retained_target_conflict", "; ".join(found[:20]))
+    revalidate(retention)
+    for protection in retention.protections:
+        row = _rows(protection, "root").get(relative)
+        if row is not None:
+            node = [int(value) for value in row["node"]]
+            return {
+                "kind": "directory",
+                "node": node,
+                "mode": stat.S_IMODE(node[2]),
+                "security": row["security"],
+                "protects": hr.plan_digest(protection.U),
+                "q_row": canonical_identity(row).uri,
+            }
+    hr._fail("retained_target_conflict", f"not a retained directory: {relative}")
+
+
+def require_shared_row(root: Path, relative: str, row: Mapping) -> None:
+    """Re-validate one RETAINED-SHARED fact LIVE (read-only): the protecting
+    U it names still protects this root, its Q row is unchanged and is the
+    one bound (identity, node, security), the A5 shared-target proof holds,
+    and every Q row, child-set rule and anchored candidate of every
+    protecting U holds (``revalidate``, earlier V names admitted only
+    through their witnessed records)."""
+    retention = retention_for(root)
+    protection = _protection_of(retention, row["protects"])
+    q_row = _rows(protection, "root").get(relative)
+    if (
+        q_row is None
+        or canonical_identity(q_row).uri != row["q_row"]
+        or [int(value) for value in q_row["node"]] != list(row["node"])
+        or q_row["security"] != row["security"]
+    ):
+        hr._fail("retained_member_changed",
+                 f"retained-shared fact is not its anchored Q row: {relative}")
+    found = effect_problems(retention, relative, share=True)
+    if found:
+        hr._fail("retained_target_conflict", "; ".join(found[:20]))
+    revalidate(retention)
+
+
+# ---------------------------------------------------------------------------
+# C1: kept coordination files are PREEXISTING coordination bound to Q
+# ---------------------------------------------------------------------------
+
+
+def retained_coordination(retention: Retention | None, relative: str) -> dict | None:
+    """C1 for a fresh owner's coordination coordinate ``relative`` that
+    exists live. None when it is not a Q row of any protecting U (the owner
+    classifies it as always). When it IS a Q row: the exact row (kind
+    ``file``, node, security, ctime, digest all equal live) is returned as
+    ``{"preexisting": True, "q_row": <identity>, "node": [...]}``: preexisting
+    coordination, never admitted as residue and never deleted. Any differing
+    field refuses ``retained_member_changed``; a Q row that is not a file
+    refuses ``retained_target_conflict``."""
+    if retention is None:
+        return None
+    hr.relative_parts(relative)
+    for protection in retention.protections:
+        row = _rows(protection, "root").get(relative)
+        if row is None:
+            continue
+        if row["kind"] != "file" or "children" in row:
+            hr._fail("retained_target_conflict",
+                     f"coordination coordinate is a retained directory: {relative}")
+        if not _row_matches(retention.root, row):
+            hr._fail("retained_member_changed",
+                     f"retained coordination changed: {relative}")
+        return {"preexisting": True, "q_row": canonical_identity(row).uri,
+                "node": list(row["node"])}
+    return None
+
+
+def require_not_retained(retention: Retention | None, relative: str) -> None:
+    """C1/I1: no V effect deletes, replaces or truncates a Q row."""
+    if retention is None:
+        return
+    for protection in retention.protections:
+        if relative in _rows(protection, "root"):
+            hr._fail("retained_target_conflict",
+                     f"a V effect would remove retained coordination: {relative}")
+
+
+# ---------------------------------------------------------------------------
+# Later V: earlier committed V names admitted through V's witnessed records
+# ---------------------------------------------------------------------------
+
+MEMBERS_SCHEMA = "literate-ai/layout-historical-v-members@1"
+MEMBERS_NAME = "members.json"
+
+
+def record_v_members(retention: Retention, v_identity: str, members: Mapping) -> dict:
+    """Inside V's committed boundary: V's OWN names in protected directories
+    (``{directory: [names]}``, each from V's witnessed records), exclusively
+    written to V's anchor directory ``S/<key>/<d(V)>/`` beside its protects
+    record. Idempotent only for the identical record."""
+    directory = v_directory(retention, v_identity)
+    hr.create_anchor_suffix(retention.anchor_root.parent, directory)
+    _write_protects(retention, directory, v_identity)
+    value = {"schema": MEMBERS_SCHEMA, "V": v_identity, "protects": retention.binding(),
+             "members": {key: sorted(set(names)) for key, names in sorted(members.items())}}
+    for key, names in value["members"].items():
+        hr.relative_parts(key, code="anchor_invalid")
+        for name in names:
+            hr.leaf_name(name, code="anchor_invalid")
+    if hr._exists_in(directory, MEMBERS_NAME):
+        record = hr.read_anchor(directory, MEMBERS_NAME)
+        if {key: record.get(key) for key in value} != value:
+            hr._fail("anchor_invalid", "V's members record binds other members")
+        return record
+    return hr._write_exclusive(directory, MEMBERS_NAME, value)
+
+
+def _v_directories(retention: Retention) -> list[tuple[Path, dict]]:
+    """Every V anchor directory under this project key that binds exactly
+    this protection (its validated protects record)."""
+    protected = {hr.plan_digest(row.U) for row in retention.protections}
+    with hr.held_directory(retention.key, code="anchor_invalid") as fd:
+        names = hr.observe_held_directory(fd, code="anchor_invalid")["children"]
+    result = []
+    for name in names:
+        if name in protected:
+            continue
+        directory = retention.key / hr.leaf_name(name, code="anchor_invalid")
+        if hr.validate_anchor_chain(retention.anchor_root.parent, directory):
+            hr._fail("anchor_invalid", f"V anchor directory is unsafe: {name}")
+        if not hr._exists_in(directory, PROTECTS_NAME):
+            continue
+        record = hr.read_anchor(directory, PROTECTS_NAME)
+        if (record.get("schema") != PROTECTS_SCHEMA
+                or hr.plan_digest(record.get("V")) != name):
+            hr._fail("anchor_invalid", f"V protects record is not at its V: {name}")
+        if record.get("protects") != retention.binding():
+            continue  # another protection's V
+        result.append((directory, record))
+    return result
+
+
+def admitted_v_names(retention: Retention) -> dict:
+    """N(D) of every committed V of this protection: ONLY names a V's own
+    exclusive, identity-checked members record lists (never observed)."""
+    merged: dict[str, set] = {}
+    for directory, protects in _v_directories(retention):
+        if not hr._exists_in(directory, MEMBERS_NAME):
+            continue
+        record = hr.read_anchor(directory, MEMBERS_NAME)
+        if (record.get("schema") != MEMBERS_SCHEMA or record.get("V") != protects["V"]
+                or record.get("protects") != retention.binding()
+                or type(record.get("members")) is not dict):
+            hr._fail("anchor_invalid", "V members record does not bind its V")
+        for key, names in record["members"].items():
+            if type(names) is not list:
+                hr._fail("anchor_invalid", "V members record is malformed")
+            merged.setdefault(key, set()).update(names)
+    return {key: sorted(names) for key, names in merged.items()}
+
+
+def _inherited_history(retention: Retention, v_identity: str):
+    """A LATER V's history directory: the node an EARLIER committed V
+    witnessed (``v-history`` done) when it is exactly the live directory;
+    None when this V must create it (or created it itself)."""
+    own = v_directory(retention, v_identity)
+    history = retention.root / "litai/.literate/history"
+    for directory, protects in _v_directories(retention):
+        if directory == own or protects.get("V") == v_identity:
+            continue
+        prepare, _done = hr._move_names(V_HISTORY_KIND, 0)
+        if not hr._exists_in(directory, prepare):
+            continue
+        if hr.resume_move(directory, V_HISTORY_KIND, 0) != "done":
+            continue
+        node = list(hr._prepared(directory, V_HISTORY_KIND, 0)["node"])
+        live = hr._node_at(history)
+        if live is None or list(live)[:2] != node[:2]:
+            hr._fail("historical_archival_refused",
+                     "history/ is not the directory an earlier V witnessed")
+        return node
+    return None
+
+
+# ---------------------------------------------------------------------------
+# §7.5 (clarified): the historical journal stays in the Git admin dir ONLY
+# ---------------------------------------------------------------------------
+
+
+def require_git_admin_retention(retention: Retention) -> dict:
+    """DESIGN-AMENDMENT-7.5: the PREEXISTING historical metadata journal (U's
+    protected Q) may remain ONLY (a) inside the Git administration directory
+    (never a root-visible coordinate: outside the root, or under the root's
+    own ``.git`` administration directory, never elsewhere in the working
+    tree), (b) at its anchored coordinate as EXACTLY its anchored Q (every
+    row, the complete top-level child set), and (c) under a coordination
+    scope with a Git-administration anchor. Anything else refuses typed."""
+    journal, git_admin, root = retention.journal, retention.git_admin, retention.root
+    if journal.parent != git_admin:
+        hr._fail("historical_journal_root_visible",
+                 f"retained journal is not directly in the Git administration: {journal}")
+    try:
+        inside = git_admin.relative_to(root)
+    except ValueError:
+        inside = None
+    if inside is not None and (not inside.parts or inside.parts[0] != ".git"):
+        hr._fail("historical_journal_root_visible",
+                 f"the Git administration directory is root-visible: {git_admin}")
+    if inside is not None and hr._node_at(root / ".git") is None:
+        hr._fail("historical_journal_root_visible", "no .git administration entry")
+    found = []
+    for protection in retention.protections:
+        found += singleton_problems(retention, protection)
+        for row in protection.projection["retained_journal"]:
+            if not _row_matches(retention.journal, row):
+                found.append(f"retained journal row changed: {row['path']}")
+    if found:
+        hr._fail("retained_member_changed", "; ".join(found[:20]))
+    return {"retained": str(journal), "location": "git-admin",
+            "protects": retention.binding()}
