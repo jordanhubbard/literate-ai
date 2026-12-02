@@ -632,7 +632,13 @@ class GenuineRecoveryHistoryTests(unittest.TestCase):
 
         def decoder(root, future, successors):
             if not added:
-                late.write_bytes(_MOVED)
+                # The concurrent writer's own creation is not a decoder
+                # access: it happens with the audit paused.
+                audit.active = False
+                try:
+                    late.write_bytes(_MOVED)
+                finally:
+                    audit.active = True
                 added.append(late)
             return original(root, future, successors)
 
