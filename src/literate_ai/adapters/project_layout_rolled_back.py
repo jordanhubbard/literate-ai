@@ -201,17 +201,21 @@ def require_compensated_successor(root: Path, owner: str, identity: str, fail):
         or _file(journal / "completed")[1] != b"placement complete\n"
     ):
         fail(f"{owner} journal is pending (no completed metadata placement)")
+    # The METADATA placement's identity selects the retained compensated
+    # envelopes; it must not shadow ``identity`` (the successor OWNER's own
+    # plan identity), which is what those envelopes bind as ``(owner,
+    # identity)`` for each successor step.
     try:
-        identity = json.loads(_file(journal / "intent.json")[1])["plan"][
+        metadata_identity = json.loads(_file(journal / "intent.json")[1])["plan"][
             "plan_identity"
         ]
     except (KeyError, TypeError, ValueError):
         fail(f"{owner}: the completed metadata journal is unreadable")
-    if type(identity) is not str:
+    if type(metadata_identity) is not str:
         fail(f"{owner}: the completed metadata journal identity is invalid")
-    _load_journal(coordination, identity)
-    custody = {"plan_identity": identity}
-    journals = _compensated_successor_journals(coordination, identity)
+    _load_journal(coordination, metadata_identity)
+    custody = {"plan_identity": metadata_identity}
+    journals = _compensated_successor_journals(coordination, metadata_identity)
     if (owner, identity) not in journals:
         fail(
             f"{owner} rolled-back journal is not this operation's compensated "
