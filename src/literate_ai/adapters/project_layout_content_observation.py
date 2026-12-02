@@ -88,9 +88,18 @@ class PredecessorUpdateObservation:
         from literate_ai.adapters.project_layout_predecessor import (
             applied_root,
             planned_directory_token,
+            predecessor_retained_shared,
         )
 
         self._native = None
+        if prefix in predecessor_retained_shared(predecessor):
+            # §7.3 A5 (protecting root ONLY): the framework directory is a
+            # RETAINED Q-ancestor, neither planned-absent nor the applied
+            # link's native node. This proof re-validates neither the Q row
+            # nor the child-set rule, so it refuses typed
+            # (``historical_retained_update_owners``) through the token,
+            # never as a local change. Empty elsewhere: no change.
+            planned_directory_token(predecessor, prefix)
         if applied_root(predecessor) is not None:
             token = planned_directory_token(predecessor, prefix)
             if type(token) is not list:
