@@ -2,7 +2,7 @@
   "schema": "literate-ai/scoped-source-verification@1",
   "owner": "RELEASE-INTEGRATION-005",
   "source_commit": "a144a0dcf2a40fda0493d38821d6221641f7495d",
-  "classification": "Completed native Windows hosted test artifacts; not full workflow or release qualification",
+  "classification": "Native Windows hosted controls and completed exact-head CI; not broader integration or release qualification",
   "run_url": "https://github.com/jordanhubbard/literate-ai/actions/runs/46981232710",
   "artifacts": [
     {
@@ -120,9 +120,19 @@
     }
   ],
   "limits": [
-    "Full workflow still has nonterminal jobs; no merge or release acceptance inferred.",
+    "The full workflow passed all 25 jobs on a144; resulting-main and broader integration acceptance remain separate.",
     "501 declared skips remain skips, not successful coverage.",
     "Main test scope covers the runtime helper; integration branch retains a separate stronger bootstrap-helper regression.",
     "Source, artifacts and test outcomes bind only the recorded revision and exact file identities."
-  ]
+  ],
+  "workflow_completion": {
+    "head": "a144a0dcf2a40fda0493d38821d6221641f7495d",
+    "run_id": 46981232710,
+    "status": "completed",
+    "conclusion": "success",
+    "jobs": 25,
+    "merge_commit": "2ced372afff2273d6bd3c1ab00d7bd8df537d56f",
+    "merge_tree_equals_tested_head": true,
+    "merged_at": "2026-12-02T23:26:20Z"
+  }
 }

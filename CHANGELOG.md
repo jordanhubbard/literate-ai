@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Windows process cleanup preserves the caller's kernel completion wait after
+  successful Job Object termination, while retaining failed-job fallbacks.
+
 - Native profile removal retires the POSIX lifecycle owner's empty lock file,
   allowing re-adoption after an update while preserving unknown lock contents.
 

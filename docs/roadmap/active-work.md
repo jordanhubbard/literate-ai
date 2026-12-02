@@ -24713,7 +24713,7 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
 
 ### [ ] RELEASE-INTEGRATION-005 — Resolve the outstanding tracker backlog and publish 1.4.0
 
-- **Windows wait repair (hosted controls passed; full workflow pending):** PR
+- **Windows wait repair (landed; combined qualification open):** PR
   [#527](https://github.com/jordanhubbard/literate-ai/pull/527) at
   `a144a0dcf2a40fda0493d38821d6221641f7495d` has completed Windows shard artifacts
   containing 2,421 passes, 501 declared skips and no failures across 2,922 unique
@@ -24721,10 +24721,34 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
   explicitly pass in their XML records. These results bind the PR's runtime
   helper and tests; the integration branch's expanded helper and stronger
   bootstrap regression have different bytes and still need their own native
-  qualification. The full workflow remains nonterminal, and landing is pending.
+  qualification. The exact-head full workflow passed all 25 jobs, and PR #527
+  landed at `2ced372afff2273d6bd3c1ab00d7bd8df537d56f`; its tree matches the
+  tested head. Resulting-main checks and broader release acceptance remain open.
   [Hosted artifact evidence](../../verification/windows-kernel-wait-hosted-controls.json)
   records the exact source, artifact identities and per-case controls. Skips
   remain uncovered, and this does not qualify the release.
+  The portable source cohort passes 27 cases with four existing platform skips.
+  On the aligned supplied Windows 11 worker, Python 3.12.10 passes all 19
+  watchdog and exit-cache controls without skips, including the original cleanup
+  case and an independent zero-time process-handle signal check. The transferred
+  source is unchanged before and after execution. An initial PowerShell logging
+  interruption remains separate from the terminal native result; see
+  [source/native evidence](../../verification/windows-kernel-wait-source-native.json).
+  The bounded repair derives from `8fb9b192e`: after confirmed Job termination,
+  omit the redundant root kill that can cache a premature CPython exit status.
+  Missing/failed-job fallbacks and timeouts remain unchanged. This mechanism does
+  not establish the cause of every historical cleanup failure.
+  The broader merge retains its pre-merge runtime, stronger tests, configuration
+  and existing authority-record bytes; combined qualification still owns their
+  renewal. Resulting-main CI
+  [46994622289](https://github.com/jordanhubbard/literate-ai/actions/runs/46994622289)
+  is pending. Its website workflow
+  [46994622286](https://github.com/jordanhubbard/literate-ai/actions/runs/46994622286)
+  built and verified the site but failed publication: upload finalized artifact
+  `15666127130`, then deployment reported no matching artifact less than a second
+  later. The same artifact is now visible for that exact run/head. Investigate
+  bounded artifact-visibility handling before republishing; preserve the failed
+  result and do not count the successful build as publication.
 
 - **Contained release eligibility (release-blocker fix; installed E2E passes locally):** After new projects became contained by default (`04d77d04c`), the installed-project smoke's fresh `litai init` project was refused with `release.native_profile_unsupported`. Release also required conversion authority, which only converted or natively adopted projects record. This failed `make installed-e2e` in CI run 46291490993. ADR 0071 requires init to produce the contained layout and qualifies release-policy discovery there. A contained generated project is now eligible with conversion authority naming it, or when its origin-bound initialization baseline records the contained manifest and origin coordinates and no conversion output. Missing conversion authority alone admits nothing: a project moved under `litai/`, whose baseline keeps root coordinates, and a converted project whose authority was deleted are still refused as `release.contained_profile_unavailable`. The native profile still refuses first. The baseline and origin records must agree; this checks internal consistency, not which framework source was used. Source regressions use real initializer and conversion output, including the public `release state` command. Release support for moved projects without conversion authority remains with [PROJECT-LAYOUT-001](#project-layout-001-contain-derived-project-literate-ai-files-under-litai). This is not supported-platform qualification.
 
