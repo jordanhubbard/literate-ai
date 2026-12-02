@@ -11213,6 +11213,8 @@ slice here before implementation so this file always names the resumable frontie
 
 ### [~] RELEASE-CLOSURE-001 — Make release closure executable and continuous
 
+- **Main integration checkpoint:** The draft now includes main `4afcdd1bb` without dropping the 84 original scope entries or approved deferrals; the two landed repair goals bring the current list to 86. Preserve prefix-locked full-identity Cargo claims and their persistent keys, shared-sibling projections, contained staging, pytest completion checks and every parent test method. The integrated source passes 84 Windows-focused cases with four platform skips, all eight claim controls and 11 Cargo lifecycle cases. Split-toolchain checks pass 23 Node cases, 181 diagrams and all five strict OpenSpec items; both dependency graphs audit cleanly. See `verification/release-main-port-integration.json`. Formal project validation still reports the deferred documentation authority record; broader source, installed/native and release acceptance remain open.
+
 - **Measurement fixture repair (scoped checks passed):** The maintained workflow supplies an ambient evidence parent. The isolated row-9 fixture creates a fresh run but carried that foreign parent into it, producing a self-cycle and correctly making its positive comparisons unknown. Clear only the fixture's inherited parent inside its isolated environment, retain real subprocess intervals and all comparison assertions, add an outer-parent isolation counter, and rerun the maintained measurement cohort. Do not relax timing ambiguity checks.
   All 26 maintained measurement controls pass with no skips, including both self-cycle and missing-parent isolation cases. The production measurement module is unchanged; the original ambiguity, positive-value, baseline-role, censoring, observer-error and occupancy assertions remain. See `verification/release-row9-integration.json`. Real comparative performance acceptance remains open.
 
@@ -33306,4 +33308,5 @@ preserved. No feature, authority review or release receipt is repinned by cleanu
 - **Evidence:**
   - [x] Fresh staged npm ci and audit report zero vulnerabilities; maintained documentation checks pass, rendering 181 diagrams across 1957 Markdown files, and all four strict OpenSpec items pass. Source identities and portable results: `verification/documentation-dependencies-december.json`.
   - [x] The original repair landed through green exact-head PR #525 CI at `4afcdd1bb`; both PR histories remain reachable on main.
-  - [ ] Qualify both split dependency graphs and their maintained tooling checks on the integrated source, then obtain current integration CI before landing.
+  - [x] Both split dependency graphs audit with zero vulnerabilities; their unchanged gates pass 23 Node cases, 181 rendered diagrams and all five strict OpenSpec items on the integrated source.
+  - [ ] Obtain current integration CI and final-candidate source/authority acceptance before landing the complete source batch.

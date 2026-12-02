@@ -1,0 +1,183 @@
+{
+  "schema": "literate-ai/scoped-source-verification@1",
+  "owner": "RELEASE-CLOSURE-001",
+  "merge_commit": "d5f9a576eca09fb906d4244cf3730d068f516186",
+  "included_main": "4afcdd1bbf73836d5d21f3fa282038b59552aa72",
+  "classification": "Linux ARM64 source integration checks, including native Cargo; not complete Windows/native platform or full release qualification",
+  "scope": {
+    "original_release_entries_retained": 84,
+    "current_release_entries": 86,
+    "added_goal_ids": [
+      "RELEASE-MANIFEST-001",
+      "DOC-DEPENDENCIES-004"
+    ],
+    "approved_deferrals_retained": true,
+    "protected_test_cache_guard_unchanged": true
+  },
+  "files": [
+    {
+      "path": "scripts/windows_release_gate.py",
+      "sha256": "e6c8221e78bd7e76deae58649810bdf6bde6035091224da24889697336a5cd33"
+    },
+    {
+      "path": "src/literate_ai/adapters/lifecycle/standard_cargo.py",
+      "sha256": "31633a56129a53e961ab86ba39b2a3b927b8eeb799064c0351eab655faf762ef"
+    },
+    {
+      "path": "src/literate_ai/adapters/harness_inventory.py",
+      "sha256": "ed4d11197adb472e5fc8b2728aabdec4be7e497c71f31892b3da7495d58008a3"
+    },
+    {
+      "path": "src/literate_ai/adapters/project_initialization.py",
+      "sha256": "76b55c344bcebbe718b7b4af32fe098f911e165e0ec8776af82b0932519cdbeb"
+    },
+    {
+      "path": "tests/critical/test_windows_linker_paths.py",
+      "sha256": "999991be2d0301f13882c64d1b1c735ba31f2b74dd585d0911d2c3148ae59503"
+    },
+    {
+      "path": "tests/critical/test_cargo_workspace_claim.py",
+      "sha256": "63cb866638dd6f0972eb068833085fdee7f117361f3523d7dd8b36ad58165412"
+    },
+    {
+      "path": "tests/smoke/test_standard_cargo_lifecycle.py",
+      "sha256": "4c88ce4abf2931b34cc0590ddc80a3f17dbd5b5ce54268f22c548a2aa118e2b2"
+    },
+    {
+      "path": "tools/openspec/package.json",
+      "sha256": "e69907cc48b751bbf25aff67ae3baab62ab732f1637dbc13100915b7c83adce1"
+    },
+    {
+      "path": "tools/openspec/package-lock.json",
+      "sha256": "d5b61dff8702ea1b1308ade9a1c5452516688f8edf0042aa8d4c1a9901436115"
+    },
+    {
+      "path": "tools/documentation/package.json",
+      "sha256": "1c7cbd6d20e4bedd2fcfa37e2af75563fc6217f86cea4a42737104971f3108db"
+    },
+    {
+      "path": "tools/documentation/package-lock.json",
+      "sha256": "069f9bd5b7d437ee820efa4a39a95af620e6948c092ea2bf30c36bd90d5155ac"
+    }
+  ],
+  "checks": [
+    {
+      "command": [
+        "make",
+        "python-check",
+        "PYTHON_TEST_START_DIRECTORY=tests/critical",
+        "PYTHON_TEST_PATTERN=test_windows_*.py",
+        "PYTHON_TEST_WORKERS=2"
+      ],
+      "summary": {
+        "executed": 84,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 84,
+        "selected": 88,
+        "skipped": 4
+      },
+      "report_sha256": "89dbcb402a31a0fb5dcad0207ac5a025eba2dbfdc2045238cc0c86930edca4ac"
+    },
+    {
+      "command": [
+        "make",
+        "python-check",
+        "PYTHON_TEST_START_DIRECTORY=tests/critical",
+        "PYTHON_TEST_PATTERN=test_cargo_workspace_claim.py",
+        "PYTHON_TEST_WORKERS=1"
+      ],
+      "summary": {
+        "executed": 8,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 8,
+        "selected": 8,
+        "skipped": 0
+      },
+      "report_sha256": "f25e9603c19045e6025570f9ba0d7c8bf3ac7da56b33919543852916e04eb097"
+    },
+    {
+      "command": [
+        "make",
+        "python-check",
+        "PYTHON_TEST_START_DIRECTORY=tests/smoke",
+        "PYTHON_TEST_PATTERN=test_standard_cargo_lifecycle.py",
+        "PYTHON_TEST_WORKERS=1"
+      ],
+      "summary": {
+        "executed": 11,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 11,
+        "selected": 11,
+        "skipped": 0
+      },
+      "report_sha256": "ede93d4ed86f60d6ae95cc7ddef1a35c8677481f9f81de94e0a8299b91252005"
+    }
+  ],
+  "tooling": {
+    "command": [
+      "make",
+      "documentation-check",
+      "openspec-check"
+    ],
+    "separate_dependency_graphs_preserved": true,
+    "audit": {
+      "openspec": {
+        "info": 0,
+        "low": 0,
+        "moderate": 0,
+        "high": 0,
+        "critical": 0,
+        "total": 0
+      },
+      "documentation": {
+        "info": 0,
+        "low": 0,
+        "moderate": 0,
+        "high": 0,
+        "critical": 0,
+        "total": 0
+      }
+    },
+    "node_tests": {
+      "passed": 23,
+      "failed": 0,
+      "skipped": 0
+    },
+    "rendered_diagrams": 181,
+    "markdown_files": 2017,
+    "strict_openspec_items": {
+      "passed": 5,
+      "failed": 0
+    },
+    "browser_sandbox_defaults_preserved": true,
+    "temporary_storage": "Short private alias to declared volume-backed object temp directory; needed for Chromium Unix socket path limits.",
+    "log_sha256": "5a8ffbae3e67a3eefab6543611b647d63a974227c5e7be52911e3a14f51f5782"
+  },
+  "initial_failures_preserved": [
+    {
+      "kind": "Windows source-location tripwire",
+      "result": "Native seed-prefix declaration moved to its existing support fixture; corrected the asserted source file, retaining the exact prefix and all budget assertions.",
+      "log_sha256": "19f851998933764a08991d2d4d37e06f5e2977bd39f83264afbaae5ec88acd91"
+    },
+    {
+      "kind": "Chromium launch environment",
+      "result": "Deep TMPDIR exceeded the Unix socket-path limit before rendering; the short volume-backed alias succeeded with unchanged sandbox policy.",
+      "log_sha256": "71feac80320ec689765093371c2f173b4f89e695136d45f4fc287634c0be313d"
+    }
+  ],
+  "repository_layout": "passed",
+  "project_validation": {
+    "status": "failed",
+    "code": "project.documentation_authority_review_stale",
+    "owner_records": "Deferred until the final coherent source/review batch; no marker or approval bypass."
+  },
+  "remaining": [
+    "Original complete compatibility census and consolidated repair batch",
+    "Source/authority review and owner records",
+    "Task design acceptance and implementation; standing approval holds",
+    "Full exact-head, installed/native/platform and release qualification"
+  ]
+}
