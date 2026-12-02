@@ -1291,14 +1291,27 @@ def validate_project(
     source_intelligence_stage: SourceIntelligenceStage = (
         SourceIntelligenceStage.PROJECT_MAINTENANCE
     ),
+    composed: Any = None,
 ) -> dict[str, Any]:
-    return FilesystemProjectValidationAdapter().validate(
-        selected,
-        require_authority_review=require_authority_review,
-        include_test_receipt=include_test_receipt,
-        synchronize_source_intelligence=synchronize_source_intelligence,
-        source_intelligence_stage=source_intelligence_stage,
-    )
+    """Validate one project; ``composed`` is an explicit caller route only.
+
+    ``composed`` (ADR 0081 composed runner; TEST-CACHE-001 row 3 adoption by
+    ``litai project validate``) is set by a caller that resolved a
+    ``development`` purpose AND a reviewed composition profile. ``None`` keeps
+    the canonical in-process documentation step, exactly as before.
+    """
+
+    token = _COMPOSED_DOCUMENTATION.set(composed)
+    try:
+        return FilesystemProjectValidationAdapter().validate(
+            selected,
+            require_authority_review=require_authority_review,
+            include_test_receipt=include_test_receipt,
+            synchronize_source_intelligence=synchronize_source_intelligence,
+            source_intelligence_stage=source_intelligence_stage,
+        )
+    finally:
+        _COMPOSED_DOCUMENTATION.reset(token)
 
 
 def validated_project_authority_identity(

@@ -475,12 +475,64 @@ def init_project_from_args(args) -> dict[str, Any]:
     }
 
 
-def validate_project_from_args(args) -> dict[str, Any]:
+def composed_documentation_runner(purpose_argument: str | None):
+    """The ADR 0081 composed runner for this operation, or ``None`` (canonical).
+
+    The operation purpose is resolved, reconciled with the environment nested
+    calls inherit, and propagated BEFORE any validation; only the reconciled
+    value decides. ``release-fresh`` from any source (argument, environment,
+    CI) is canonical, and so is every purpose while no composition profile is
+    reviewed (``REVIEWED_COMPOSITION_PROFILES`` is empty). The runner is
+    created at route entry, so its ONE deadline covers every composed phase.
+    """
+
+    from literate_ai.adapters.documentation_authority_run import (
+        configured_composition_profile,
+        production_composed_runner,
+    )
+    from literate_ai.adapters.documentation_composition import (
+        documentation_review_route,
+    )
+    from literate_ai.operation_purpose import (
+        OperationPurposeError,
+        propagate_operation_purpose,
+        resolve_operation_purpose,
+    )
+
     try:
+        purpose = resolve_operation_purpose(purpose_argument)
+        purpose = propagate_operation_purpose(purpose)
+    except OperationPurposeError as exc:
+        raise CliFailure("project.operation_purpose_invalid", str(exc)) from exc
+    route = documentation_review_route(
+        purpose, profile_hint=configured_composition_profile
+    )
+    return production_composed_runner() if route.composed else None
+
+
+def validate_project_from_args(args) -> dict[str, Any]:
+    """``litai project validate``: the Standard lifecycle's validation command.
+
+    TEST-CACHE-001 row 3 adoption: its documentation semantic checks (roadmap
+    and documentation graph, about 2 s of every validation) take the same
+    reviewed composed route as ``documentation-review`` (ADR 0081), under the
+    same purpose and profile rules, and are canonical otherwise. A composed
+    FAIL is the verdict; a composed Unknown refuses; nothing else changes.
+    """
+
+    composed = composed_documentation_runner(getattr(args, "purpose", None))
+    try:
+        if composed is None:
+            return validate_project(
+                Path(args.path),
+                require_authority_review=True,
+                synchronize_source_intelligence=False,
+            )
         return validate_project(
             Path(args.path),
             require_authority_review=True,
             synchronize_source_intelligence=False,
+            composed=composed,
         )
     except ProjectValidationError as exc:
         raise CliFailure(exc.code, exc.message) from exc
