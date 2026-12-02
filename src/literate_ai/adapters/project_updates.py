@@ -815,46 +815,120 @@ def _framework_classification(
 
 
 def _durable_producer_record(path: Path) -> bool:
-    """Whether ``path`` IS one record of the original Component producer's
-    persisted lock/audit pair, proved only by that producer's OWN records
-    (never a basename, baseline or import rewrite):
+    """Whether ``path`` is an ESTABLISHED endpoint of the original Component
+    producer's persisted lock/audit pair, which an ordinary update never
+    retires.
 
-    - the lock: ``path`` is the Component's ``ComponentLockStore`` endpoint and
-      ``current_component_lock_binding`` reads it as the producer's verified
-      selection (canonical lock bound to the Component's authorings, its
-      pinned input closure and the store unchanged during the read);
-    - the audit: ``path`` is the ``ComponentResolutionAuditStore`` endpoint for
-      the lock's OWN ``target_name`` and its canonical audit binds exactly that
-      lock's identity.
+    Two questions are kept apart (Codex H9):
 
-    Anything else (no Component, no readable or verified lock, another
-    target, a foreign or stale audit) is not producer authority: False, so the
-    ordinary catalog retirement rule applies unchanged."""
+    (a) PLACEMENT: is ``path`` a producer endpoint at all?  Only the
+        producer's own store coordinates answer it, never a baseline or an
+        import rewrite: ``path`` is a regular file beside a Component's
+        regular ``component.md`` AND it is exactly that Component's
+        ``ComponentLockStore`` endpoint, or exactly the
+        ``ComponentResolutionAuditStore`` endpoint for the portable target its
+        name carries.  Anything else is not producer authority: False, and
+        the ordinary catalog retirement rule applies unchanged.
+    (b) PROOF: is the established endpoint the producer's verified CURRENT
+        pair (``current_component_lock_binding``; the audit bound to that
+        lock's own target and identity)?  A failed or unavailable proof
+        (changed authorings or pinned inputs, a stale or foreign audit, an
+        unreadable store, a store that cannot be bound) proves nothing about
+        retirement: permission to delete is never inferred from a failed
+        verification.  The record is kept exactly as when the proof holds.
+
+    An ordinary content update has no positive retirement authority from the
+    original producer for its own records, so an established endpoint is
+    always kept (preserved-dynamic: never selected, never written); renewal
+    or removal remains the producer's own step.  When placement itself cannot
+    be decided (an I/O failure other than absence), the plan refuses typed
+    before any write."""
+    return _producer_record_authority(path) is not None
+
+
+def _producer_record_authority(path: Path) -> str | None:
+    """``None`` (not a producer endpoint), ``"current"`` (established and
+    proved current by the producer's own records) or ``"unproven"``
+    (established; the proof failed or was unavailable).  Refuses typed when
+    the placement facts cannot be read."""
+    import stat as stat_module
+
     from .component_lock_application import (
         ProjectComponentLockSetError,
         current_component_lock_binding,
     )
-    from .component_locks import ComponentLockStore, ComponentLockStoreError
+    from .component_locks import (
+        LOCK_FILENAME,
+        ComponentLockStore,
+        ComponentLockStoreError,
+    )
     from .component_resolution_audits import (
+        _AUDIT_PREFIX,
+        _AUDIT_SUFFIX,
+        _PORTABLE_TARGET,
         ComponentResolutionAuditStore,
         ComponentResolutionAuditStoreError,
     )
 
+    def regular(candidate: Path) -> bool:
+        try:
+            metadata = candidate.lstat()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise ProjectUpdateError(
+                "project.update_producer_authority_unavailable",
+                f"{candidate.name}: producer record placement could not be read",
+            ) from exc
+        return stat_module.S_ISREG(metadata.st_mode)
+
     path = Path(path)
     component = path.parent
+    name = path.name
+    target_name = None
+    if name == LOCK_FILENAME:
+        kind = "lock"
+    elif (
+        name.startswith(_AUDIT_PREFIX)
+        and name.endswith(_AUDIT_SUFFIX)
+        and _PORTABLE_TARGET.fullmatch(
+            target_name := name[len(_AUDIT_PREFIX) : -len(_AUDIT_SUFFIX)]
+        )
+        is not None
+    ):
+        kind = "audit"
+    else:
+        return None
+    if not regular(path) or not regular(component / "component.md"):
+        return None
     try:
-        if path.is_symlink() or not path.is_file():
-            return False
-        if not (component / "component.md").is_file():
-            return False
+        store = (
+            ComponentLockStore(component)
+            if kind == "lock"
+            else ComponentResolutionAuditStore(component, target_name)
+        )
+        endpoint = store.path
+        resolved = path.resolve(strict=True)
+    except (
+        ComponentLockStoreError,
+        ComponentResolutionAuditStoreError,
+        OSError,
+        ValueError,
+    ):
+        # The name and the Component establish the endpoint; only binding
+        # the store failed. That is an unavailable proof, never retirement.
+        return "unproven"
+    if resolved != endpoint:
+        return None
+    try:
         lock, _catalog = current_component_lock_binding(component)
-        target = path.resolve(strict=True)
-        if target == ComponentLockStore(component).path:
-            return True
-        audits = ComponentResolutionAuditStore(component, lock.target_name)
-        if target != audits.path:
-            return False
-        return audits.read().component_lock_identity == lock.identity
+        if kind == "lock":
+            return "current"
+        if lock.target_name != target_name:
+            return "unproven"
+        if store.read().component_lock_identity != lock.identity:
+            return "unproven"
+        return "current"
     except (
         ProjectComponentLockSetError,
         ComponentLockStoreError,
@@ -862,7 +936,7 @@ def _durable_producer_record(path: Path) -> bool:
         OSError,
         ValueError,
     ):
-        return False
+        return "unproven"
 
 
 def _protect_dangling_roadmap_queue_owners(
@@ -1197,6 +1271,8 @@ class FilesystemProjectUpdateAdapter:
             # Component producer's persisted lock/audit pair is kept. Only
             # the candidate retirement is examined, so every other file
             # (and every root without such a pair) is classified unchanged.
+            # An ESTABLISHED endpoint is kept whether or not its freshness
+            # proof holds: a failed or unavailable proof never grants retirement.
             if (
                 classification is ProjectUpdateClassification.UPSTREAM_ONLY
                 and current is None
