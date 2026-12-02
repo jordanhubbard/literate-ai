@@ -11213,6 +11213,18 @@ slice here before implementation so this file always names the resumable frontie
 
 ### [~] RELEASE-CLOSURE-001 — Make release closure executable and continuous
 
+- **Combined orchestration checkpoint:** On draft `0129d429b`, all 26 maintained
+  composer controls and the original-decoder substitution regression pass without
+  skips. The current-tree public-export audit also passes. This covers the combined
+  owner sequence and tested recovery paths, while the original frozen compatibility
+  census continues unchanged. See
+  [scoped evidence](../../verification/release-union-orchestration.json).
+  Main run [46965714638](https://github.com/jordanhubbard/literate-ai/actions/runs/46965714638)
+  has a native Windows failure in watchdog fixture directory cleanup (WinError 32;
+  shard total: one failed, 724 passed, 112 skipped). The remaining resource holder
+  is unestablished. Preserve the original failure, diagnostic observations, cleanup
+  assertions and budgets; native acceptance remains open.
+
 - **Main integration checkpoint:** The draft now includes main `4afcdd1bb` without dropping the 84 original scope entries or approved deferrals; the two landed repair goals bring the current list to 86. Preserve prefix-locked full-identity Cargo claims and their persistent keys, shared-sibling projections, contained staging, pytest completion checks and every parent test method. The integrated source passes 84 Windows-focused cases with four platform skips, all eight claim controls and 11 Cargo lifecycle cases. Split-toolchain checks pass 23 Node cases, 181 diagrams and all five strict OpenSpec items; both dependency graphs audit cleanly. See `verification/release-main-port-integration.json`. Formal project validation still reports the deferred documentation authority record; broader source, installed/native and release acceptance remain open.
 
 - **Measurement fixture repair (scoped checks passed):** The maintained workflow supplies an ambient evidence parent. The isolated row-9 fixture creates a fresh run but carried that foreign parent into it, producing a self-cycle and correctly making its positive comparisons unknown. Clear only the fixture's inherited parent inside its isolated environment, retain real subprocess intervals and all comparison assertions, add an outer-parent isolation counter, and rerun the maintained measurement cohort. Do not relax timing ambiguity checks.

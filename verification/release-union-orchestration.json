@@ -1,0 +1,101 @@
+{
+  "schema": "literate-ai/scoped-source-verification@1",
+  "owner": "RELEASE-CLOSURE-001",
+  "source_commit": "0129d429b58799ee09ea9e6a13beee435f729ec7",
+  "classification": "Linux ARM64 combined orchestration controls and current-tree export audit; not full source, installed, native or release qualification",
+  "files": [
+    {
+      "path": "src/literate_ai/adapters/project_layout_migration.py",
+      "sha256": "0511cd792de335c261d7efe7ae528b1a10fd07bee9093a2ebe695c66cac922d3"
+    },
+    {
+      "path": "src/literate_ai/adapters/project_layout_source_intelligence_step.py",
+      "sha256": "954c8e7391153b55434a1583787fcf6ed34871d00d48e533bef6ab040d0ed3b7"
+    },
+    {
+      "path": "tests/critical/test_update_layout_composer.py",
+      "sha256": "6fb33fb174dcce1992edde5dacbefce0a4bfb3751eb11c250e8da889372dbc7e"
+    },
+    {
+      "path": "tests/critical/test_source_intelligence_residue_registration.py",
+      "sha256": "6faddab8b7b821e7e429d8fc07528147374685d6384d7c192b2892d5615547d0"
+    },
+    {
+      "path": "scripts/check_public_export.py",
+      "sha256": "f09fffabf8f0f2cda27f14185a9a8839345b00dfe71f0952410508c3246fb12e"
+    },
+    {
+      "path": "src/literate_ai/adapters/project_layout_update.py",
+      "sha256": "c8a428a7d1aedc82e286b5147258b4d2337f58ef49849aa2801c42e49211422c"
+    },
+    {
+      "path": "src/literate_ai/adapters/project_layout_update_envelope.py",
+      "sha256": "2d45a3f1f6651f93fe6d3e37cca82bb68e770f5765ad5aabdd8a90f7449d1570"
+    }
+  ],
+  "checks": [
+    {
+      "command": [
+        "make",
+        "python-check",
+        "PYTHON_TEST_START_DIRECTORY=tests/critical",
+        "PYTHON_TEST_PATTERN=test_update_layout_composer.py",
+        "PYTHON_TEST_WORKERS=1"
+      ],
+      "summary": {
+        "executed": 26,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 26,
+        "selected": 26,
+        "skipped": 0
+      },
+      "report_sha256": "f4053eb5e5fc80204ed888be29a59503482800bc2865bcb182e22da54230a245"
+    },
+    {
+      "command": [
+        "make",
+        "python-check",
+        "PYTHON_TEST_START_DIRECTORY=tests/critical",
+        "PYTHON_TEST_PATTERN=test_source_intelligence_residue_registration.py",
+        "PYTHON_TEST_WORKERS=1"
+      ],
+      "summary": {
+        "executed": 1,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 1,
+        "selected": 1,
+        "skipped": 0
+      },
+      "report_sha256": "bfb9e87a67b0192614230cbe95358459f26b3a032a3bde665fd5b49f1b6423ff"
+    },
+    {
+      "command": [
+        "make",
+        "public-export-check"
+      ],
+      "result": "passed",
+      "scope": "tracked and nonignored current-tree paths; no history or credential audit claim",
+      "log_sha256": "c737e7be69b41705f2355f505cc89e46ba2fb412ebf0a28e62fbfe0486c73001"
+    }
+  ],
+  "external_failure": {
+    "run_url": "https://github.com/jordanhubbard/literate-ai/actions/runs/46965714638",
+    "job_id": 143766164227,
+    "source_commit": "4afcdd1bbf73836d5d21f3fa282038b59552aa72",
+    "failed_test": "tests/critical/test_windows_gate_isolation.py::WindowsGateIsolationTests::test_whole_script_watchdog_cancels_its_real_child",
+    "result": "1 failed, 724 passed, 112 skipped",
+    "failure": "WinError 32 removing temporary directory after watchdog termination",
+    "log_sha256": "517fe78cfff15d437c66c8419c3c3fc10543afc50b5fcc862c09b03130e86d34",
+    "cause": "unestablished; preserve original failure and existing cleanup observations, budgets and assertions",
+    "note": "Main full-matrix failure remains open; draft Linux controls do not resolve native Windows acceptance."
+  },
+  "remaining": [
+    "Original 588-case frozen compatibility census remains live; collect every terminal result before its consolidated repair batch.",
+    "Native Windows cleanup failure and remaining platform/installed qualification.",
+    "Final owner review records and project authority validation.",
+    "Human acceptance of proposed task ADR 0083 before task implementation.",
+    "Full 1.4.0 contribution, collateral and release acceptance."
+  ]
+}
