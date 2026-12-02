@@ -31,7 +31,12 @@ def _die_with_parent(expected: int):
     would bind to the wrong parent, so the child exits instead."""
 
     def apply():
-        if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
+        if (
+            ctypes.CDLL(None, use_errno=True).prctl(
+                PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0
+            )
+            != 0
+        ):
             os._exit(125)
         if os.getppid() != expected:
             os._exit(125)

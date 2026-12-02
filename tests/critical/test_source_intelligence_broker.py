@@ -93,10 +93,23 @@ def _broker(deadline=None, ports=None) -> sb.Broker:
     broker.ports = ports or _StubPorts()
     broker.sticky, broker.pending, broker.deferred = [], {}, []
     broker.tids, broker.busy, broker.leader = {7}, None, 7
-    broker.counters = {k: 0 for k in (
-        "trace_stops", "copy_out", "copy_in_chunks", "copy_in_bytes", "addfd", "rewrites",
-        "reentries_validated", "deferred", "oracle", "listing_entries", "listing_bytes", "injected",
-    )}
+    broker.counters = {
+        k: 0
+        for k in (
+            "trace_stops",
+            "copy_out",
+            "copy_in_chunks",
+            "copy_in_bytes",
+            "addfd",
+            "rewrites",
+            "reentries_validated",
+            "deferred",
+            "oracle",
+            "listing_entries",
+            "listing_bytes",
+            "injected",
+        )
+    }
     broker.served, broker.refused = {}, {}
     return broker
 
@@ -172,7 +185,13 @@ class ReentryValidationTests(unittest.TestCase):
     PC = 0x400100
 
     def pending_fstat(self, observed_nr):
-        saved = [3, 0x7000, 0, 0, 0, 0] + [0] * 2 + [sb.SYSCALLS["fstat"]] + [0] * 23 + [self.PC, 0]
+        saved = (
+            [3, 0x7000, 0, 0, 0, 0]
+            + [0] * 2
+            + [sb.SYSCALLS["fstat"]]
+            + [0] * 23
+            + [self.PC, 0]
+        )
         observed = list(saved)
         observed[8] = observed_nr
         ports = _StubPorts({7: observed})
@@ -189,7 +208,9 @@ class ReentryValidationTests(unittest.TestCase):
         self.assertIn(("set_number", 7, -1), ports.calls)
         self.assertIn(("kill",), ports.calls)
         self.assertFalse([c for c in ports.calls if c[0] in ("resume", "step_syscall")])
-        self.assertTrue(any(s.startswith("reentry_mismatch:fstat->openat") for s in broker.sticky))
+        self.assertTrue(
+            any(s.startswith("reentry_mismatch:fstat->openat") for s in broker.sticky)
+        )
 
     def test_exact_reentry_is_validated_then_resumed(self):
         broker, ports = self.pending_fstat(sb.SYSCALLS["fstat"])
@@ -198,25 +219,41 @@ class ReentryValidationTests(unittest.TestCase):
         self.assertEqual(broker.counters["reentries_validated"], 1)
 
     def test_changed_argument_or_instruction_is_refused(self):
-        saved = [3, 0x7000, 0, 0, 0, 0] + [0] * 2 + [sb.SYSCALLS["fstat"]] + [0] * 23 + [self.PC, 0]
+        saved = (
+            [3, 0x7000, 0, 0, 0, 0]
+            + [0] * 2
+            + [sb.SYSCALLS["fstat"]]
+            + [0] * 23
+            + [self.PC, 0]
+        )
         for index, value in ((1, 0x7008), (32, self.PC + 4)):
             observed = list(saved)
             observed[index] = value
             ports = _StubPorts({7: observed})
             broker = _broker(ports=ports)
-            broker.pending[7] = sb._Pending("reentry", saved, expect=(saved[8], tuple(saved[:6]), saved[32]))
+            broker.pending[7] = sb._Pending(
+                "reentry", saved, expect=(saved[8], tuple(saved[:6]), saved[32])
+            )
             broker._seccomp(7, sb.SYSCALLS["fstat"])
             self.assertIn(("kill",), ports.calls)
             self.assertNotIn(("resume", 7, 0), ports.calls)
 
     def test_entry_stop_of_a_rewound_call_must_be_the_permitted_one(self):
-        saved = [3, 0, 0, 0, 0, 0] + [0] * 2 + [sb.SYSCALLS["fstat"]] + [0] * 23 + [self.PC, 0]
+        saved = (
+            [3, 0, 0, 0, 0, 0]
+            + [0] * 2
+            + [sb.SYSCALLS["fstat"]]
+            + [0] * 23
+            + [self.PC, 0]
+        )
         observed = list(saved)
         observed[8] = sb.SYSCALLS["openat"]
         ports = _StubPorts({7: observed})
         ports._operation = sb.OP_ENTRY
         broker = _broker(ports=ports)
-        broker.pending[7] = sb._Pending("gen", saved, expect=(sb.SYSCALLS["write"], tuple(saved[:6]), self.PC))
+        broker.pending[7] = sb._Pending(
+            "gen", saved, expect=(sb.SYSCALLS["write"], tuple(saved[:6]), self.PC)
+        )
         broker._on_syscall_stop(7)
         self.assertIn(("kill",), ports.calls)
         self.assertFalse([c for c in ports.calls if c[0] in ("resume", "step_syscall")])
@@ -283,30 +320,57 @@ def _sealed(data=b"x"):
 
 class NamespaceIndexTests(unittest.TestCase):
     def test_index_is_exact_per_parent_and_counted(self):
-        files = {"/proj/a.py": _sealed(), "/proj/sub/b.py": _sealed(), "/proj/sub/deep/c.py": _sealed()}
+        files = {
+            "/proj/a.py": _sealed(),
+            "/proj/sub/b.py": _sealed(),
+            "/proj/sub/deep/c.py": _sealed(),
+        }
         namespace = sb.ProviderNamespace(
-            files, roots=("/proj",), output_directories=("/proj/litai",), links={}, cwd="/proj"
+            files,
+            roots=("/proj",),
+            output_directories=("/proj/litai",),
+            links={},
+            cwd="/proj",
         )
         self.addCleanup(namespace.close)
         outputs = sb.OutputStore(("/proj/litai",), ("codegraph.db",))
         self.addCleanup(outputs.close)
         names = [row[0] for row in namespace.listing("/proj", outputs)]
         self.assertEqual(names, [".", "..", "a.py", "litai", "sub"])
-        self.assertEqual([r[0] for r in namespace.listing("/proj/sub", outputs)], [".", "..", "b.py", "deep"])
-        self.assertIs(namespace.listing("/proj/sub", outputs), namespace.index["/proj/sub"])
+        self.assertEqual(
+            [r[0] for r in namespace.listing("/proj/sub", outputs)],
+            [".", "..", "b.py", "deep"],
+        )
+        self.assertIs(
+            namespace.listing("/proj/sub", outputs), namespace.index["/proj/sub"]
+        )
         outputs.create("/proj/litai/codegraph.db")
-        self.assertEqual([r[0] for r in namespace.listing("/proj/litai", outputs)], [".", "..", "codegraph.db"])
+        self.assertEqual(
+            [r[0] for r in namespace.listing("/proj/litai", outputs)],
+            [".", "..", "codegraph.db"],
+        )
         self.assertGreater(namespace.preprocessed["entries"], 0)
 
     def test_preprocessing_over_the_declared_bound_refuses(self):
         files = {f"/proj/f{i}.py": _sealed() for i in range(20)}
         with self.assertRaises(ProjectSourceIntelligenceError) as raised:
-            sb.ProviderNamespace(files, roots=("/proj",), output_directories=(), links={}, cwd="/proj", entry_limit=10)
+            sb.ProviderNamespace(
+                files,
+                roots=("/proj",),
+                output_directories=(),
+                links={},
+                cwd="/proj",
+                entry_limit=10,
+            )
         self.assertEqual(raised.exception.code, sb.LIMIT)
 
     def test_cursor_past_the_end_is_an_inconsistency(self):
         namespace = sb.ProviderNamespace(
-            {"/proj/a.py": _sealed()}, roots=("/proj",), output_directories=(), links={}, cwd="/proj"
+            {"/proj/a.py": _sealed()},
+            roots=("/proj",),
+            output_directories=(),
+            links={},
+            cwd="/proj",
         )
         self.addCleanup(namespace.close)
         broker = _broker()
@@ -355,6 +419,7 @@ class SupportTests(unittest.TestCase):
             program.ret(sb.RET_ALLOW)
             _code, header = sb._filter_pointer(program.assemble())
             assert sb._libc().syscall(sb.SYSCALLS["seccomp"], 1, 0, header) == 0
+
         return install
 
     def test_supported_here(self):
@@ -362,7 +427,10 @@ class SupportTests(unittest.TestCase):
         self.assertTrue(all(facts[name] is True for name in sb.REQUIRED_FEATURES))
 
     def test_missing_features_refuse_typed_before_execution(self):
-        for kind, feature in (("no_user_notif", "action_user_notif"), ("no_null_path_statx", "null_path_statx")):
+        for kind, feature in (
+            ("no_user_notif", "action_user_notif"),
+            ("no_null_path_statx", "null_path_statx"),
+        ):
             with self.assertRaises(ProjectSourceIntelligenceError) as raised:
                 sb.require_support(sb.Deadline(30), simulate=self.simulate(kind))
             self.assertEqual(raised.exception.code, sb.UNAVAILABLE)
@@ -382,23 +450,43 @@ class BindingShapeTests(unittest.TestCase):
         self.real = derive_case_c("codegraph")
         shim = os.path.realpath(_CODEGRAPH)
         self.shim_text = Path(shim).read_text()
-        bundle = Path(os.path.dirname(shim)) / "node_modules" / "@colbymchenry" / "codegraph-linux-arm64"
+        bundle = (
+            Path(os.path.dirname(shim))
+            / "node_modules"
+            / "@colbymchenry"
+            / "codegraph-linux-arm64"
+        )
         self.launcher_text = (bundle / "bin" / "codegraph").read_text()
         self.package = (bundle / "package.json").read_bytes()
         self.installed = (Path(os.path.dirname(shim)) / "package.json").read_bytes()
 
-    def chain(self, shim_text=None, launcher_text=None, platform_meta=None, installed_meta=None, hoisted=False):
+    def chain(
+        self,
+        shim_text=None,
+        launcher_text=None,
+        platform_meta=None,
+        installed_meta=None,
+        hoisted=False,
+    ):
         base = Path(tempfile.mkdtemp(prefix="c2-shape-"))
         self.addCleanup(shutil.rmtree, base, True)
         package = base / "lib" / "node_modules" / "@colbymchenry" / "codegraph"
         nested = package / "node_modules" / "@colbymchenry" / "codegraph-linux-arm64"
-        bundle = (base / "lib" / "node_modules" / "@colbymchenry" / "codegraph-linux-arm64") if hoisted else nested
+        bundle = (
+            (base / "lib" / "node_modules" / "@colbymchenry" / "codegraph-linux-arm64")
+            if hoisted
+            else nested
+        )
         (bundle / "bin").mkdir(parents=True)
         package.mkdir(parents=True, exist_ok=True)
         (package / "npm-shim.js").write_text(shim_text or self.shim_text)
-        (package / "package.json").write_bytes(json.dumps(installed_meta).encode() if installed_meta else self.installed)
+        (package / "package.json").write_bytes(
+            json.dumps(installed_meta).encode() if installed_meta else self.installed
+        )
         (bundle / "bin" / "codegraph").write_text(launcher_text or self.launcher_text)
-        (bundle / "package.json").write_bytes(json.dumps(platform_meta).encode() if platform_meta else self.package)
+        (bundle / "package.json").write_bytes(
+            json.dumps(platform_meta).encode() if platform_meta else self.package
+        )
         (base / "bin").mkdir()
         os.symlink(package / "npm-shim.js", base / "bin" / "codegraph")
         os.chmod(package / "npm-shim.js", 0o755)
@@ -412,36 +500,62 @@ class BindingShapeTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, SHAPE, raised.exception.message)
 
     def test_positive_real_configured_chain(self):
-        self.assertEqual(self.real.argv_prefix[1:], ("/cg/node", "--liftoff-only",
-            "--disable-warning=ExperimentalWarning", "/cg/lib/dist/bin/codegraph.js"))
+        self.assertEqual(
+            self.real.argv_prefix[1:],
+            (
+                "/cg/node",
+                "--liftoff-only",
+                "--disable-warning=ExperimentalWarning",
+                "/cg/lib/dist/bin/codegraph.js",
+            ),
+        )
         self.assertEqual(self.real.case_a["configured"], _CODEGRAPH)
         self.assertFalse(self.real.case_a["executed"])
 
     def test_unrelated_shim_body_refuses(self):
-        self.refused(shim_text="#!/usr/bin/env node\nrequire('child_process').execSync('/bin/true');\n")
+        self.refused(
+            shim_text="#!/usr/bin/env node\nrequire('child_process').execSy"
+            "nc('/bin/true');\n"
+        )
 
     def test_changed_dir_refuses(self):
-        self.refused(launcher_text=self.launcher_text.replace(
-            'DIR="$(cd "$(dirname "$SELF")/.." && pwd)"', 'DIR=/different-terminal'))
+        self.refused(
+            launcher_text=self.launcher_text.replace(
+                'DIR="$(cd "$(dirname "$SELF")/.." && pwd)"', "DIR=/different-terminal"
+            )
+        )
 
     def test_extra_line_before_exec_refuses(self):
         exec_line = self.launcher_text.rstrip().splitlines()[-1]
-        self.refused(launcher_text=self.launcher_text.replace(exec_line, "export NODE_OPTIONS=--inspect\n" + exec_line))
+        self.refused(
+            launcher_text=self.launcher_text.replace(
+                exec_line, "export NODE_OPTIONS=--inspect\n" + exec_line
+            )
+        )
 
     def test_changed_argument_refuses(self):
-        self.refused(launcher_text=self.launcher_text.replace("--liftoff-only", "--jitless"))
+        self.refused(
+            launcher_text=self.launcher_text.replace("--liftoff-only", "--jitless")
+        )
 
     def test_altered_exports_refuses(self):
-        meta = {**json.loads(self.package), "exports": {"./bin/codegraph": "./elsewhere.js"}}
+        meta = {
+            **json.loads(self.package),
+            "exports": {"./bin/codegraph": "./elsewhere.js"},
+        }
         self.refused(platform_meta=meta)
 
     def test_altered_main_refuses(self):
         self.refused(platform_meta={**json.loads(self.package), "main": "elsewhere.js"})
 
     def test_renamed_package_refuses(self):
-        self.refused(platform_meta={**json.loads(self.package), "name": "@colbymchenry/other"})
+        self.refused(
+            platform_meta={**json.loads(self.package), "name": "@colbymchenry/other"}
+        )
         installed = json.loads(self.installed)
-        self.refused(installed_meta={**installed, "name": "@colbymchenry/codegraph-linux-arm64"})
+        self.refused(
+            installed_meta={**installed, "name": "@colbymchenry/codegraph-linux-arm64"}
+        )
 
     def test_package_resolved_outside_the_installed_relationship_refuses(self):
         self.refused(hoisted=True)
@@ -471,7 +585,9 @@ class FiniteReaderTests(unittest.TestCase):
         fifo = self.base / "swapped"
         os.mkfifo(fifo)
         for call in (
-            lambda: psi.read_finite(fifo, limit=1 << 20, code="x.code", deadline=sb.Deadline(0.5)),
+            lambda: psi.read_finite(
+                fifo, limit=1 << 20, code="x.code", deadline=sb.Deadline(0.5)
+            ),
             lambda: psi._read_regular_file(fifo, deadline=sb.Deadline(0.5)),
             lambda: binding._file_digest(str(fifo)),
             lambda: binding._elf(str(fifo)),
@@ -492,8 +608,12 @@ class FiniteReaderTests(unittest.TestCase):
         other.write_bytes(b"two")
         os.replace(other, path)
         with self.assertRaises(ProjectSourceIntelligenceError) as raised:
-            psi.read_finite(path, limit=100, code="x.changed",
-                            expected=(observed.st_dev, observed.st_ino, observed.st_size))
+            psi.read_finite(
+                path,
+                limit=100,
+                code="x.changed",
+                expected=(observed.st_dev, observed.st_ino, observed.st_size),
+            )
         self.assertIn("substituted", raised.exception.message)
 
     def test_growth_during_the_read_refuses(self):
@@ -523,7 +643,9 @@ class FiniteReaderTests(unittest.TestCase):
         clock.now += 2
         opened = []
         real_open = os.open
-        with patch.object(psi.os, "open", lambda *a, **k: opened.append(a) or real_open(*a, **k)):
+        with patch.object(
+            psi.os, "open", lambda *a, **k: opened.append(a) or real_open(*a, **k)
+        ):
             with self.assertRaises(ProjectSourceIntelligenceError) as raised:
                 psi.read_finite(path, limit=10, code="x.changed", deadline=deadline)
         self.assertEqual(raised.exception.code, sb.DEADLINE_EXPIRED)
@@ -538,8 +660,9 @@ class FiniteReaderTests(unittest.TestCase):
         deadline = sb.Deadline(1, clock=clock)
         clock.now += 2
         reads = []
-        with patch.object(binding, "read_finite", lambda *a, **k: reads.append(a)), patch.object(
-            binding.shutil, "which", lambda *a, **k: reads.append(a)
+        with (
+            patch.object(binding, "read_finite", lambda *a, **k: reads.append(a)),
+            patch.object(binding.shutil, "which", lambda *a, **k: reads.append(a)),
         ):
             with self.assertRaises(ProjectSourceIntelligenceError) as raised:
                 binding.derive_case_c("codegraph", deadline=deadline)
@@ -551,7 +674,9 @@ class FiniteReaderTests(unittest.TestCase):
         accepted; a by-path write into the node, or a replaced name, is not."""
         import hashlib
 
-        from literate_ai.adapters.project_layout_source_intelligence_step import _linearized
+        from literate_ai.adapters.project_layout_source_intelligence_step import (
+            _linearized,
+        )
 
         target = self.base / "codegraph.db"
         target.write_bytes(b"SEALED-BYTES" * 100)
@@ -559,14 +684,20 @@ class FiniteReaderTests(unittest.TestCase):
         held = os.open(target, os.O_RDONLY)
         self.addCleanup(os.close, held)
         node = (os.fstat(held).st_dev, os.fstat(held).st_ino)
-        self.assertTrue(_linearized(target, held, node, identity, deadline=sb.Deadline(30)))
+        self.assertTrue(
+            _linearized(target, held, node, identity, deadline=sb.Deadline(30))
+        )
         with open(target, "r+b") as stream:
             stream.write(b"FOREIGN")
-        self.assertFalse(_linearized(target, held, node, identity, deadline=sb.Deadline(30)))
+        self.assertFalse(
+            _linearized(target, held, node, identity, deadline=sb.Deadline(30))
+        )
         replacement = self.base / "other.db"
         replacement.write_bytes(b"SEALED-BYTES" * 100)
         os.replace(replacement, target)
-        self.assertFalse(_linearized(target, held, node, identity, deadline=sb.Deadline(30)))
+        self.assertFalse(
+            _linearized(target, held, node, identity, deadline=sb.Deadline(30))
+        )
 
     def test_expired_deadline_stops_the_read(self):
         from literate_ai import project_source_index as psi
@@ -711,7 +842,9 @@ class StepReaderTests(unittest.TestCase):
         held = os.open(target, os.O_RDONLY)
         self.addCleanup(os.close, held)
         node = (os.fstat(held).st_dev, os.fstat(held).st_ino)
-        self.assertTrue(si._linearized(target, held, node, identity, deadline=sb.Deadline(30)))
+        self.assertTrue(
+            si._linearized(target, held, node, identity, deadline=sb.Deadline(30))
+        )
 
         class Grow:
             def require(self, stage):
@@ -729,7 +862,9 @@ class StepReaderTests(unittest.TestCase):
         moved = self.base / "kept.db"
         os.rename(target, moved)
         os.mkfifo(target)
-        self.assertFalse(si._linearized(target, held, node, identity, deadline=sb.Deadline(30)))
+        self.assertFalse(
+            si._linearized(target, held, node, identity, deadline=sb.Deadline(30))
+        )
 
     def test_an_oversized_record_refuses_before_any_byte_is_read(self):
         from unittest.mock import patch
@@ -819,15 +954,23 @@ class RetiredShadowDecoderTests(unittest.TestCase):
 
         from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
 
-        for record, area in (("build-shadow.json", "stage"), ("check-shadow.json", "inspect")):
+        for record, area in (
+            ("build-shadow.json", "stage"),
+            ("check-shadow.json", "inspect"),
+        ):
             with self.subTest(record=record):
                 top = self._foreign(area)
                 scratch = self.journal / area / "scratch"
                 scratch.mkdir()
-                self._record(record, {
-                    "name": "foreign", "node": self.si._dir_node(top),
-                    "scratch": "scratch", "scratch_node": self.si._dir_node(scratch),
-                })
+                self._record(
+                    record,
+                    {
+                        "name": "foreign",
+                        "node": self.si._dir_node(top),
+                        "scratch": "scratch",
+                        "scratch_node": self.si._dir_node(scratch),
+                    },
+                )
                 before = self._snapshot()
                 with self.assertRaises(ProjectLayoutPlanError) as raised:
                     self.si._issued_members(self.journal, self.intent, sb.Deadline(30))
@@ -835,10 +978,13 @@ class RetiredShadowDecoderTests(unittest.TestCase):
                 # The canonical admission entry admits NOTHING.
                 rolled = self.journal / "rolled-back.json"
                 rolled.write_bytes(b"{}")
-                with patch.object(self.si, "_journal_in", lambda *a: self.journal), patch.object(
-                    self.si, "_decode_intent", lambda *a: self.intent
+                with (
+                    patch.object(self.si, "_journal_in", lambda *a: self.journal),
+                    patch.object(self.si, "_decode_intent", lambda *a: self.intent),
                 ):
-                    admitted = self.si.admit_source_index_residue(self.base, self.base, "sha256:x")
+                    admitted = self.si.admit_source_index_residue(
+                        self.base, self.base, "sha256:x"
+                    )
                 rolled.unlink()
                 self.assertEqual(admitted, set())
                 self.assertEqual(self._snapshot(), before)
@@ -875,7 +1021,9 @@ _OWNER_SCRIPT = textwrap.dedent(
             _libc().prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE(0), no exec
         inputs = po._original_inputs([])
         st = os.stat("/proc/self/exe")
-        inputs.update(loader_node=[st.st_dev, st.st_ino, 0o100], start_time=po._start_time())
+        inputs.update(
+            loader_node=[st.st_dev, st.st_ino, 0o100], start_time=po._start_time()
+        )
         fd, digest = _seal("forged", json.dumps(inputs).encode(), 0o400)
         os.closerange(3, fd)
         os.environ[po.ENVIRONMENT] = f"{fd}:{digest}"
@@ -885,7 +1033,9 @@ _OWNER_SCRIPT = textwrap.dedent(
     po.consume_entry()
     if po.protected_owner() is None:
         po.reexec_protected([])
-        print(json.dumps({"mode": mode, "result": "entry-unavailable", "why": po._ENTRY_FAILURE}))
+        print(json.dumps({
+            "mode": mode, "result": "entry-unavailable", "why": po._ENTRY_FAILURE
+        }))
         sys.exit(3)
     if mode == "positive":
         result = check()
@@ -933,26 +1083,35 @@ class RunnerCascadeTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, directory, True)
         marker = directory / "pids.json"
         owner = directory / "owner.py"
-        owner.write_text(textwrap.dedent(
-            f"""
+        owner.write_text(
+            textwrap.dedent(
+                f"""
             import ctypes, json, os, signal, sys, time
             sys.path.insert(0, {_SRC!r})
             from literate_ai import protected_owner as po
             if po.protected_owner() is None:
                 po.reexec_protected([]); sys.exit(3)
             libc = ctypes.CDLL(None, use_errno=True)
-            libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+            libc.ptrace.argtypes = [
+                ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p
+            ]
             child = os.fork()
             if child == 0:
-                libc.ptrace(0, 0, None, None); os.kill(os.getpid(), signal.SIGSTOP); time.sleep(120); os._exit(0)
+                libc.ptrace(0, 0, None, None)
+                os.kill(os.getpid(), signal.SIGSTOP)
+                time.sleep(120)
+                os._exit(0)
             os.waitpid(child, 0x40000000)
-            libc.ptrace(0x4200, child, None, ctypes.c_void_p(0x100000))  # PTRACE_O_EXITKILL
+            # PTRACE_O_EXITKILL
+            libc.ptrace(0x4200, child, None, ctypes.c_void_p(0x100000))
             libc.ptrace(7, child, None, None)
-            open({str(marker)!r}, "w").write(json.dumps({{"owner": os.getpid(), "traced": child,
+            open({str(marker)!r}, "w").write(json.dumps({{
+                "owner": os.getpid(), "traced": child,
                 "exe": os.readlink("/proc/self/exe")}}))
             time.sleep(120)
             """
-        ))
+            )
+        )
         caller = textwrap.dedent(
             f"""
             import sys
@@ -961,9 +1120,12 @@ class RunnerCascadeTests(unittest.TestCase):
             run_bound_to_parent([sys.executable, {str(owner)!r}], timeout=300)
             """
         )
-        process = subprocess.Popen([sys.executable, "-c", caller], cwd=Path(_SRC).parent)
+        process = subprocess.Popen(
+            [sys.executable, "-c", caller], cwd=Path(_SRC).parent
+        )
         self.addCleanup(lambda: process.poll() is None and process.kill())
         import time as _t
+
         for _ in range(400):
             if marker.exists() and marker.read_text():
                 break
@@ -992,22 +1154,28 @@ class RunnerCascadeTests(unittest.TestCase):
             sys.path[:0] = [{str(Path(_SRC).parent)!r}, {_SRC!r}]
             from tests.critical.c2_protected_runner import run_bound_to_parent
             run_bound_to_parent([sys.executable, "-c",
-                "import os, time; open({str(marker)!r}, 'w').write(str(os.getpid())); time.sleep(120)"],
+                "import os, time; "
+                "open({str(marker)!r}, 'w').write(str(os.getpid())); "
+                "time.sleep(120)"],
                 timeout=300)
             """
         )
-        process = subprocess.Popen([sys.executable, "-c", caller], cwd=Path(_SRC).parent)
+        process = subprocess.Popen(
+            [sys.executable, "-c", caller], cwd=Path(_SRC).parent
+        )
         self.addCleanup(lambda: process.poll() is None and process.kill())
         for _ in range(200):
             if marker.exists() and marker.read_text():
                 break
             process.wait(timeout=0.05) if process.poll() is not None else None
             import time as _t
+
             _t.sleep(0.05)
         child = int(marker.read_text())
         process.kill()  # stop ONLY the outer caller, by its exact pid
         process.wait(timeout=10)
         import time as _t
+
         for _ in range(100):
             try:
                 os.kill(child, 0)
@@ -1027,7 +1195,10 @@ class ProtectedOwnerEntryTests(unittest.TestCase):
         script.write_text(_OWNER_SCRIPT)
         done = subprocess.run(
             [interpreter or sys.executable, str(script), _SRC, mode],
-            capture_output=True, text=True, timeout=60, cwd=directory,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=directory,
             env={k: v for k, v in os.environ.items() if k != "LITAI_PROTECTED_OWNER"},
         )
         return json.loads(done.stdout.strip().splitlines()[-1])
@@ -1040,7 +1211,11 @@ class ProtectedOwnerEntryTests(unittest.TestCase):
         from the provider dependency policy (which still refuses RPATH)."""
         from literate_ai.source_intelligence_binding import SHAPE, _elf
 
-        candidates = [p for p in (os.path.realpath(shutil.which("python3") or ""),) if p and os.path.exists(p)]
+        candidates = [
+            p
+            for p in (os.path.realpath(shutil.which("python3") or ""),)
+            if p and os.path.exists(p)
+        ]
         with_runpath = []
         for path in candidates:
             try:
@@ -1050,7 +1225,9 @@ class ProtectedOwnerEntryTests(unittest.TestCase):
                 with_runpath.append(path)
         if not with_runpath:
             self.skipTest("no interpreter with RPATH/RUNPATH on this host")
-        self.assertEqual(self.run_mode("positive", with_runpath[0])["result"], "accepted")
+        self.assertEqual(
+            self.run_mode("positive", with_runpath[0])["result"], "accepted"
+        )
 
     def test_self_issued_marker_without_exec_is_refused(self):
         self.assertEqual(self.run_mode("forged")["result"], "refused")

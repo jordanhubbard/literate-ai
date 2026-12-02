@@ -1120,7 +1120,6 @@ class FilesystemProjectValidationAdapter:
             from literate_ai.adapters.readonly_authority import (
                 strict_authority_reads_required,
             )
-
             from literate_ai.project_source_index import (
                 claim_source_intelligence_delegation,
                 source_intelligence_policy_identity,

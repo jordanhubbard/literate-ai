@@ -1,4 +1,5 @@
-"""Windows provider bundle: broker-CREATED, broker-HELD directory custody (ADR 0082 §12).
+"""Windows provider bundle: broker-CREATED, broker-HELD directory custody (ADR
+0082 §12).
 
 UNQUALIFIED: mock ports and a Linux dir-fd MODEL of the Win32 ports only.
 Nothing here executed on Windows. The model maps: held directory handle ->
@@ -12,8 +13,7 @@ below), so these counters are strictly harder than the native case.
 Includes Codex's redirection counter
 (B/codex-c2-win32-private-bundle-redirection-counter.json): replacing
 ``bundle/lib`` with a link to an outside directory after creation and before
-inventory must REFUSE with no grant on anything.
-"""
+inventory must REFUSE with no grant on anything."""
 
 from __future__ import annotations
 
@@ -76,22 +76,37 @@ class LinuxModelPorts:
         self.events.append(("create_stage", name, sddl))
         parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            os.mkdir(name, 0o700, dir_fd=parent_fd)  # FILE_CREATE: refuses an existing name or link
-            return self._hold(os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd))
+            os.mkdir(
+                name, 0o700, dir_fd=parent_fd
+            )  # FILE_CREATE: refuses an existing name or link
+            return self._hold(
+                os.open(
+                    name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd
+                )
+            )
         finally:
             os.close(parent_fd)
 
     def create_directory_at(self, parent, name, sddl):
         self.events.append(("create_dir", name))
         os.mkdir(name, 0o700, dir_fd=parent)
-        return self._hold(os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent))
+        return self._hold(
+            os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        )
 
     def create_file_at(self, parent, name, data, sddl):
-        """MODEL: the returned descriptor stands for the SECURITY hold; a separate writer is
-        kept until ``seal_file`` (the model cannot represent share modes)."""
+        """MODEL: the returned descriptor stands for the SECURITY hold; a
+        separate writer is
+                kept until ``seal_file`` (the model cannot represent share
+                modes)."""
         self.events.append(("create_file", name))
         self.file_sddls[name] = sddl
-        writer = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        writer = os.open(
+            name,
+            os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=parent,
+        )
         os.write(writer, data)
         security = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
         self.writers[security] = writer
@@ -110,7 +125,9 @@ class LinuxModelPorts:
         rows = []
         for item in cursor:
             meta = os.stat(item.name, dir_fd=directory, follow_symlinks=False)
-            reparse = win.FILE_ATTRIBUTE_REPARSE_POINT if stat.S_ISLNK(meta.st_mode) else 0
+            reparse = (
+                win.FILE_ATTRIBUTE_REPARSE_POINT if stat.S_ISLNK(meta.st_mode) else 0
+            )
             rows.append((item.name, (meta.st_dev, meta.st_ino), reparse))
             self.rows_fetched += 1
             if len(rows) >= limit:
@@ -132,8 +149,10 @@ class LinuxModelPorts:
         self.grants.pop(expected)
 
     def seal_file(self, parent, name, security, expected, sddl):
-        """MODEL of the Q7 seal: the sealed DACL is recorded through the security hold, the
-        read-only data hold is opened while the writer is still open, then the writer closes."""
+        """MODEL of the Q7 seal: the sealed DACL is recorded through the security
+        hold, the
+                read-only data hold is opened while the writer is still open,
+                then the writer closes."""
         self.events.append(("seal", name))
         self.sealed_sddls[name] = sddl
         writer = self.writers[security]
@@ -173,16 +192,28 @@ class BundleCustodyModelTests(unittest.TestCase):
         self.outside = self.base / "outside"
         self.outside.mkdir()
         (self.outside / "foreign.js").write_bytes(b"outside")
-        self.outside_id = (os.lstat(self.outside / "foreign.js").st_dev, os.lstat(self.outside / "foreign.js").st_ino)
+        self.outside_id = (
+            os.lstat(self.outside / "foreign.js").st_dev,
+            os.lstat(self.outside / "foreign.js").st_ino,
+        )
         self.ports = LinuxModelPorts()
 
     def stage(self, **kw):
-        return win.stage_bundle(self.ports, str(self.base / "work"), "bundle", _members(), kw.pop("deadline", _deadline()), **kw)
+        return win.stage_bundle(
+            self.ports,
+            str(self.base / "work"),
+            "bundle",
+            _members(),
+            kw.pop("deadline", _deadline()),
+            **kw,
+        )
 
     def assert_nothing_held_or_granted(self):
         self.assertEqual(self.ports.open, set())
         self.assertEqual(self.ports.grants, {})
-        self.assertNotIn(self.outside_id, [e[1] for e in self.ports.events if e[0] == "grant"])
+        self.assertNotIn(
+            self.outside_id, [e[1] for e in self.ports.events if e[0] == "grant"]
+        )
 
     def test_created_held_inventoried_and_granted_by_handle_then_revoked(self):
         bundle = self.stage()
@@ -190,37 +221,62 @@ class BundleCustodyModelTests(unittest.TestCase):
         self.assertEqual(len(bundle.entries), 6)
         self.assertEqual(set(self.ports.grants), {e.file_id for e in bundle.entries})
         self.assertEqual(set(self.ports.grants.values()), {1})
-        self.assertEqual((self.base / "work" / "bundle" / "lib" / "index.js").read_bytes(), b"module.exports = 1;\n")
+        self.assertEqual(
+            (self.base / "work" / "bundle" / "lib" / "index.js").read_bytes(),
+            b"module.exports = 1;\n",
+        )
         plan = win.plan_launch(self.ports, ["node"], {}, {}, (1, 2, 3), bundle=bundle)
-        self.assertEqual(plan.inherited, (1, 2, 3))  # the bundle is not an inherited handle
+        self.assertEqual(
+            plan.inherited, (1, 2, 3)
+        )  # the bundle is not an inherited handle
         win.release_bundle(self.ports, bundle)
         self.assert_nothing_held_or_granted()
-        self.assertTrue((self.base / "work" / "bundle").is_dir())  # retained, never deleted by name
+        self.assertTrue(
+            (self.base / "work" / "bundle").is_dir()
+        )  # retained, never deleted by name
         with self.assertRaises(ProjectSourceIntelligenceError):
             win.plan_launch(self.ports, ["node"], {}, {}, (1, 2, 3), bundle=bundle)
 
     @unittest.skipUnless(os.name == "posix", "POSIX dir-fd model")
-    def test_q7_files_are_sealed_with_a_read_only_data_hold_and_no_writer_survives(self):
-        """Q7 image-load repair (two holds, never DELETE): after staging no writer survives,
-        each file has a read-only data hold, release revokes every grant by the security hold,
-        and the stage (files included) is retained."""
+    def test_q7_files_are_sealed_with_a_read_only_data_hold_and_no_writer_survives(
+        self,
+    ):
+        """Q7 image-load repair (two holds, never DELETE): after staging no
+        writer survives,
+                each file has a read-only data hold, release revokes every
+                grant by the security hold,
+                and the stage (files included) is retained."""
         import fcntl  # POSIX only: Windows test discovery must not import it
 
         bundle = self.stage()
         files = [e for e in bundle.entries if e.kind == "file"]
-        self.assertEqual([e[1] for e in self.ports.events if e[0] == "seal"], ["index.js", "addon.node", "package.json"])
+        self.assertEqual(
+            [e[1] for e in self.ports.events if e[0] == "seal"],
+            ["index.js", "addon.node", "package.json"],
+        )
         self.assertEqual(self.ports.writers, {})
         for entry in files:
             self.assertIsNotNone(entry.data_handle)
-            self.assertEqual(fcntl.fcntl(entry.data_handle, fcntl.F_GETFL) & os.O_ACCMODE, os.O_RDONLY)
-        self.assertTrue(all(e.data_handle is None for e in bundle.entries if e.kind == "dir"))
+            self.assertEqual(
+                fcntl.fcntl(entry.data_handle, fcntl.F_GETFL) & os.O_ACCMODE,
+                os.O_RDONLY,
+            )
+        self.assertTrue(
+            all(e.data_handle is None for e in bundle.entries if e.kind == "dir")
+        )
         kinds = [e[0] for e in self.ports.events]
-        self.assertLess(max(i for i, k in enumerate(kinds) if k == "grant"), kinds.index("seal"))
+        self.assertLess(
+            max(i for i, k in enumerate(kinds) if k == "grant"), kinds.index("seal")
+        )
         self.assertIs(win.admit_bundle(self.ports, bundle), bundle)
         win.release_bundle(self.ports, bundle)
-        self.assertEqual(len([e for e in self.ports.events if e[0] == "revoke"]), len(bundle.entries))
+        self.assertEqual(
+            len([e for e in self.ports.events if e[0] == "revoke"]), len(bundle.entries)
+        )
         self.assert_nothing_held_or_granted()
-        self.assertTrue((self.base / "work" / "bundle" / "lib" / "index.js").exists())  # retained
+        self.assertTrue(
+            (self.base / "work" / "bundle" / "lib" / "index.js").exists()
+        )  # retained
 
     def test_q7_a_substituted_file_refuses_at_seal(self):
         stage = self.base / "work" / "bundle"
@@ -237,16 +293,27 @@ class BundleCustodyModelTests(unittest.TestCase):
             self.stage()
         self.assert_nothing_held_or_granted()
 
-    def test_q7_sealed_file_dacl_grants_the_user_no_write_no_delete_and_no_security_rights(self):
+    def test_q7_sealed_dacl_grants_no_write_delete_or_security_rights(
+        self,
+    ):
         sddl = win.bundle_file_sddl("S-1-5-21-1-2-3-1001")
-        self.assertEqual(sddl, "D:P(A;;RC;;;OW)(A;;FRFX;;;S-1-5-21-1-2-3-1001)(A;;0x120089;;;S-1-5-12)")
+        self.assertEqual(
+            sddl,
+            "D:P(A;;RC;;;OW)(A;;FRFX;;;S-1-5-21-1-2-3-1001)(A;;0x120089;;;S-1-5-12)",
+        )
         for right in ("FW", "FA", "WD", "WO", "SD"):
             self.assertNotIn(right, sddl)
         self.stage()
         user = self.ports.user_sid()
-        self.assertEqual(set(self.ports.sealed_sddls.values()), {win.bundle_file_sddl(user)})
-        self.assertEqual(set(self.ports.file_sddls.values()), {win.bundle_entry_sddl(user)})  # pre-seal (writer opens)
-        self.assertEqual(set(self.ports.sealed_sddls), {"index.js", "addon.node", "package.json"})
+        self.assertEqual(
+            set(self.ports.sealed_sddls.values()), {win.bundle_file_sddl(user)}
+        )
+        self.assertEqual(
+            set(self.ports.file_sddls.values()), {win.bundle_entry_sddl(user)}
+        )  # pre-seal (writer opens)
+        self.assertEqual(
+            set(self.ports.sealed_sddls), {"index.js", "addon.node", "package.json"}
+        )
 
     def test_codex_redirection_counter_refuses_with_no_grant(self):
         """Codex counter: bundle/lib replaced by a link to an outside directory
@@ -275,7 +342,9 @@ class BundleCustodyModelTests(unittest.TestCase):
         self.ports.hook = replace_directory
         with self.assertRaises(ProjectSourceIntelligenceError) as raised:
             self.stage()
-        self.assertRegex(raised.exception.message, "replaced|unknown entry|foreign entry")
+        self.assertRegex(
+            raised.exception.message, "replaced|unknown entry|foreign entry"
+        )
         self.assert_nothing_held_or_granted()
 
     def test_a_preplanted_stage_link_refuses_before_any_member(self):
@@ -287,7 +356,9 @@ class BundleCustodyModelTests(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.outside)), ["foreign.js"])
 
     def test_a_foreign_entry_refuses(self):
-        self.ports.hook = lambda: (self.base / "work" / "bundle" / "lib" / "planted.js").write_bytes(b"x")
+        self.ports.hook = lambda: (
+            self.base / "work" / "bundle" / "lib" / "planted.js"
+        ).write_bytes(b"x")
         with self.assertRaises(ProjectSourceIntelligenceError) as raised:
             self.stage()
         self.assertRegex(raised.exception.message, "foreign entry|unknown entry")
@@ -320,7 +391,9 @@ class BundleCustodyModelTests(unittest.TestCase):
         with self.assertRaises(ProjectSourceIntelligenceError) as raised:
             self.stage(deadline=_deadline(9))
         self.assertIn("create", raised.exception.message)
-        self.assertLess(len([e for e in self.ports.events if e[0].startswith("create")]), 6)
+        self.assertLess(
+            len([e for e in self.ports.events if e[0].startswith("create")]), 6
+        )
         self.assert_nothing_held_or_granted()
 
     def test_limits_and_names_refuse_before_any_create(self):
@@ -334,7 +407,9 @@ class BundleCustodyModelTests(unittest.TestCase):
         for bad in (("CON",), ("lib", ".."), ("a:b",), ("trail.",), ("x", "y")):
             members = (win.BundleMember(bad, "file", b""),)
             with self.assertRaises(ProjectSourceIntelligenceError):
-                win.stage_bundle(self.ports, str(self.base / "work"), "bundle", members, _deadline())
+                win.stage_bundle(
+                    self.ports, str(self.base / "work"), "bundle", members, _deadline()
+                )
         self.assertEqual(self.ports.events, [])
 
     def test_a_failed_grant_revokes_the_granted_and_closes_every_handle(self):
@@ -352,7 +427,9 @@ class BundleCustodyModelTests(unittest.TestCase):
         self.assertIn("could not be removed by handle", raised.exception.message)
         self.assertEqual(self.ports.open, set())
         with self.assertRaises(ProjectSourceIntelligenceError):
-            win.admit_bundle(self.ports, bundle)  # retired even when a revocation failed
+            win.admit_bundle(
+                self.ports, bundle
+            )  # retired even when a revocation failed
 
     def test_forged_substituted_foreign_and_released_bundles_refuse_before_launch(self):
         """Codex receipt codex-c2-win-held-bundle-admission-and-input-bound-counter."""
@@ -363,14 +440,22 @@ class BundleCustodyModelTests(unittest.TestCase):
             win.HeldBundle("OUTSIDE-NOT-CREATED", (), "sha256:0"),
         ]
         bundle = self.stage()
-        forged.append(dataclasses.replace(bundle, path=str(self.outside)))  # same fields, not the issued object
+        forged.append(
+            dataclasses.replace(bundle, path=str(self.outside))
+        )  # same fields, not the issued object
         forged.append(dataclasses.replace(bundle))
         for value in forged:
             with self.assertRaises(ProjectSourceIntelligenceError):
                 win.plan_launch(self.ports, ["node"], {}, {}, (1, 2, 3), bundle=value)
-        with self.assertRaises(ProjectSourceIntelligenceError):  # a foreign owner (other ports)
-            win.plan_launch(LinuxModelPorts(), ["node"], {}, {}, (1, 2, 3), bundle=bundle)
-        object.__setattr__(bundle, "entries", bundle.entries[:1])  # in-place tuple substitution
+        with self.assertRaises(
+            ProjectSourceIntelligenceError
+        ):  # a foreign owner (other ports)
+            win.plan_launch(
+                LinuxModelPorts(), ["node"], {}, {}, (1, 2, 3), bundle=bundle
+            )
+        object.__setattr__(
+            bundle, "entries", bundle.entries[:1]
+        )  # in-place tuple substitution
         with self.assertRaises(ProjectSourceIntelligenceError):
             win.plan_launch(self.ports, ["node"], {}, {}, (1, 2, 3), bundle=bundle)
         self.assertNotIn("open_held", [e[0] for e in self.ports.events])
@@ -378,7 +463,9 @@ class BundleCustodyModelTests(unittest.TestCase):
     def test_admission_rechecks_the_held_identity_and_the_original_deadline(self):
         bundle = self.stage(deadline=_deadline(60))
         info = self.ports.entry_info
-        self.ports.entry_info = lambda handle: ((0, 0), 0) if handle == bundle.entries[-1].handle else info(handle)
+        self.ports.entry_info = lambda handle: (
+            ((0, 0), 0) if handle == bundle.entries[-1].handle else info(handle)
+        )
         with self.assertRaises(ProjectSourceIntelligenceError):
             win.admit_bundle(self.ports, bundle)
         self.ports.entry_info = info
@@ -402,7 +489,14 @@ class BundleCustodyModelTests(unittest.TestCase):
                 yield win.BundleMember(("d", f"f{index}"), "file", b"x")
 
         with self.assertRaises(ProjectSourceIntelligenceError):
-            win.stage_bundle(self.ports, str(self.base / "work"), "bundle", members(), _deadline(), entry_limit=3)
+            win.stage_bundle(
+                self.ports,
+                str(self.base / "work"),
+                "bundle",
+                members(),
+                _deadline(),
+                entry_limit=3,
+            )
         self.assertLessEqual(len(consumed), 2)
         self.assertEqual(self.ports.events, [])
 
@@ -431,46 +525,81 @@ class BundleCustodyModelTests(unittest.TestCase):
 
 
 class ShareRuleReplay(unittest.TestCase):
-    """Codex counter codex-c2-bundle-seal-delete-sharing-counter: the EXACT access/share
-    arguments of the old and new flows through the pure Windows share rule. Model only; the
-    native control is W13-bundle-image-load."""
+    """Codex counter codex-c2-bundle-seal-delete-sharing-counter: the EXACT
+    access/share
+        arguments of the old and new flows through the pure Windows share
+        rule. Model only; the
+        native control is W13-bundle-image-load."""
 
-    OLD_CREATOR = (0x00020000 | 0x00040000 | 0x00100000 | 0x80 | 0x80000000 | 0x40000000, win.FILE_SHARE_READ)
-    OLD_SEAL = (0x80000000 | 0x00010000 | 0x00020000 | 0x00100000 | 0x80, win.FILE_SHARE_READ | win.FILE_SHARE_WRITE)
+    OLD_CREATOR = (
+        0x00020000 | 0x00040000 | 0x00100000 | 0x80 | 0x80000000 | 0x40000000,
+        win.FILE_SHARE_READ,
+    )
+    OLD_SEAL = (
+        0x80000000 | 0x00010000 | 0x00020000 | 0x00100000 | 0x80,
+        win.FILE_SHARE_READ | win.FILE_SHARE_WRITE,
+    )
 
     def test_the_old_flow_reproduces_sharing_violation_32(self):
-        self.assertTrue(win.share_violation([self.OLD_CREATOR], *self.OLD_SEAL))  # DELETE vs share READ
-        self.assertTrue(win.share_violation([self.OLD_CREATOR], *win.IMAGE_LOADER_OPEN))  # write held
+        self.assertTrue(
+            win.share_violation([self.OLD_CREATOR], *self.OLD_SEAL)
+        )  # DELETE vs share READ
+        self.assertTrue(
+            win.share_violation([self.OLD_CREATOR], *win.IMAGE_LOADER_OPEN)
+        )  # write held
 
     def test_the_new_flow_passes_with_continuous_custody(self):
-        security, writer, hold = win.BUNDLE_FILE_SECURITY, win.BUNDLE_FILE_WRITER, win.BUNDLE_FILE_HOLD
+        security, writer, hold = (
+            win.BUNDLE_FILE_SECURITY,
+            win.BUNDLE_FILE_WRITER,
+            win.BUNDLE_FILE_HOLD,
+        )
         self.assertFalse(win.share_violation([], *security))
         self.assertFalse(win.share_violation([security], *writer))
-        self.assertFalse(win.share_violation([security, writer], *hold))  # opened BEFORE the writer closes
-        self.assertFalse(win.share_violation([security, hold], *win.IMAGE_LOADER_OPEN))  # node.exe / addon load
+        self.assertFalse(
+            win.share_violation([security, writer], *hold)
+        )  # opened BEFORE the writer closes
+        self.assertFalse(
+            win.share_violation([security, hold], *win.IMAGE_LOADER_OPEN)
+        )  # node.exe / addon load
         for access, _ in (security, writer, hold):
             self.assertFalse(access & 0x00010000)  # no handle ever asks for DELETE
 
     def test_peers_and_regressions_under_the_new_holds(self):
         security, hold = win.BUNDLE_FILE_SECURITY, win.BUNDLE_FILE_HOLD
-        self.assertTrue(win.share_violation([security, hold], 0x00010000, 7))  # a peer DELETE: 32
-        self.assertTrue(win.share_violation([security, win.BUNDLE_FILE_WRITER], *self.OLD_SEAL))  # DELETE never fits
-        self.assertTrue(win.share_violation([security, win.BUNDLE_FILE_WRITER], 0x40000000, 7))  # a second writer
-        # a peer write open passes the SHARE rule (the hold shares WRITE); the sealed DACL refuses it (5)
+        self.assertTrue(
+            win.share_violation([security, hold], 0x00010000, 7)
+        )  # a peer DELETE: 32
+        self.assertTrue(
+            win.share_violation([security, win.BUNDLE_FILE_WRITER], *self.OLD_SEAL)
+        )  # DELETE never fits
+        self.assertTrue(
+            win.share_violation([security, win.BUNDLE_FILE_WRITER], 0x40000000, 7)
+        )  # a second writer
+        # a peer write open passes the SHARE rule (the hold shares WRITE); the sealed
+        # DACL refuses it (5)
         self.assertFalse(win.share_violation([security, hold], 0x40000000, 7))
         self.assertNotIn("FW", win.bundle_file_sddl("S-1-5-21-9"))
 
     def test_the_rule_itself(self):
-        self.assertFalse(win.share_violation([(0x00020000 | 0x00040000, 0)], 0x80000000, 0))  # no data access
-        self.assertTrue(win.share_violation([(0x80000000, 0)], 0x80000000, 7))  # existing shares nothing
-        self.assertTrue(win.share_violation([(0x80000000, 7)], 0x80000000, 0))  # new shares nothing
+        self.assertFalse(
+            win.share_violation([(0x00020000 | 0x00040000, 0)], 0x80000000, 0)
+        )  # no data access
+        self.assertTrue(
+            win.share_violation([(0x80000000, 0)], 0x80000000, 7)
+        )  # existing shares nothing
+        self.assertTrue(
+            win.share_violation([(0x80000000, 7)], 0x80000000, 0)
+        )  # new shares nothing
         self.assertFalse(win.share_violation([(0x80000000, 1)], 0x80000000, 1))
 
 
 class BundleCustodyOrderingTests(unittest.TestCase):
     """Mock ports: ordering only (no filesystem)."""
 
-    def test_order_is_create_then_inventory_then_grant_and_paths_never_reach_a_grant(self):
+    def test_order_is_create_then_inventory_then_grant_and_paths_never_reach_a_grant(
+        self,
+    ):
         events = []
 
         class Ports:
@@ -481,7 +610,9 @@ class BundleCustodyOrderingTests(unittest.TestCase):
 
             def _new(self, kind, *args):
                 identity = (7, next(self.ids))
-                events.append((kind, args[-2] if kind != "create_stage" else args[1], identity))
+                events.append(
+                    (kind, args[-2] if kind != "create_stage" else args[1], identity)
+                )
                 return 1000 + identity[1], identity
 
             def create_stage_directory(self, parent, name, sddl):
@@ -512,37 +643,57 @@ class BundleCustodyOrderingTests(unittest.TestCase):
 
             def seal_file(self, parent, name, security, expected, sddl):
                 events.append(("seal", parent, name, security, expected))
-                return 2000 + expected[1]  # the read-only data hold; the security hold is kept
+                return (
+                    2000 + expected[1]
+                )  # the read-only data hold; the security hold is kept
 
             def close(self, handle):
                 events.append(("close", handle))
 
         ports = Ports()
         ports.listings = {1001: [("d", (7, 2), 0)], 1002: [("only.js", (7, 3), 0)]}
-        members = (win.BundleMember(("d",), "dir"), win.BundleMember(("d", "only.js"), "file", b"1"))
+        members = (
+            win.BundleMember(("d",), "dir"),
+            win.BundleMember(("d", "only.js"), "file", b"1"),
+        )
         bundle = win.stage_bundle(ports, "C:\\run", "bundle", members, _deadline())
         kinds = [e[0] for e in events]
         last_create = max(i for i, k in enumerate(kinds) if k.startswith("create"))
         first_enumerate = kinds.index("enumerate")
         first_grant = kinds.index("grant")
         self.assertLess(last_create, first_enumerate)
-        self.assertLess(max(i for i, k in enumerate(kinds) if k == "enumerate"), first_grant)
+        self.assertLess(
+            max(i for i, k in enumerate(kinds) if k == "enumerate"), first_grant
+        )
         self.assertEqual([e[1] for e in events if e[0] == "grant"], [1001, 1002, 1003])
         self.assertTrue(all(isinstance(e[1], int) for e in events if e[0] == "grant"))
-        # Q7 seal: after EVERY grant, each FILE's creating handle (1003) is replaced, relative
-        # to its held parent (1002), by a read-only hold (2003); directories keep theirs.
+        # Q7 seal: after EVERY grant, each FILE's creating handle (1003) is replaced,
+        # relative
+        # to its held parent (1002), by a read-only hold (2003); directories keep
+        # theirs.
         seals = [e for e in events if e[0] == "seal"]
         self.assertEqual(seals, [("seal", 1002, "only.js", 1003, (7, 3))])
-        self.assertLess(max(i for i, k in enumerate(kinds) if k == "grant"), kinds.index("seal"))
-        self.assertEqual([(e.handle, e.data_handle) for e in bundle.entries], [(1001, None), (1002, None), (1003, 2003)])
+        self.assertLess(
+            max(i for i, k in enumerate(kinds) if k == "grant"), kinds.index("seal")
+        )
+        self.assertEqual(
+            [(e.handle, e.data_handle) for e in bundle.entries],
+            [(1001, None), (1002, None), (1003, 2003)],
+        )
         self.assertIs(win.admit_bundle(ports, bundle), bundle)
         win.release_bundle(ports, bundle)
-        self.assertEqual([e[1] for e in events if e[0] == "revoke"], [1003, 1002, 1001])  # by the security hold
-        self.assertEqual([e[1] for e in events if e[0] == "close"], [2003, 1003, 1002, 1001])
+        self.assertEqual(
+            [e[1] for e in events if e[0] == "revoke"], [1003, 1002, 1001]
+        )  # by the security hold
+        self.assertEqual(
+            [e[1] for e in events if e[0] == "close"], [2003, 1003, 1002, 1001]
+        )
 
     def test_a_path_bundle_still_refuses_typed_before_anything_is_opened(self):
         with self.assertRaises(ProjectSourceIntelligenceError) as raised:
-            win.plan_launch(object(), ["node"], {}, {}, (1, 2, 3), bundle="C:\\stage\\bundle")
+            win.plan_launch(
+                object(), ["node"], {}, {}, (1, 2, 3), bundle="C:\\stage\\bundle"
+            )
         self.assertIn("directory custody", raised.exception.message)
 
 
@@ -554,7 +705,7 @@ def _record(name: str, file_id: int, attributes: int = 0, last: bool = False) ->
     raw[56:60] = attributes.to_bytes(4, "little")
     raw[60:64] = len(encoded).to_bytes(4, "little")
     raw[72:88] = file_id.to_bytes(16, "little")
-    raw[88:88 + len(encoded)] = encoded
+    raw[88 : 88 + len(encoded)] = encoded
     return bytes(raw)
 
 
@@ -563,7 +714,9 @@ class NativeEnumerationParserTests(unittest.TestCase):
     scope; the native call is faked, nothing executed on Windows)."""
 
     def chain(self, names):
-        raw = b"".join(_record(n, i + 1, last=(i == len(names) - 1)) for i, n in enumerate(names))
+        raw = b"".join(
+            _record(n, i + 1, last=(i == len(names) - 1)) for i, n in enumerate(names)
+        )
         return raw + bytes(1200 - len(raw))
 
     def test_three_compact_records_parse_exactly(self):
@@ -574,12 +727,24 @@ class NativeEnumerationParserTests(unittest.TestCase):
     def test_malformed_chains_refuse_typed(self):
         good = bytearray(self.chain(["a", "b"]))
         cases = []
-        bad = bytearray(good); bad[60:64] = (3).to_bytes(4, "little"); cases.append(bad)  # odd name length
-        bad = bytearray(good); bad[60:64] = (5000).to_bytes(4, "little"); cases.append(bad)  # past the buffer
-        bad = bytearray(good); bad[60:64] = (0).to_bytes(4, "little"); cases.append(bad)  # empty name
-        bad = bytearray(good); bad[0:4] = (4).to_bytes(4, "little"); cases.append(bad)  # unaligned/backward
-        bad = bytearray(good); bad[0:4] = (1192).to_bytes(4, "little"); cases.append(bad)  # next record outside
-        bad = bytearray(good); bad[0:4] = (8).to_bytes(4, "little"); cases.append(bad)  # overlaps its own name
+        bad = bytearray(good)
+        bad[60:64] = (3).to_bytes(4, "little")
+        cases.append(bad)  # odd name length
+        bad = bytearray(good)
+        bad[60:64] = (5000).to_bytes(4, "little")
+        cases.append(bad)  # past the buffer
+        bad = bytearray(good)
+        bad[60:64] = (0).to_bytes(4, "little")
+        cases.append(bad)  # empty name
+        bad = bytearray(good)
+        bad[0:4] = (4).to_bytes(4, "little")
+        cases.append(bad)  # unaligned/backward
+        bad = bytearray(good)
+        bad[0:4] = (1192).to_bytes(4, "little")
+        cases.append(bad)  # next record outside
+        bad = bytearray(good)
+        bad[0:4] = (8).to_bytes(4, "little")
+        cases.append(bad)  # overlaps its own name
         for raw in cases:
             with self.assertRaises(OSError):
                 win.parse_id_extd_directory_info(bytes(raw), 7)
@@ -589,7 +754,10 @@ class NativeEnumerationParserTests(unittest.TestCase):
     def test_overflow_rows_are_kept_not_dropped_and_the_cursor_never_restarts(self):
         ports = object.__new__(win.Win32Ports)
         calls = []
-        native = [win.parse_id_extd_directory_info(self.chain(["a", "b", "c"]), 7), None]
+        native = [
+            win.parse_id_extd_directory_info(self.chain(["a", "b", "c"]), 7),
+            None,
+        ]
 
         def batch(directory, restart):
             calls.append(restart)
@@ -600,7 +768,9 @@ class NativeEnumerationParserTests(unittest.TestCase):
         self.assertEqual([r[0] for r in ports.enumerate_batch(5, False, 2)], ["c"])
         self.assertEqual(ports.enumerate_batch(5, False, 2), [])
         self.assertEqual(ports.enumerate_batch(5, False, 2), [])
-        self.assertEqual(calls, [True, False])  # one restart only; overflow served from the queue
+        self.assertEqual(
+            calls, [True, False]
+        )  # one restart only; overflow served from the queue
         with self.assertRaises(OSError):
             ports.enumerate_batch(6, False, 2)  # never continued without a restart
 
@@ -616,9 +786,18 @@ class CandidateCConfinementTests(unittest.TestCase):
         self.assertEqual(token["restricting"], ["S-1-5-12"])
         self.assertNotIn(win.USERS_SID, str(token))
         self.assertNotIn("S-1-5-5-", str(token))
-        self.assertEqual(token["default_dacl"], f"D:P(A;;GA;;;{self.user})(A;;GA;;;S-1-5-12)")
         self.assertEqual(
-            win.candidate_c_refusals(token, win.candidate_c_desktop("r1", self.user), user_sid=self.user, run_name="r1"), [])
+            token["default_dacl"], f"D:P(A;;GA;;;{self.user})(A;;GA;;;S-1-5-12)"
+        )
+        self.assertEqual(
+            win.candidate_c_refusals(
+                token,
+                win.candidate_c_desktop("r1", self.user),
+                user_sid=self.user,
+                run_name="r1",
+            ),
+            [],
+        )
         for bad in ("S-1-5-5-0-1", "S-1-5-18", "", None):
             with self.assertRaises(ProjectSourceIntelligenceError):
                 win.candidate_c_token(bad)
@@ -628,7 +807,9 @@ class CandidateCConfinementTests(unittest.TestCase):
         self.assertEqual(desktop["lp_desktop"], "litai-si-r1\\provider")
         self.assertTrue(desktop["creation_flags"] & win.DETACHED_PROCESS)
         self.assertTrue(desktop["creation_flags"] & win.CREATE_NO_WINDOW)
-        self.assertNotIn("S-1-5-5-", desktop["window_station_sddl"] + desktop["desktop_sddl"])
+        self.assertNotIn(
+            "S-1-5-5-", desktop["window_station_sddl"] + desktop["desktop_sddl"]
+        )
         with self.assertRaises(ProjectSourceIntelligenceError):
             win.candidate_c_desktop("CON", self.user)
 
@@ -636,27 +817,65 @@ class CandidateCConfinementTests(unittest.TestCase):
         token = win.candidate_c_token(self.user)
         desktop = win.candidate_c_desktop("r1", self.user)
         cases = [
-            (dict(token, restricting=list(win.restricting_sids("S-1-5-5-0-7"))), desktop),  # 2a
-            (dict(token, restricting=["S-1-5-12", "S-1-5-5-0-7"]), desktop),  # refuted (a)
-            (dict(token, default_dacl=token["default_dacl"] + "(A;;GR;;;S-1-1-0)"), desktop),
+            (
+                dict(token, restricting=list(win.restricting_sids("S-1-5-5-0-7"))),
+                desktop,
+            ),  # 2a
+            (
+                dict(token, restricting=["S-1-5-12", "S-1-5-5-0-7"]),
+                desktop,
+            ),  # refuted (a)
+            (
+                dict(token, default_dacl=token["default_dacl"] + "(A;;GR;;;S-1-1-0)"),
+                desktop,
+            ),
             (token, dict(desktop, lp_desktop="WinSta0\\Default")),
-            (token, dict(desktop, desktop_sddl=desktop["desktop_sddl"] + "(A;;GA;;;S-1-5-5-0-7)")),
+            (
+                token,
+                dict(
+                    desktop,
+                    desktop_sddl=desktop["desktop_sddl"] + "(A;;GA;;;S-1-5-5-0-7)",
+                ),
+            ),
             (token, dict(desktop, creation_flags=win.CREATE_NO_WINDOW)),
             # Codex counter codex-c2-win-candidate-c-policy-admission-counter:
-            (dict(token, default_dacl=token["default_dacl"] + "(A;;GA;;;WD)"), desktop),  # World alias
-            (token, dict(desktop, desktop_sddl=desktop["desktop_sddl"] + "(A;;GA;;;BU)")),  # Users alias
-            (token, dict(desktop, desktop_sddl=desktop["desktop_sddl"] + "(A;;GA;;;S-1-5-32-545)")),
+            (
+                dict(token, default_dacl=token["default_dacl"] + "(A;;GA;;;WD)"),
+                desktop,
+            ),  # World alias
+            (
+                token,
+                dict(desktop, desktop_sddl=desktop["desktop_sddl"] + "(A;;GA;;;BU)"),
+            ),  # Users alias
+            (
+                token,
+                dict(
+                    desktop,
+                    desktop_sddl=desktop["desktop_sddl"] + "(A;;GA;;;S-1-5-32-545)",
+                ),
+            ),
             (dict(token, default_dacl=""), desktop),  # empty default DACL
             (dict(token, extra=1), desktop),
-            (token, dict(desktop, window_station_sddl=desktop["window_station_sddl"].replace("0x102", "0x37f"))),
+            (
+                token,
+                dict(
+                    desktop,
+                    window_station_sddl=desktop["window_station_sddl"].replace(
+                        "0x102", "0x37f"
+                    ),
+                ),
+            ),
             (win.candidate_c_token("S-1-5-21-9-9-9-9"), desktop),  # another user's plan
             (token, win.candidate_c_desktop("r2", self.user)),  # another run's desktop
             ([], desktop),
         ]
         for case_token, case_desktop in cases:
             self.assertTrue(
-                win.candidate_c_refusals(case_token, case_desktop, user_sid=self.user, run_name="r1"),
-                (case_token, case_desktop))
+                win.candidate_c_refusals(
+                    case_token, case_desktop, user_sid=self.user, run_name="r1"
+                ),
+                (case_token, case_desktop),
+            )
 
     def test_only_winerror_5_is_a_denial_and_the_verdict_needs_every_row(self):
         self.assertEqual(win.classify_w12(5), "denied")
@@ -665,9 +884,15 @@ class CandidateCConfinementTests(unittest.TestCase):
             self.assertEqual(win.classify_w12(code), "error")
         rows = {k: 5 for k in win.W12_NEGATIVES} | {k: None for k in win.W12_POSITIVES}
         self.assertEqual(win.w12_verdict(rows), "CANDIDATE-C-CONTROLS-HELD")
-        self.assertEqual(win.w12_verdict(dict(rows, **{"logon-read": 3})), "FAIL-NEGATIVE")
-        self.assertEqual(win.w12_verdict(dict(rows, **{"users-read": None})), "FAIL-NEGATIVE")
-        self.assertEqual(win.w12_verdict(dict(rows, **{"system-dll-closure": 5})), "FAIL-POSITIVE")
+        self.assertEqual(
+            win.w12_verdict(dict(rows, **{"logon-read": 3})), "FAIL-NEGATIVE"
+        )
+        self.assertEqual(
+            win.w12_verdict(dict(rows, **{"users-read": None})), "FAIL-NEGATIVE"
+        )
+        self.assertEqual(
+            win.w12_verdict(dict(rows, **{"system-dll-closure": 5})), "FAIL-POSITIVE"
+        )
         rows.pop("interactive-desktop")
         self.assertEqual(win.w12_verdict(rows), "INCOMPLETE")
 

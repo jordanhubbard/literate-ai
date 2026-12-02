@@ -354,7 +354,9 @@ class EvidenceStage:
         finally:
             try:
                 if token in state.active:
-                    _rewritten_close(state, parts, siblings, expected, reader, before, admit, limit)
+                    _rewritten_close(
+                        state, parts, siblings, expected, reader, before, admit, limit
+                    )
             except BaseException as error:
                 state.broken = True
                 if primary is None:

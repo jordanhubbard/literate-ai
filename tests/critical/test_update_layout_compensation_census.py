@@ -291,7 +291,8 @@ class CoreCompensationCensusTests(LegacyFixture):
             ],
         )
         # Every REGISTERED owner, in the registered order (renewal, content
-        # and source intelligence included). The content owner is the registered one, bound
+        # and source intelligence included). The content owner is the registered one,
+        # bound
         # to the fixture's initializing origin exactly as content's own
         # journeys bind it (its default provider reads the installed origin).
         from literate_ai.adapters.project_layout_content_step import content_step

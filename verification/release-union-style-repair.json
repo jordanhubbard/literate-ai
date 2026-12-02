@@ -1,0 +1,229 @@
+{
+  "schema": "literate-ai/scoped-source-verification@1",
+  "owner": "RELEASE-CLOSURE-001",
+  "base_commit": "18bb95e1b4874c4b341a8d8c2cf7c713ba4580a2",
+  "classification": "Source style repair with Linux ARM64 model controls; not native, installed or full release qualification",
+  "original_lint_findings": 1765,
+  "initial_formatter_ast_equal": true,
+  "policy_unchanged": true,
+  "static_comparison": {
+    "files_checked": 23,
+    "test_census": {
+      "tests/critical/test_source_index_dispatch_consumer_binding.py": {
+        "test_methods": 7,
+        "assertions": 17
+      },
+      "tests/critical/test_source_index_status_wal_custody.py": {
+        "test_methods": 13,
+        "assertions": 35
+      },
+      "tests/critical/test_source_intelligence_broker.py": {
+        "test_methods": 56,
+        "assertions": 110
+      },
+      "tests/critical/test_source_intelligence_platforms.py": {
+        "test_methods": 72,
+        "assertions": 253
+      },
+      "tests/critical/test_source_intelligence_qualification_entry.py": {
+        "test_methods": 23,
+        "assertions": 51
+      },
+      "tests/critical/test_source_intelligence_windows_bundle.py": {
+        "test_methods": 33,
+        "assertions": 139
+      },
+      "tests/critical/test_source_intelligence_windows_nt.py": {
+        "test_methods": 101,
+        "assertions": 424
+      },
+      "tests/critical/test_update_layout_compensation_census.py": {
+        "test_methods": 14,
+        "assertions": 73
+      },
+      "tests/critical/test_update_layout_content.py": {
+        "test_methods": 106,
+        "assertions": 401
+      },
+      "tests/critical/test_update_layout_source_intelligence.py": {
+        "test_methods": 26,
+        "assertions": 105
+      }
+    },
+    "test_method_renames": {
+      "test_sealing_more_inputs_than_a_default_soft_limit_succeeds_within_the_hard_limit": "test_sealing_over_soft_limit_succeeds_within_hard_limit",
+      "test_q7_sealed_file_dacl_grants_the_user_no_write_no_delete_and_no_security_rights": "test_q7_sealed_dacl_grants_no_write_delete_or_security_rights"
+    },
+    "all_assertion_asts_equal": true,
+    "embedded_program_asts_equal": 5
+  },
+  "files": [
+    {
+      "path": "src/literate_ai/adapters/evidence_staging.py",
+      "before_sha256": "db07abeb05ed489437211e54434348e24f84556dc9664eccaa2e1a92af839daa",
+      "after_sha256": "18f7920021ad63791afb3eb640a861486fb6dc3d373785af2e28830c2ff6f9c9"
+    },
+    {
+      "path": "src/literate_ai/adapters/project_layout_source_intelligence_step.py",
+      "before_sha256": "954c8e7391153b55434a1583787fcf6ed34871d00d48e533bef6ab040d0ed3b7",
+      "after_sha256": "42578d212d82b2ecc829013fc2f06cf878da6b1933a91d35ef4ca3e57f642b9f"
+    },
+    {
+      "path": "src/literate_ai/adapters/project_layout_update.py",
+      "before_sha256": "c8a428a7d1aedc82e286b5147258b4d2337f58ef49849aa2801c42e49211422c",
+      "after_sha256": "b2209a530c00e1b3cea26fc3fd3c842af66a7fe5628ddb052eded8c105c70efe"
+    },
+    {
+      "path": "src/literate_ai/adapters/project_validation.py",
+      "before_sha256": "7ecb091cf6aac3d26867c66776f4a88ac54ecd9e9a45ea604b0c4ff68faf852c",
+      "after_sha256": "67e33c66d463bb42f8699a028c24f03c93970bca0b247d6e2b25c29e32243833"
+    },
+    {
+      "path": "src/literate_ai/project_source_index.py",
+      "before_sha256": "724570c0d4d234dcb3a8bde4b75e0ca7b632ba4aca1dad0fc8a9dd2c1555fb1f",
+      "after_sha256": "923b16710c95f3384c77d07fe59df044d30d7248e44904952dafabd03ca01650"
+    },
+    {
+      "path": "src/literate_ai/protected_owner.py",
+      "before_sha256": "5caf58fc2bf56a6716d11253d57fb9744de6974effa95ea73cd2f511fbc90f33",
+      "after_sha256": "04f612d7e2fd48592121ad3ea7cf13063d648f174de6814316138dda3c9f4001"
+    },
+    {
+      "path": "src/literate_ai/source_intelligence_arch.py",
+      "before_sha256": "dc443af23a12e24cef0cb827baa01b3a97ff649732cba26b6b7571d9bb9b8267",
+      "after_sha256": "65bb94cf93c13fd0e2fbd7e9d6f579a4182172d64bb3e36e2aba78b497089e77"
+    },
+    {
+      "path": "src/literate_ai/source_intelligence_binding.py",
+      "before_sha256": "488abbe8dc0b89554ded98647d0af4d8bd99f22a55bd226c6d12635793a036f5",
+      "after_sha256": "12df4024a122950e1610bf6b7b6001e13e44cfbe46022fc8d103ec28bfd20ad6"
+    },
+    {
+      "path": "src/literate_ai/source_intelligence_broker.py",
+      "before_sha256": "2e0c6e6b51e4012f2130e8090c38aceb4c2977d9945a607b202c1a12378851b7",
+      "after_sha256": "ccb72ad6818eba98310515968b7ede1f39f48ef81e366e0fafb15b2da3030ff2"
+    },
+    {
+      "path": "src/literate_ai/source_intelligence_darwin.py",
+      "before_sha256": "47be5aab1154715a9443febe0222f01b1344ccb2594aff349d77bc938ec30dfe",
+      "after_sha256": "ba1941839a00f895bc2551fd3bd30994464ba66495a00d95e76f3bbe18531691"
+    },
+    {
+      "path": "src/literate_ai/source_intelligence_windows.py",
+      "before_sha256": "8dd9aedda7c5b42cc16ab76f9032ce5982e6bc3776ebf5fc67de4737744ebc8b",
+      "after_sha256": "d59e62e6b495cfcdb1c83711b7ee5bbf9bc49418f2b273670471b7202d355852"
+    },
+    {
+      "path": "src/literate_ai/source_intelligence_windows_nt.py",
+      "before_sha256": "8f8c9b4deaeedde10640a5339c0792b6be8a76a298818b08581c34dac943f733",
+      "after_sha256": "611ebbdb3013a94d3725301ba37592124d64ffbd2f0520453a5be0a41f917868"
+    },
+    {
+      "path": "tests/critical/c2_protected_runner.py",
+      "before_sha256": "5c376cc2902ed650fdffa123321d2edcb513dd315cd66b2afebcb08de55a1a09",
+      "after_sha256": "86967c8a0af5a3ac5e803df27f11c884f8c9200279f0770333369f1c3a97e990"
+    },
+    {
+      "path": "tests/critical/test_source_index_dispatch_consumer_binding.py",
+      "before_sha256": "926f7630a5a0e1bbb2b2d72063f250105c0d89fe666c3f54868c569af974f19d",
+      "after_sha256": "d83d7808af40134df2f7f32b15266580d52c05e91c3804727128ac482649320f"
+    },
+    {
+      "path": "tests/critical/test_source_index_status_wal_custody.py",
+      "before_sha256": "23695186ae373a8e367a3675a124c0c28577463275a1ea99433c59e8a3ea5009",
+      "after_sha256": "74417cf0abfb9b64bb5f25f9f293fbb8ab2ab1cefa27a37505db10a01e5293b1"
+    },
+    {
+      "path": "tests/critical/test_source_intelligence_broker.py",
+      "before_sha256": "8969a8a5c9b3ef8ef8374a679b68e7cba605d67589a7116d46777bb0db67e555",
+      "after_sha256": "8d1525812192f2a1475b61de3128ffbda08728a418c25c30a86a780d69a0147b"
+    },
+    {
+      "path": "tests/critical/test_source_intelligence_platforms.py",
+      "before_sha256": "40a014d14b9c02480cbbbd88364db52409d0184009bfd956f371bbe21febd951",
+      "after_sha256": "92f57ffb764beb6ade6747bbc381a4add36feaeb0b40c892cdd339e561b2c1d8"
+    },
+    {
+      "path": "tests/critical/test_source_intelligence_qualification_entry.py",
+      "before_sha256": "8a27b415f5dd4da396802e002d24d85de24d8b42d754a9d359153d1cfd4eb509",
+      "after_sha256": "3ab72681b9708bbe75fb831510fdf3f8749eba12ed1bfb8416d68aaf96dd74c4"
+    },
+    {
+      "path": "tests/critical/test_source_intelligence_windows_bundle.py",
+      "before_sha256": "6f94609d65c326a73f8e5d28ff10d25445270ce00207a2857def5fe6517d64b4",
+      "after_sha256": "80df20a0434ad020be454524060187897ca941e1e2dfe7a69814c3651c7c3d32"
+    },
+    {
+      "path": "tests/critical/test_source_intelligence_windows_nt.py",
+      "before_sha256": "9979e427939b85869d0fcbc02af7186985dfe8d03f4ca4aec14845b9a79878b6",
+      "after_sha256": "f0a3be7e9cc9eb44fe77f50b93b09fc156d4eecf5f500c09066cdf12883dffd0"
+    },
+    {
+      "path": "tests/critical/test_update_layout_compensation_census.py",
+      "before_sha256": "61943b170d67065b71bfcda23dcd39c02884dcd26f3c77bb078967c59f09050f",
+      "after_sha256": "27f623716018880953877f0d08a94433c819687e7a2bd039d4e42aa0aa9e864d"
+    },
+    {
+      "path": "tests/critical/test_update_layout_content.py",
+      "before_sha256": "c9157ffcd67cc0e74b99820ea7d8bea647b174895fcced50e5ea2f99919f5393",
+      "after_sha256": "68c3093e121fa443f0686455e89c3506220e9520360897e5e91f101c2391b327"
+    },
+    {
+      "path": "tests/critical/test_update_layout_source_intelligence.py",
+      "before_sha256": "4a4ed9fd4ad38948c1597c17c381548741a701225d6e74a378a65e83ec9e5e9a",
+      "after_sha256": "b88edc6dc734b99d7ba2c87889a3371c393235c051b078662bd2ddf5d4c8aaa5"
+    }
+  ],
+  "behavioral_review": [
+    "String literal values, security descriptor bytes, refusal flags and native profile admission remain unchanged.",
+    "Docstring prose whitespace and comments are wrapped.",
+    "Use collections.abc imports, remove unused imports, sort imports, and remove redundant annotation quoting under postponed annotations.",
+    "Make existing zip truncation explicit with strict=False; retain all registration and applicability checks.",
+    "Rename unused local bindings and replace four assigned test lambdas with equivalent named functions.",
+    "Wrap embedded program source without changing its parsed syntax tree.",
+    "Shorten two test method names; retain their bodies and every assertion."
+  ],
+  "checks": [
+    {
+      "gate": "release-style-windows-models",
+      "summary": {
+        "executed": 133,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 133,
+        "selected": 134,
+        "skipped": 1
+      },
+      "report_sha256": "74d6a1550af7d9ac9d57fc1a3fd629e1875b779325145c35d094fba3c11f9fd2"
+    },
+    {
+      "gate": "release-style-platform-models",
+      "summary": {
+        "executed": 70,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 70,
+        "selected": 72,
+        "skipped": 2
+      },
+      "report_sha256": "69dbe069c72e4b5b5d25a7bf4b1c21a6ffbfe17707e0edd528f2f8714e762d5a"
+    },
+    {
+      "gate": "make lint format-check",
+      "passed": true,
+      "log_sha256": "74e037abfc3b545308303fa15c24eb74d7afe4a01dd086eb9eb26ede54bb8067"
+    },
+    {
+      "gate": "make schema-check",
+      "passed": true,
+      "log_sha256": "a7186441cad0642d7728d414f014acd6d5e6ca6eef4eff5fc77eb6bc63fdee7f"
+    }
+  ],
+  "protected_guard_sha256": "b655be24a2d8b23b321d90d7a02d9907913d0c6ca1a76a3b90e06d0b6a559d1e",
+  "remaining": [
+    "Original frozen compatibility census and its consolidated repair wave.",
+    "Denied focused/native work remains unexecuted; Windows resource cleanup failure remains open.",
+    "Broader source, installed, native, current owner-review records, collateral and release acceptance.",
+    "Explicit human acceptance of proposed task-management ADR 0083."
+  ]
+}

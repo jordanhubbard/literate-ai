@@ -1,4 +1,5 @@
-"""macOS closed provider broker: precise STATUS, gated parts, typed refusal (ADR 0082 §12).
+"""macOS closed provider broker: precise STATUS, gated parts, typed refusal (ADR
+0082 §12).
 
 The Darwin requirement is OPEN. Nothing here is completion, and every
 production entry refuses typed (``project.source_intelligence_confinement_
@@ -26,8 +27,7 @@ the deterministic deny-default Seatbelt (SBPL) profile text for a run whose
 directories ALREADY have proven custody (they do not, today), and the typed
 refusal. Neither has executed on macOS. A CodeGraph Darwin bundle profile
 (Mach-O binding, code-signature identity) is NOT implemented: the binding
-refuses ``provider_shape_unsupported`` for every Darwin machine.
-"""
+refuses ``provider_shape_unsupported`` for every Darwin machine."""
 
 from __future__ import annotations
 
@@ -49,7 +49,8 @@ STATUS = {
     "blocked": [
         "per-run directory creating custody: no unprivileged creating primitive; "
         "C1 and C7 REFUTED, C6 on TECHNICAL HOLD (DARWIN-CUSTODY-DESIGN rev 4)",
-        "same-uid by-path output authenticity (proposals only; no new principal authorized)",
+        "same-uid by-path output authenticity (proposals only; no new princ"
+        "ipal authorized)",
     ],
     "qualified": False,
 }
@@ -74,7 +75,7 @@ def seatbelt_profile(read_roots: list[str], write_root: str) -> str:
         "(allow process-info-pidinfo (target self))",
         "(allow signal (target self))",
         "(allow sysctl-read)",
-        "(allow file-read-metadata (literal \"/\"))",
+        '(allow file-read-metadata (literal "/"))',
     ]
     for root in sorted(set(read_roots)):
         lines.append(f"(allow file-read* (subpath {_quote(root)}))")

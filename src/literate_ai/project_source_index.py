@@ -272,7 +272,7 @@ def hold_codegraph_writer_gate(
 _DELEGATION: ContextVar[object | None] = ContextVar(
     "litai_source_intelligence_delegation", default=None
 )
-_ISSUED_DELEGATIONS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_ISSUED_DELEGATIONS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
 def source_intelligence_policy_identity(policy: ProjectSourceIntelligencePolicy) -> str:
@@ -515,7 +515,9 @@ def _write_held_exact(
             _staging_refused("the sealed output reads back differently")
         _require_named(parent_fd, name, descriptor)
         opened = os.fstat(descriptor)
-        held = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent_fd)
+        held = os.open(
+            name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent_fd
+        )
         status = os.fstat(held)
         if (status.st_dev, status.st_ino) != (opened.st_dev, opened.st_ino):
             os.close(held)
@@ -552,9 +554,7 @@ def _sqlite_journal_mode_transition(before: bytes, after: bytes) -> bool:
         return False
     if after[24:28] != after[92:96]:
         return False
-    changed = (
-        index for index in range(100) if before[index] != after[index]
-    )
+    changed = (index for index in range(100) if before[index] != after[index])
     if any(index not in _SQLITE_TRANSITION_OFFSETS for index in changed):
         return False
     return before[100:] == after[100:]
@@ -598,7 +598,13 @@ def read_finite(
     if windows:  # pragma: no cover - exercised on Windows only
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
     else:
-        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | getattr(os, "O_BINARY", 0)
+        flags = (
+            os.O_RDONLY
+            | os.O_NOFOLLOW
+            | os.O_NONBLOCK
+            | os.O_CLOEXEC
+            | getattr(os, "O_BINARY", 0)
+        )
     if deadline is not None:
         # BEFORE the open (Codex counter codex-c2-empty-input-expiry-counter):
         # an expired budget never opens, and a zero-size input cannot succeed.
@@ -610,23 +616,40 @@ def read_finite(
         try:
             observed = os.lstat(path)
         except OSError as exc:
-            raise ProjectSourceIntelligenceError(code, f"a bounded input is unavailable: {path}") from exc
+            raise ProjectSourceIntelligenceError(
+                code, f"a bounded input is unavailable: {path}"
+            ) from exc
         if stat_is_link_or_reparse(observed) or not stat.S_ISREG(observed.st_mode):
-            raise ProjectSourceIntelligenceError(code, f"a bounded input is a link or reparse point: {path}")
+            raise ProjectSourceIntelligenceError(
+                code, f"a bounded input is a link or reparse point: {path}"
+            )
     try:
         descriptor = os.open(path, flags)
     except OSError as exc:
-        raise ProjectSourceIntelligenceError(code, f"a bounded input is unavailable: {path}") from exc
+        raise ProjectSourceIntelligenceError(
+            code, f"a bounded input is unavailable: {path}"
+        ) from exc
     try:
         opened = os.fstat(descriptor)
         if not stat.S_ISREG(opened.st_mode):
-            raise ProjectSourceIntelligenceError(code, f"a bounded input is not a regular file: {path}")
+            raise ProjectSourceIntelligenceError(
+                code, f"a bounded input is not a regular file: {path}"
+            )
         if observed is not None and (opened.st_dev, opened.st_ino) != (
-            observed.st_dev, observed.st_ino
+            observed.st_dev,
+            observed.st_ino,
         ):  # pragma: no cover - Windows only
-            raise ProjectSourceIntelligenceError(code, f"a bounded input was substituted: {path}")
-        if expected is not None and (opened.st_dev, opened.st_ino, opened.st_size) != tuple(expected):
-            raise ProjectSourceIntelligenceError(code, f"a bounded input was substituted: {path}")
+            raise ProjectSourceIntelligenceError(
+                code, f"a bounded input was substituted: {path}"
+            )
+        if expected is not None and (
+            opened.st_dev,
+            opened.st_ino,
+            opened.st_size,
+        ) != tuple(expected):
+            raise ProjectSourceIntelligenceError(
+                code, f"a bounded input was substituted: {path}"
+            )
         size = opened.st_size
         if size > limit:
             raise ProjectSourceIntelligenceError(
@@ -640,9 +663,13 @@ def read_finite(
             try:
                 data = os.read(descriptor, min(chunk, size - read))
             except BlockingIOError as exc:
-                raise ProjectSourceIntelligenceError(code, f"a bounded input would block: {path}") from exc
+                raise ProjectSourceIntelligenceError(
+                    code, f"a bounded input would block: {path}"
+                ) from exc
             if not data:
-                raise ProjectSourceIntelligenceError(code, f"a bounded input shrank while read: {path}")
+                raise ProjectSourceIntelligenceError(
+                    code, f"a bounded input shrank while read: {path}"
+                )
             chunks.append(data)
             read += len(data)
         if deadline is not None:
@@ -653,9 +680,13 @@ def read_finite(
             grown = b"?"
         closing = os.fstat(descriptor)
         if grown or (closing.st_size, closing.st_mtime_ns, closing.st_ino) != (
-            opened.st_size, opened.st_mtime_ns, opened.st_ino
+            opened.st_size,
+            opened.st_mtime_ns,
+            opened.st_ino,
         ):
-            raise ProjectSourceIntelligenceError(code, f"a bounded input changed while read: {path}")
+            raise ProjectSourceIntelligenceError(
+                code, f"a bounded input changed while read: {path}"
+            )
         if deadline is not None:
             deadline.require("bounded input return")
         return b"".join(chunks)
@@ -663,11 +694,16 @@ def read_finite(
         os.close(descriptor)
 
 
-def _read_regular_file(path: Path, *, deadline=None, limit: int = _MAXIMUM_SNAPSHOT_BYTES) -> bytes:
+def _read_regular_file(
+    path: Path, *, deadline=None, limit: int = _MAXIMUM_SNAPSHOT_BYTES
+) -> bytes:
     """Bytes of a direct regular file (the live database pre-image) through
     the finite non-blocking reader."""
     return read_finite(
-        path, limit=limit, code="project.source_intelligence_database_changed", deadline=deadline
+        path,
+        limit=limit,
+        code="project.source_intelligence_database_changed",
+        deadline=deadline,
     )
 
 
@@ -937,7 +973,11 @@ class _CodeGraphCommandEngine:
         linearization re-read. Source and bundle currentness are re-proved
         from the actual sealed bytes and the host before acceptance."""
         from literate_ai import source_intelligence_broker as broker
-        from literate_ai.source_intelligence_binding import BUNDLE, derive_case_c, seal_binding
+        from literate_ai.source_intelligence_binding import (
+            BUNDLE,
+            derive_case_c,
+            seal_binding,
+        )
 
         if self.metadata_directory != "litai":
             self._fail(
@@ -961,7 +1001,8 @@ class _CodeGraphCommandEngine:
         if SemanticVersion.parse(runtime_version) < SemanticVersion.parse("1.6.0"):
             self._fail(
                 "project.source_intelligence_version_unsupported",
-                "contained CodeGraph requires verified CODEGRAPH_DIR support from 1.6.0",
+                "contained CodeGraph requires verified CODEGRAPH_DIR suppor"
+                "t from 1.6.0",
             )
         if binding.identity != expected_binding:
             self._fail(
@@ -978,7 +1019,8 @@ class _CodeGraphCommandEngine:
         ):
             self._fail(
                 "project.source_intelligence_snapshot_unsupported",
-                "CodeGraph's data-directory exclusion aliases nested application source",
+                "CodeGraph's data-directory exclusion aliases nested applic"
+                "ation source",
             )
         stage_fd = _open_bound_directory(None, stage, stage_node)
         sealed: list = []
@@ -992,13 +1034,18 @@ class _CodeGraphCommandEngine:
             sealed += list(inputs.values())
             outputs = broker.OutputStore((_BROKER_DATA,), _BROKER_OUTPUTS)
             if expected_before is not None:
-                content = _read_regular_file(database, deadline=deadline, limit=self.maximum_snapshot_bytes)
+                content = _read_regular_file(
+                    database, deadline=deadline, limit=self.maximum_snapshot_bytes
+                )
                 if "sha256:" + hashlib.sha256(content).hexdigest() != expected_before:
                     self._fail(
                         "project.source_intelligence_database_changed",
                         "the live CodeGraph database is not the bound pre-image",
                     )
-                if outputs.seed(_BROKER_DATA + "/codegraph.db", content) != expected_before:
+                if (
+                    outputs.seed(_BROKER_DATA + "/codegraph.db", content)
+                    != expected_before
+                ):
                     self._fail(
                         "project.source_intelligence_database_changed",
                         "the bound pre-image did not read back exactly",
@@ -1031,7 +1078,9 @@ class _CodeGraphCommandEngine:
                     deadline=deadline,
                 )
                 if run.exit_status != 0:
-                    detail = run.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
+                    detail = run.stderr.decode("utf-8", "replace").strip().splitlines()[
+                        -1:
+                    ] or [""]
                     self._fail(
                         "project.source_intelligence_unhealthy",
                         f"the brokered CodeGraph {command[0]} failed "
@@ -1045,7 +1094,9 @@ class _CodeGraphCommandEngine:
                     "the brokered CodeGraph status is not JSON",
                 ) from exc
             if not isinstance(status, dict):
-                self._invalid_status("the CodeGraph status command did not return an object")
+                self._invalid_status(
+                    "the CodeGraph status command did not return an object"
+                )
             snapshot = self._validated_snapshot(
                 status,
                 project_path=Path(_BROKER_PROJECT),
@@ -1059,10 +1110,19 @@ class _CodeGraphCommandEngine:
             self._require_source_unchanged(root, inventory)
             for item in binding.files:
                 if broker.sealed_digest(bundle[item.key]) != item.digest:
-                    self._fail("project.source_intelligence_command_changed", "a sealed bundle input changed")
+                    self._fail(
+                        "project.source_intelligence_command_changed",
+                        "a sealed bundle input changed",
+                    )
             if broker.sealed_digest(loader) != binding.loader.digest:
-                self._fail("project.source_intelligence_command_changed", "the sealed loader changed")
-            if derive_case_c(self.binary, deadline=deadline).identity != binding.identity:
+                self._fail(
+                    "project.source_intelligence_command_changed",
+                    "the sealed loader changed",
+                )
+            if (
+                derive_case_c(self.binary, deadline=deadline).identity
+                != binding.identity
+            ):
                 self._fail(
                     "project.source_intelligence_command_changed",
                     "the configured CodeGraph chain changed during use",
@@ -1072,9 +1132,14 @@ class _CodeGraphCommandEngine:
                     "project.source_intelligence_unhealthy",
                     "the provider left a non-empty SQLite write-ahead log",
                 )
-            produced = outputs.read(_BROKER_DATA + "/codegraph.db", self.maximum_snapshot_bytes)
+            produced = outputs.read(
+                _BROKER_DATA + "/codegraph.db", self.maximum_snapshot_bytes
+            )
             if produced is None:
-                self._fail("project.source_intelligence_unhealthy", "the provider produced no database")
+                self._fail(
+                    "project.source_intelligence_unhealthy",
+                    "the provider produced no database",
+                )
             deadline.require("sealing the output")
             sealed_node = None
             if _check_only:
@@ -1084,7 +1149,9 @@ class _CodeGraphCommandEngine:
                 # re-proved by the owner by node and digest (require_live).
                 identity = expected_before
             else:
-                identity, sealed_node, held_fd = self._seal_bytes(stage_fd, produced, sealed_mode)
+                identity, sealed_node, held_fd = self._seal_bytes(
+                    stage_fd, produced, sealed_mode
+                )
             # The stage PATH the owner later publishes from must still name the
             # HELD stage (an output-point swap of the stage refuses; the sealed
             # node stays preserved in the held original, nothing is removed).
@@ -1093,9 +1160,18 @@ class _CodeGraphCommandEngine:
             except OSError:
                 named = None
             held = os.fstat(stage_fd)
-            if named is None or (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino):
-                _staging_refused("the source-index stage path no longer names the held stage")
-            for name in ("codegraph.db-wal", "codegraph.db-shm", "codegraph.db-journal"):
+            if named is None or (named.st_dev, named.st_ino) != (
+                held.st_dev,
+                held.st_ino,
+            ):
+                _staging_refused(
+                    "the source-index stage path no longer names the held stage"
+                )
+            for name in (
+                "codegraph.db-wal",
+                "codegraph.db-shm",
+                "codegraph.db-journal",
+            ):
                 try:
                     os.stat(name, dir_fd=stage_fd, follow_symlinks=False)
                 except FileNotFoundError:
@@ -1132,13 +1208,20 @@ class _CodeGraphCommandEngine:
             None,
             sealed_node,
             held_fd,
-            {"counters": run.counters, "witness": run.witness, "identity": run.identity},
+            {
+                "counters": run.counters,
+                "witness": run.witness,
+                "identity": run.identity,
+            },
         )
 
     def _seal_source_snapshot(self, root: Path, paths: tuple[str, ...], deadline):
         """Each inventory file, opened without following links, sealed EXACTLY
         into a memfd and read back; stable before/after or refused."""
-        from literate_ai.source_intelligence_broker import reserve_descriptors, seal_exact
+        from literate_ai.source_intelligence_broker import (
+            reserve_descriptors,
+            seal_exact,
+        )
 
         reservation = reserve_descriptors(len(paths))
         sealed: dict = {}
@@ -1156,13 +1239,20 @@ class _CodeGraphCommandEngine:
                         "project.source_intelligence_snapshot_changed",
                         "the source snapshot changed while it was captured",
                     ) from exc
-                if root not in resolved.parents or source.is_symlink() or not stat.S_ISREG(before.st_mode):
+                if (
+                    root not in resolved.parents
+                    or source.is_symlink()
+                    or not stat.S_ISREG(before.st_mode)
+                ):
                     self._fail(
                         "project.source_intelligence_snapshot_unsafe",
                         "the source snapshot contains an unsafe file",
                     )
                 total += before.st_size
-                if total > self.maximum_snapshot_bytes or len(inventory) >= self.maximum_snapshot_files:
+                if (
+                    total > self.maximum_snapshot_bytes
+                    or len(inventory) >= self.maximum_snapshot_files
+                ):
                     self._snapshot_limit()
                 content = read_finite(
                     source,
@@ -1172,8 +1262,18 @@ class _CodeGraphCommandEngine:
                     expected=(before.st_dev, before.st_ino, before.st_size),
                 )
                 after = source.stat(follow_symlinks=False)
-                stable = (before.st_mode, before.st_size, before.st_mtime_ns, before.st_ino)
-                if stable != (after.st_mode, after.st_size, after.st_mtime_ns, after.st_ino):
+                stable = (
+                    before.st_mode,
+                    before.st_size,
+                    before.st_mtime_ns,
+                    before.st_ino,
+                )
+                if stable != (
+                    after.st_mode,
+                    after.st_size,
+                    after.st_mtime_ns,
+                    after.st_ino,
+                ):
                     self._fail(
                         "project.source_intelligence_snapshot_changed",
                         "the source snapshot changed while it was captured",

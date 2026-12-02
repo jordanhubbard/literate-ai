@@ -11213,6 +11213,18 @@ slice here before implementation so this file always names the resumable frontie
 
 ### [~] RELEASE-CLOSURE-001 — Make release closure executable and continuous
 
+- **Source style repair batch (scoped checks passed):** The full candidate lint
+  gate initially reported 1,765 findings in 23 files, predominantly
+  source-intelligence code and tests; formatting reported 21 files. Lint and
+  formatting now pass under unchanged policy. Initial formatting retained every
+  file's syntax tree; reviewed follow-up changes preserve string values, refusal
+  flags and native admission. Comparison retains 451 test methods (two explicitly
+  renamed), all 1,608 assertion calls and five embedded program syntax trees.
+  Affected model cohorts pass 203 cases with three existing skips; schema
+  validation passes. See [scoped evidence](../../verification/release-union-style-repair.json).
+  The protected test-cache guard and approval records remain unchanged. Native,
+  installed, broader source and final owner-record qualification remain open.
+
 - **Combined orchestration checkpoint:** On draft `0129d429b`, all 26 maintained
   composer controls and the original-decoder substitution regression pass without
   skips. The current-tree public-export audit also passes. This covers the combined

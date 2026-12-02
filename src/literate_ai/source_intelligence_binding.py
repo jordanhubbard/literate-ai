@@ -26,7 +26,6 @@ import stat
 import struct
 from contextvars import ContextVar
 from dataclasses import dataclass
-from pathlib import Path
 
 from literate_ai.project_source_index import ProjectSourceIntelligenceError, read_finite
 from literate_ai.source_intelligence_arch import PROFILES
@@ -61,13 +60,17 @@ PACKAGES = {
 ACQUISITION_ANCHORS = {
     ("x86_64", "1.6.2"): {
         "package": "@colbymchenry/codegraph-linux-x64",
-        "tarball": "https://registry.npmjs.org/@colbymchenry/codegraph-linux-x64/-/codegraph-linux-x64-1.6.2.tgz",
-        "integrity": "sha512-DJWizz1qHNr1MsbK6fz1mjVUQjeTH3T+L0D2BGaLkygWzBnNMG30MvLq1ae0m6cUV414U8aEow5Eb/kIORA8+w==",
+        "tarball": "https://registry.npmjs.org/@colbymchenry/codegraph-linu"
+        "x-x64/-/codegraph-linux-x64-1.6.2.tgz",
+        "integrity": "sha512-DJWizz1qHNr1MsbK6fz1mjVUQjeTH3T+L0D2BGaLkygWzB"
+        "nNMG30MvLq1ae0m6cUV414U8aEow5Eb/kIORA8+w==",
         "shasum": "7fca3d49db06571846ca98bca778c4ee6e83553c",
         "file_count": 1321,
-        "tarball_sha256": "42da3e0834ca2423dbba1e6625d9d7d5a6bdeb533d78dd9eb6196053f035068e",
+        "tarball_sha256": "42da3e0834ca2423dbba1e6625d9d7d5a6bdeb533d78dd9e"
+        "b6196053f035068e",
         "review": "codex-claude-review/c2-x86-bundle-review/review.json",
-        "review_sha256": "286cd49368b143859a44514b6618c2bf9a81e012ba920d80e3bd7a66e8aee724",
+        "review_sha256": "286cd49368b143859a44514b6618c2bf9a81e012ba920d80e"
+        "3bd7a66e8aee724",
     },
 }
 # REVIEWED SHAPES (Codex counter codex-c2-binding-unreviewed-chain-counter):
@@ -80,9 +83,20 @@ ACQUISITION_ANCHORS = {
 REVIEWED_SHAPES = {
     ("aarch64", "1.6.2"): {
         "installed_package": "@colbymchenry/codegraph",
-        "platform_package_keys": ("cpu", "description", "files", "license", "name", "os", "repository", "version"),
-        "shim": "sha256:80419260f06862d7a422d13ef69e3b24c7a21dbef4309bce41db02ad642b1877",
-        "launcher": "sha256:3184bbf582b5db7cffd07373017631fdc4392842860c2e3991be3f23b6fb3559",
+        "platform_package_keys": (
+            "cpu",
+            "description",
+            "files",
+            "license",
+            "name",
+            "os",
+            "repository",
+            "version",
+        ),
+        "shim": "sha256:80419260f06862d7a422d13ef69e3b24c7a21dbef4309bce41d"
+        "b02ad642b1877",
+        "launcher": "sha256:3184bbf582b5db7cffd07373017631fdc4392842860c2e3"
+        "991be3f23b6fb3559",
     },
     # REVIEWED from the published linux-x64 1.6.2 tarball (ACQUISITION_ANCHORS
     # provenance). The shim is the arch-independent installed package's (the
@@ -92,14 +106,29 @@ REVIEWED_SHAPES = {
     # is NOT execution qualification: x86_64 stays unqualified (arch profile).
     ("x86_64", "1.6.2"): {
         "installed_package": "@colbymchenry/codegraph",
-        "platform_package_keys": ("cpu", "description", "files", "license", "name", "os", "repository", "version"),
-        "shim": "sha256:80419260f06862d7a422d13ef69e3b24c7a21dbef4309bce41db02ad642b1877",
-        "launcher": "sha256:3184bbf582b5db7cffd07373017631fdc4392842860c2e3991be3f23b6fb3559",
-        "platform_package": "sha256:15f267aea50e869e938439027234e77c1ec2a76abf2defc513d50430da65f857",
-        "node": "sha256:b2959781cc5a74c357ffa02367efa8a0330cbb1c9cb347732fdfaaaca381cbcd",
-        "addon": "sha256:aba46b16478436f14fdfcb0351d2ac16474f88419439b482c6c8c177a51bd013",
+        "platform_package_keys": (
+            "cpu",
+            "description",
+            "files",
+            "license",
+            "name",
+            "os",
+            "repository",
+            "version",
+        ),
+        "shim": "sha256:80419260f06862d7a422d13ef69e3b24c7a21dbef4309bce41d"
+        "b02ad642b1877",
+        "launcher": "sha256:3184bbf582b5db7cffd07373017631fdc4392842860c2e3"
+        "991be3f23b6fb3559",
+        "platform_package": "sha256:15f267aea50e869e938439027234e77c1ec2a76"
+        "abf2defc513d50430da65f857",
+        "node": "sha256:b2959781cc5a74c357ffa02367efa8a0330cbb1c9cb347732fd"
+        "faaaca381cbcd",
+        "addon": "sha256:aba46b16478436f14fdfcb0351d2ac16474f88419439b482c6"
+        "c8c177a51bd013",
         "interpreter": "/lib64/ld-linux-x86-64.so.2",
-        "lib_tree": "sha256:f5c5b522ecc2a1001e3d8f885c93fa621dda3551a6fb82558bd9a341ffc3aeae",
+        "lib_tree": "sha256:f5c5b522ecc2a1001e3d8f885c93fa621dda3551a6fb825"
+        "58bd9a341ffc3aeae",
     },
 }
 # Optional whole-bundle pins a reviewed row may carry (checked from the bound
@@ -109,8 +138,12 @@ BUNDLE_PINS = ("platform_package", "node", "addon", "interpreter", "lib_tree")
 
 def lib_tree_digest(rows) -> str:
     """sha256 of the canonical sorted ``[relative, "sha256:..."]`` lib/ rows."""
-    blob = json.dumps(sorted([list(row) for row in rows]), separators=(",", ":")).encode()
+    blob = json.dumps(
+        sorted([list(row) for row in rows]), separators=(",", ":")
+    ).encode()
     return "sha256:" + hashlib.sha256(blob).hexdigest()
+
+
 LAUNCHER_ASSIGNMENTS = (
     'SELF="$0"',
     'DIR="$(cd "$(dirname "$SELF")/.." && pwd)"',
@@ -187,10 +220,16 @@ def _elf(path: str, machine: int | None = None) -> dict:
         _shape(f"a bound provider image is not little-endian ELF64: {path}")
     (e_machine,) = struct.unpack_from("<H", data, 18)
     if machine is not None and e_machine != machine:
-        _shape(f"a bound provider image is not the profile's ELF machine ({e_machine}): {path}")
+        _shape(
+            "a bound provider image is not the profile's ELF machine "
+            f"({e_machine}): {path}"
+        )
     (program_offset,) = struct.unpack_from("<Q", data, 32)
     entry_size, count = struct.unpack_from("<HH", data, 54)
-    headers = [struct.unpack_from("<IIQQQQQQ", data, program_offset + i * entry_size) for i in range(count)]
+    headers = [
+        struct.unpack_from("<IIQQQQQQ", data, program_offset + i * entry_size)
+        for i in range(count)
+    ]
     interpreter, dynamic, loads = None, None, []
     for kind, _flags, offset, address, _physical, size, _memory, _align in headers:
         if kind == 3:
@@ -208,7 +247,10 @@ def _elf(path: str, machine: int | None = None) -> dict:
 
     needed, search = [], []
     if dynamic is not None:
-        entries = [struct.unpack_from("<qQ", data, dynamic[0] + i * 16) for i in range(dynamic[1] // 16)]
+        entries = [
+            struct.unpack_from("<qQ", data, dynamic[0] + i * 16)
+            for i in range(dynamic[1] // 16)
+        ]
         table = next((value for tag, value in entries if tag == 5), None)
         if table is not None:
             base = to_offset(table)
@@ -227,7 +269,9 @@ def _elf(path: str, machine: int | None = None) -> dict:
     return {"interpreter": interpreter, "needed": needed}
 
 
-def _ld_cache(path: str | None = None, flags: int = CACHE_AARCH64_FLAGS) -> dict[str, str]:
+def _ld_cache(
+    path: str | None = None, flags: int = CACHE_AARCH64_FLAGS
+) -> dict[str, str]:
     """soname -> first entry with the profile's ``flags`` (aarch64 0x0A03,
     x86_64 0x0303) of the new-format ``ld.so.cache``. Bounded: the entry
     table and every string must lie inside the file."""
@@ -246,7 +290,9 @@ def _ld_cache(path: str | None = None, flags: int = CACHE_AARCH64_FLAGS) -> dict
         return data[offset:end].decode()
 
     for position in range(count):
-        entry_flags, key, value, _os, _hwcap = struct.unpack_from("<iIIIQ", data, 48 + position * 24)
+        entry_flags, key, value, _os, _hwcap = struct.unpack_from(
+            "<iIIIQ", data, 48 + position * 24
+        )
         if entry_flags == flags:
             resolved.setdefault(text(key), text(value))
     return resolved
@@ -262,7 +308,11 @@ def _require_regular(path: str) -> None:
 
 
 def derive_case_c(
-    command: str, *, search_path: str | None = None, machine: str | None = None, deadline=None
+    command: str,
+    *,
+    search_path: str | None = None,
+    machine: str | None = None,
+    deadline=None,
 ) -> CaseCBinding:
     """Resolve the configured command (case A) and derive case C, refusing
     any shape that is not exactly the reviewed one. Nothing is executed."""
@@ -319,20 +369,35 @@ def _derive(command, search_path, machine) -> CaseCBinding:
         directory = os.path.dirname(directory)
     if bundle is None:
         _shape("the configured command's platform bundle is not installed")
-    if bundle != os.path.join(shim_package, "node_modules", package) or os.path.islink(bundle):
-        _shape("the platform bundle Node resolves is not the installed package's nested dependency")
+    if bundle != os.path.join(shim_package, "node_modules", package) or os.path.islink(
+        bundle
+    ):
+        _shape(
+            "the platform bundle Node resolves is not the installed package"
+            "'s nested dependency"
+        )
     launcher = os.path.realpath(os.path.join(bundle, "bin", "codegraph"))
     text = _read(launcher, 1 << 20).decode("utf-8", "replace")
     lines = text.splitlines()
-    if lines[:1] != ["#!/bin/sh"] or [line for line in lines if line.startswith("exec ")] != [LAUNCHER_EXEC]:
+    if lines[:1] != ["#!/bin/sh"] or [
+        line for line in lines if line.startswith("exec ")
+    ] != [LAUNCHER_EXEC]:
         _shape("the CodeGraph bundle launcher is not the reviewed exec shape")
-    code = [line.strip() for line in lines[1:] if line.strip() and not line.strip().startswith("#")]
-    if code[-1:] != [LAUNCHER_EXEC] or any(a not in code for a in LAUNCHER_ASSIGNMENTS) or sum(
-        1 for line in code if line.startswith("DIR=")
-    ) != 1:
+    code = [
+        line.strip()
+        for line in lines[1:]
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    if (
+        code[-1:] != [LAUNCHER_EXEC]
+        or any(a not in code for a in LAUNCHER_ASSIGNMENTS)
+        or sum(1 for line in code if line.startswith("DIR=")) != 1
+    ):
         _shape("the CodeGraph bundle launcher assignments are not the reviewed shape")
     root = os.path.realpath(os.path.join(os.path.dirname(launcher), ".."))
-    shape_version = json.loads(_read(os.path.join(root, "package.json"), 1 << 20)).get("version")
+    shape_version = json.loads(_read(os.path.join(root, "package.json"), 1 << 20)).get(
+        "version"
+    )
     shape = REVIEWED_SHAPES.get((machine, shape_version))
     if shape is None:
         _shape(f"no reviewed CodeGraph shape for {machine} {shape_version!r}")
@@ -345,7 +410,9 @@ def _derive(command, search_path, machine) -> CaseCBinding:
         or (installed.get("optionalDependencies") or {}).get(package) != shape_version
         or package == installed.get("name")
     ):
-        _shape("the installed CodeGraph package is not the reviewed dispatch relationship")
+        _shape(
+            "the installed CodeGraph package is not the reviewed dispatch relationship"
+        )
     if (
         tuple(sorted(platform_meta)) != shape["platform_package_keys"]
         or platform_meta.get("name") != package
@@ -353,12 +420,16 @@ def _derive(command, search_path, machine) -> CaseCBinding:
     ):
         # No "exports", "main", "imports", "browser" or "type": nothing may
         # redirect ``<pkg>/bin/codegraph`` away from the reviewed launcher.
-        _shape("the platform package metadata redirects or renames the reviewed resolution")
+        _shape(
+            "the platform package metadata redirects or renames the reviewed resolution"
+        )
     if _file_digest(shim)[0] != shape["shim"]:
         _shape("the configured command's shim body is not the reviewed dispatch shape")
     if _file_digest(launcher)[0] != shape["launcher"]:
         _shape("the CodeGraph bundle launcher text is not the reviewed shape")
-    if root != os.path.realpath(bundle) or os.path.islink(os.path.join(bundle, "bin", "codegraph")):
+    if root != os.path.realpath(bundle) or os.path.islink(
+        os.path.join(bundle, "bin", "codegraph")
+    ):
         _shape("the CodeGraph launcher is not the resolved bundle's own file")
     node = os.path.join(root, "node")
     addon = os.path.join(root, "lib", "kernel", "codegraph-kernel.node")
@@ -380,7 +451,10 @@ def _derive(command, search_path, machine) -> CaseCBinding:
                     continue
                 location = cache.get(name)
                 if location is None:
-                    _shape(f"a provider library is not resolvable through ld.so.cache: {name}")
+                    _shape(
+                        "a provider library is not resolvable through ld.so.cache: "
+                        f"{name}"
+                    )
                 seen[name] = location
                 queue.append(os.path.realpath(location))
         return seen
@@ -396,7 +470,7 @@ def _derive(command, search_path, machine) -> CaseCBinding:
     bind(BUNDLE + "/node", node, 0o555)
     bind(BUNDLE + "/package.json", os.path.join(root, "package.json"), 0o444)
     bind(LD_CACHE, LD_CACHE_HOST, 0o444)
-    for name, location in sorted(libraries.items()):
+    for _name, location in sorted(libraries.items()):
         if os.path.realpath(location) == loader_real:
             continue  # the loader satisfies its own soname
         bind(location, location, 0o555)
@@ -412,13 +486,19 @@ def _derive(command, search_path, machine) -> CaseCBinding:
             if os.path.islink(host):
                 _shape("the CodeGraph bundle tree contains a file link")
             relative = os.path.relpath(host, library_root).replace(os.sep, "/")
-            bind(f"{BUNDLE}/lib/{relative}", host, 0o555 if name.endswith(".node") else 0o444)
+            bind(
+                f"{BUNDLE}/lib/{relative}",
+                host,
+                0o555 if name.endswith(".node") else 0o444,
+            )
             total += files[-1].size
             if len(files) > MAXIMUM_BUNDLE_FILES or total > MAXIMUM_BUNDLE_BYTES:
                 _shape("the CodeGraph bundle exceeds its declared bound")
     if ENTRY not in {item.key for item in files}:
         _shape("the CodeGraph bundle has no reviewed entry point")
-    version = json.loads(_read(os.path.join(root, "package.json"), 1 << 20)).get("version")
+    version = json.loads(_read(os.path.join(root, "package.json"), 1 << 20)).get(
+        "version"
+    )
     if version != shape_version:
         _shape("the CodeGraph bundle version changed while it was bound")
     bound = {item.key: item.digest for item in files}
@@ -428,14 +508,17 @@ def _derive(command, search_path, machine) -> CaseCBinding:
         "addon": bound.get(BUNDLE + "/lib/kernel/codegraph-kernel.node"),
         "interpreter": interpreter,
         "lib_tree": lib_tree_digest(
-            (key[len(BUNDLE + "/lib/"):], digest)
+            (key[len(BUNDLE + "/lib/") :], digest)
             for key, digest in bound.items()
             if key.startswith(BUNDLE + "/lib/")
         ),
     }
     for pin in BUNDLE_PINS:
         if pin in shape and observed[pin] != shape[pin]:
-            _shape(f"the CodeGraph bundle {pin} is not the reviewed {machine} {shape_version} bytes")
+            _shape(
+                f"the CodeGraph bundle {pin} is not the reviewed "
+                f"{machine} {shape_version} bytes"
+            )
     loader_bytes = _read(loader_real)
     if (
         len(loader_bytes) < 64
@@ -446,34 +529,51 @@ def _derive(command, search_path, machine) -> CaseCBinding:
     loader_digest = "sha256:" + hashlib.sha256(loader_bytes).hexdigest()
     loader_size = len(loader_bytes)
     loader = BoundFile(interpreter, loader_real, loader_digest, loader_size, 0o100)
-    env_digest = _file_digest(os.path.realpath("/usr/bin/env"))[0] if os.path.exists("/usr/bin/env") else None
+    env_digest = (
+        _file_digest(os.path.realpath("/usr/bin/env"))[0]
+        if os.path.exists("/usr/bin/env")
+        else None
+    )
     path_node = shutil.which("node", path=search_path)
     case_a = {
         "configured": configured,
         "shim": [shim, _file_digest(shim)[0]],
         "shebang_interpreter": ["/usr/bin/env", env_digest],
-        "path_node": [path_node, _file_digest(os.path.realpath(path_node))[0] if path_node else None],
+        "path_node": [
+            path_node,
+            _file_digest(os.path.realpath(path_node))[0] if path_node else None,
+        ],
         "executed": False,
     }
     launcher_digest = _file_digest(launcher)[0]
     argv_prefix = (interpreter, BUNDLE + "/node", *NODE_FLAGS, ENTRY)
-    identity = "sha256:" + hashlib.sha256(
-        json.dumps(
-            {
-                "schema": "literate-ai/c2-case-c-binding@1",
-                "case_a": case_a,
-                "launcher": launcher_digest,
-                "loader": loader.row(),
-                "files": sorted(item.row() for item in files),
-                "version": version,
-                "argv_prefix": list(argv_prefix),
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode()
-    ).hexdigest()
+    identity = (
+        "sha256:"
+        + hashlib.sha256(
+            json.dumps(
+                {
+                    "schema": "literate-ai/c2-case-c-binding@1",
+                    "case_a": case_a,
+                    "launcher": launcher_digest,
+                    "loader": loader.row(),
+                    "files": sorted(item.row() for item in files),
+                    "version": version,
+                    "argv_prefix": list(argv_prefix),
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+    )
     return CaseCBinding(
-        configured, case_a, launcher_digest, loader, tuple(files), version, argv_prefix, identity
+        configured,
+        case_a,
+        launcher_digest,
+        loader,
+        tuple(files),
+        version,
+        argv_prefix,
+        identity,
     )
 
 
@@ -486,10 +586,24 @@ def seal_binding(binding: CaseCBinding, deadline=None):
     try:
         with reserve_descriptors(len(binding.files) + 1):
             for item in binding.files:
-                data = read_finite(item.host, limit=MAXIMUM_BUNDLE_BYTES, code=CHANGED, deadline=deadline)
-                sealed[item.key] = seal_exact(item.key, data, item.mode, expected=item.digest)
-            data = read_finite(binding.loader.host, limit=MAXIMUM_BUNDLE_BYTES, code=CHANGED, deadline=deadline)
-            loader = seal_exact("loader", data, binding.loader.mode, expected=binding.loader.digest)
+                data = read_finite(
+                    item.host,
+                    limit=MAXIMUM_BUNDLE_BYTES,
+                    code=CHANGED,
+                    deadline=deadline,
+                )
+                sealed[item.key] = seal_exact(
+                    item.key, data, item.mode, expected=item.digest
+                )
+            data = read_finite(
+                binding.loader.host,
+                limit=MAXIMUM_BUNDLE_BYTES,
+                code=CHANGED,
+                deadline=deadline,
+            )
+            loader = seal_exact(
+                "loader", data, binding.loader.mode, expected=binding.loader.digest
+            )
     except BaseException:
         for value in sealed.values():
             os.close(value.fd)
@@ -497,4 +611,10 @@ def seal_binding(binding: CaseCBinding, deadline=None):
     return loader, sealed
 
 
-__all__ = ["BoundFile", "CaseCBinding", "PROFILE_UNREVIEWED", "derive_case_c", "seal_binding"]
+__all__ = [
+    "BoundFile",
+    "CaseCBinding",
+    "PROFILE_UNREVIEWED",
+    "derive_case_c",
+    "seal_binding",
+]

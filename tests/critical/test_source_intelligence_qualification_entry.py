@@ -12,7 +12,6 @@ imports the module can construct a grant); the protection is that no production
 entry (``run_provider``, the step, planning, the CLI process entry) accepts one.
 """
 
-
 from __future__ import annotations
 
 import ast
@@ -42,9 +41,17 @@ class ProductionNeverReachesTheGrantTests(unittest.TestCase):
         offenders = []
         for path, tree in _modules():
             for node in ast.walk(tree):
-                named = (isinstance(node, ast.Name) and node.id == "QualificationGrant") or (
-                    isinstance(node, ast.Attribute) and node.attr == "QualificationGrant"
-                ) or (isinstance(node, ast.alias) and node.name == "QualificationGrant")
+                named = (
+                    (isinstance(node, ast.Name) and node.id == "QualificationGrant")
+                    or (
+                        isinstance(node, ast.Attribute)
+                        and node.attr == "QualificationGrant"
+                    )
+                    or (
+                        isinstance(node, ast.alias)
+                        and node.name == "QualificationGrant"
+                    )
+                )
                 if named and path.name != "source_intelligence_arch.py":
                     offenders.append(f"{path.relative_to(PACKAGE)}:{node.lineno}")
         self.assertEqual(offenders, [])
@@ -52,8 +59,11 @@ class ProductionNeverReachesTheGrantTests(unittest.TestCase):
         # (``admits``); it is never called there.
         tree = ast.parse(Path(arch.__file__).read_text(encoding="utf-8"))
         calls = [
-            node.lineno for node in ast.walk(tree)
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "QualificationGrant"
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "QualificationGrant"
         ]
         self.assertEqual(calls, [])
 
@@ -67,8 +77,13 @@ class ProductionNeverReachesTheGrantTests(unittest.TestCase):
                             # Only the plumbing of the SAME parameter through
                             # the low-level gate is allowed (a Name equal to
                             # the receiving function's own parameter).
-                            if not (isinstance(keyword.value, ast.Name) and keyword.value.id == "qualification_grant"):
-                                offenders.append(f"{path.relative_to(PACKAGE)}:{node.lineno}")
+                            if not (
+                                isinstance(keyword.value, ast.Name)
+                                and keyword.value.id == "qualification_grant"
+                            ):
+                                offenders.append(
+                                    f"{path.relative_to(PACKAGE)}:{node.lineno}"
+                                )
         self.assertEqual(offenders, [])
 
     def test_the_parameter_is_plumbed_only_through_the_named_low_level_gates(self):
@@ -91,13 +106,23 @@ class ProductionNeverReachesTheGrantTests(unittest.TestCase):
     def test_production_entries_take_no_grant(self):
         from literate_ai.adapters import project_layout_source_intelligence_step as step
 
-        entries = [sb.run_provider, sb.require_qualified_profile, po.enter_from_process_entry, po.consume_entry]
+        entries = [
+            sb.run_provider,
+            sb.require_qualified_profile,
+            po.enter_from_process_entry,
+            po.consume_entry,
+        ]
         entries += [
-            item for _name, item in inspect.getmembers(step, inspect.isfunction)
+            item
+            for _name, item in inspect.getmembers(step, inspect.isfunction)
             if item.__module__ == step.__name__
         ]
         for entry in entries:
-            self.assertNotIn("qualification_grant", inspect.signature(entry).parameters, entry.__qualname__)
+            self.assertNotIn(
+                "qualification_grant",
+                inspect.signature(entry).parameters,
+                entry.__qualname__,
+            )
 
     def test_no_environment_variable_enables_it(self):
         # No environment lookup in the package is keyed by a qualification
@@ -106,15 +131,28 @@ class ProductionNeverReachesTheGrantTests(unittest.TestCase):
         for path, tree in _modules():
             for node in ast.walk(tree):
                 keys = []
-                if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) and node.value.attr == "environ":
+                if (
+                    isinstance(node, ast.Subscript)
+                    and isinstance(node.value, ast.Attribute)
+                    and node.value.attr == "environ"
+                ):
                     keys.append(node.slice)
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("get", "getenv", "pop"):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in ("get", "getenv", "pop")
+                ):
                     if node.func.attr == "getenv" or (
-                        isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "environ"
+                        isinstance(node.func.value, ast.Attribute)
+                        and node.func.value.attr == "environ"
                     ):
                         keys.extend(node.args[:1])
                 for key in keys:
-                    if isinstance(key, ast.Constant) and isinstance(key.value, str) and "QUALIF" in key.value.upper():
+                    if (
+                        isinstance(key, ast.Constant)
+                        and isinstance(key.value, str)
+                        and "QUALIF" in key.value.upper()
+                    ):
                         offenders.append(f"{path.relative_to(PACKAGE)}:{node.lineno}")
         self.assertEqual(offenders, [])
 
@@ -123,7 +161,9 @@ class ProductionNeverReachesTheGrantTests(unittest.TestCase):
         self.assertTrue(arch.AARCH64.qualified)
         self.assertEqual(sb.SUPPORTED_ARCHITECTURES, ("aarch64",))
         self.assertEqual(po.SUPPORTED_ARCHITECTURES, ("aarch64",))
-        grant = arch.QualificationGrant(arch.X86_64, purpose="native-qualification:unit")
+        grant = arch.QualificationGrant(
+            arch.X86_64, purpose="native-qualification:unit"
+        )
         self.assertTrue(arch.admits(arch.X86_64, grant))
         self.assertFalse(arch.X86_64.qualified)  # a grant never flips the profile
         self.assertEqual(sb.SUPPORTED_ARCHITECTURES, ("aarch64",))
@@ -142,7 +182,9 @@ class GrantShapeTests(unittest.TestCase):
             arch.QualificationGrant(lookalike, purpose="native-qualification:x")
 
     def test_forged_copied_or_duck_typed_grants_are_never_admitted(self):
-        grant = arch.QualificationGrant(arch.X86_64, purpose="native-qualification:unit")
+        grant = arch.QualificationGrant(
+            arch.X86_64, purpose="native-qualification:unit"
+        )
         forged = object.__new__(arch.QualificationGrant)
         self.assertFalse(arch.admits(arch.X86_64, forged))
 
@@ -159,7 +201,9 @@ class GrantShapeTests(unittest.TestCase):
         self.assertFalse(arch.admits(None, grant))
 
     def test_a_grant_admits_only_its_own_profile(self):
-        grant = arch.QualificationGrant(arch.X86_64, purpose="native-qualification:unit")
+        grant = arch.QualificationGrant(
+            arch.X86_64, purpose="native-qualification:unit"
+        )
         self.assertTrue(arch.admits(arch.X86_64, grant))
         self.assertTrue(arch.admits(arch.AARCH64, None))  # qualified needs none
         self.assertFalse(arch.admits(arch.X86_64, None))
@@ -177,7 +221,9 @@ class GatesStillRefuseWithoutTheGrantTests(unittest.TestCase):
     def test_launch_refuses_a_grant_off_its_own_host(self):
         broker = sb.Broker.__new__(sb.Broker)
         broker.arch = arch.X86_64
-        broker._qualification = arch.QualificationGrant(arch.X86_64, purpose="native-qualification:unit")
+        broker._qualification = arch.QualificationGrant(
+            arch.X86_64, purpose="native-qualification:unit"
+        )
         broker.deadline = sb.Deadline(30)
         with mock.patch.object(sb, "profile_for", return_value=arch.AARCH64):
             with self.assertRaises(ProjectSourceIntelligenceError) as caught:
@@ -185,9 +231,11 @@ class GatesStillRefuseWithoutTheGrantTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, UNAVAILABLE)
 
     def test_require_support_refuses_x86_64_without_a_grant_before_any_probe(self):
-        with mock.patch.object(sb.platform, "machine", return_value="x86_64"), mock.patch.object(
-            sb.sys, "platform", "linux"
-        ), mock.patch.object(sb.os, "fork", side_effect=AssertionError("probe ran")):
+        with (
+            mock.patch.object(sb.platform, "machine", return_value="x86_64"),
+            mock.patch.object(sb.sys, "platform", "linux"),
+            mock.patch.object(sb.os, "fork", side_effect=AssertionError("probe ran")),
+        ):
             with self.assertRaises(ProjectSourceIntelligenceError) as caught:
                 sb.require_support(sb.Deadline(30))
             self.assertEqual(caught.exception.code, UNAVAILABLE)
@@ -202,14 +250,19 @@ class GatesStillRefuseWithoutTheGrantTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, UNAVAILABLE)
 
     def test_the_protected_entry_refuses_x86_64_without_a_grant(self):
-        with mock.patch.object(po.platform, "machine", return_value="x86_64"), mock.patch.object(
-            po.sys, "platform", "linux"
-        ), mock.patch.object(po, "_ENTRY_FAILURE", None), mock.patch.object(po, "_seal") as seal:
+        with (
+            mock.patch.object(po.platform, "machine", return_value="x86_64"),
+            mock.patch.object(po.sys, "platform", "linux"),
+            mock.patch.object(po, "_ENTRY_FAILURE", None),
+            mock.patch.object(po, "_seal") as seal,
+        ):
             with mock.patch.dict(po.os.environ, {}, clear=False):
                 po.os.environ.pop(po.ENVIRONMENT, None)
                 po.reexec_protected([])
                 self.assertIn("implemented but unqualified", po._ENTRY_FAILURE)
-                po.reexec_protected([], qualification_grant=object.__new__(arch.QualificationGrant))
+                po.reexec_protected(
+                    [], qualification_grant=object.__new__(arch.QualificationGrant)
+                )
                 self.assertIn("implemented but unqualified", po._ENTRY_FAILURE)
             seal.assert_not_called()
 
@@ -218,7 +271,11 @@ if __name__ == "__main__":
     unittest.main()
 
 
-@unittest.skipUnless(sb.sys.platform.startswith("linux") and sb.platform.machine() in sb.SUPPORTED_ARCHITECTURES, "native probe")
+@unittest.skipUnless(
+    sb.sys.platform.startswith("linux")
+    and sb.platform.machine() in sb.SUPPORTED_ARCHITECTURES,
+    "native probe",
+)
 class SupportProbeDescriptorLimitTests(unittest.TestCase):
     """Found natively on x86_64: the probe dup'ed to a FIXED slot 4000, so a default
     RLIMIT_NOFILE soft limit of 1024 gave a FALSE ``close_range`` absence."""
@@ -245,12 +302,17 @@ class NumericSealConstantsTests(unittest.TestCase):
         for name in ("source_intelligence_broker.py", "protected_owner.py"):
             tree = ast.parse((PACKAGE / name).read_text(encoding="utf-8"))
             used = [
-                node.attr for node in ast.walk(tree)
-                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-                and node.value.id == "fcntl" and "SEAL" in node.attr
+                node.attr
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "fcntl"
+                and "SEAL" in node.attr
             ]
             self.assertEqual(used, [], name)
-        self.assertEqual((sb.F_ADD_SEALS, sb.F_GET_SEALS, po._F_ADD_SEALS), (1033, 1034, 1033))
+        self.assertEqual(
+            (sb.F_ADD_SEALS, sb.F_GET_SEALS, po._F_ADD_SEALS), (1033, 1034, 1033)
+        )
 
 
 @unittest.skipUnless(sb.sys.platform.startswith("linux"), "POSIX resource limits")
@@ -270,7 +332,9 @@ class DescriptorReservationTests(unittest.TestCase):
                 _os._exit(code)
         return _os.waitstatus_to_exitcode(_os.waitpid(pid, 0)[1])
 
-    def test_sealing_more_inputs_than_a_default_soft_limit_succeeds_within_the_hard_limit(self):
+    def test_sealing_over_soft_limit_succeeds_within_hard_limit(
+        self,
+    ):
         import resource
 
         def body():
@@ -280,7 +344,12 @@ class DescriptorReservationTests(unittest.TestCase):
             resource.setrlimit(resource.RLIMIT_NOFILE, (1024, hard))
             with sb.reserve_descriptors(1500):
                 held = [sb.seal_exact(f"/x/{i}", b"x", 0o444) for i in range(1500)]
-            return 0 if len(held) == 1500 and resource.getrlimit(resource.RLIMIT_NOFILE)[1] == hard else 2
+            return (
+                0
+                if len(held) == 1500
+                and resource.getrlimit(resource.RLIMIT_NOFILE)[1] == hard
+                else 2
+            )
 
         self.assertEqual(self._child(body), 0)
 
@@ -288,7 +357,9 @@ class DescriptorReservationTests(unittest.TestCase):
         import resource
 
         def body():
-            resource.setrlimit(resource.RLIMIT_NOFILE, (512, 512))  # irreversible: child only
+            resource.setrlimit(
+                resource.RLIMIT_NOFILE, (512, 512)
+            )  # irreversible: child only
             try:
                 sb.reserve_descriptors(1500)
             except ProjectSourceIntelligenceError as exc:
@@ -309,7 +380,9 @@ class ProcSelfFdReadlinkAbsenceTests(unittest.TestCase):
 
         broker = sb.Broker.__new__(sb.Broker)
         broker.arch = profile
-        broker.namespace = sb.ProviderNamespace({}, roots=("/proj",), output_directories=(), links={}, cwd="/proj")
+        broker.namespace = sb.ProviderNamespace(
+            {}, roots=("/proj",), output_directories=(), links={}, cwd="/proj"
+        )
         broker.outputs = sb.OutputStore((), ())
         broker.cwd, broker.sticky, broker.refused, broker.served = "/proj", [], {}, {}
         broker.exec_done = True
@@ -331,21 +404,38 @@ class ProcSelfFdReadlinkAbsenceTests(unittest.TestCase):
 
     def test_x86_64_readlink_of_a_proc_self_fd_is_a_reviewed_enoent(self):
         broker, e = self._broker(arch.X86_64)
-        self.assertEqual(self._drive(broker, "readlinkat", "/proc/self/fd/3", [sb.AT_FDCWD, 1, 2, 64, 0, 0]), ("errno", e.ENOENT))
+        self.assertEqual(
+            self._drive(
+                broker, "readlinkat", "/proc/self/fd/3", [sb.AT_FDCWD, 1, 2, 64, 0, 0]
+            ),
+            ("errno", e.ENOENT),
+        )
         self.assertEqual(broker.sticky, [])
 
     def test_open_of_the_magic_link_and_other_proc_paths_stay_unreviewed(self):
         broker, e = self._broker(arch.X86_64)
-        self.assertEqual(self._drive(broker, "openat", "/proc/self/fd/3", [sb.AT_FDCWD, 1, 0, 0, 0, 0]), ("errno", e.ENOENT))
+        self.assertEqual(
+            self._drive(
+                broker, "openat", "/proc/self/fd/3", [sb.AT_FDCWD, 1, 0, 0, 0, 0]
+            ),
+            ("errno", e.ENOENT),
+        )
         self.assertEqual(broker.sticky, ["unreviewed_path"])
-        for path in ("/proc/self/fd/3/x", "/proc/self/fd/-1", "/proc/1/fd/3", "/proc/self/fd/"):
+        for path in (
+            "/proc/self/fd/3/x",
+            "/proc/self/fd/-1",
+            "/proc/1/fd/3",
+            "/proc/self/fd/",
+        ):
             broker.sticky.clear()
             self._drive(broker, "readlinkat", path, [sb.AT_FDCWD, 1, 2, 64, 0, 0])
             self.assertEqual(broker.sticky, ["unreviewed_path"], path)
 
     def test_aarch64_is_unchanged(self):
         broker, e = self._broker(arch.AARCH64)
-        self._drive(broker, "readlinkat", "/proc/self/fd/3", [sb.AT_FDCWD, 1, 2, 64, 0, 0])
+        self._drive(
+            broker, "readlinkat", "/proc/self/fd/3", [sb.AT_FDCWD, 1, 2, 64, 0, 0]
+        )
         self.assertEqual(broker.sticky, ["unreviewed_path"])
         self.assertFalse(arch.AARCH64.proc_fd_readlink_absent)
 
@@ -371,7 +461,10 @@ class DescriptorReservationConcurrencyTests(unittest.TestCase):
 
             def paused_getrlimit(which):
                 value = real(which)
-                if threading.current_thread().name == "small" and not small_read.is_set():
+                if (
+                    threading.current_thread().name == "small"
+                    and not small_read.is_set()
+                ):
                     small_read.set()
                     large_done.wait(2)  # the counter's pause after the real read
                 return value
@@ -382,7 +475,9 @@ class DescriptorReservationConcurrencyTests(unittest.TestCase):
 
                 def small():
                     try:
-                        with sb.reserve_descriptors(1000):  # needs more than the stale 1024
+                        with sb.reserve_descriptors(
+                            1000
+                        ):  # needs more than the stale 1024
                             observed.append(("small", real(resource.RLIMIT_NOFILE)[0]))
                     except Exception as exc:  # noqa: BLE001
                         errors.append(exc)
@@ -394,15 +489,22 @@ class DescriptorReservationConcurrencyTests(unittest.TestCase):
                             observed.append(("large", real(resource.RLIMIT_NOFILE)[0]))
                             large_done.set()
                             time_limit = real(resource.RLIMIT_NOFILE)[0]
-                            for _ in range(50):  # hold the reservation while small resumes
+                            for _ in range(
+                                50
+                            ):  # hold the reservation while small resumes
                                 if real(resource.RLIMIT_NOFILE)[0] < time_limit:
-                                    observed.append(("lowered", real(resource.RLIMIT_NOFILE)[0]))
+                                    observed.append(
+                                        ("lowered", real(resource.RLIMIT_NOFILE)[0])
+                                    )
                                 threading.Event().wait(0.005)
                     except Exception as exc:  # noqa: BLE001
                         errors.append(exc)
                         large_done.set()
 
-                threads = [threading.Thread(target=small, name="small"), threading.Thread(target=large, name="large")]
+                threads = [
+                    threading.Thread(target=small, name="small"),
+                    threading.Thread(target=large, name="large"),
+                ]
                 for item in threads:
                     item.start()
                 for item in threads:
@@ -411,7 +513,12 @@ class DescriptorReservationConcurrencyTests(unittest.TestCase):
                 resource.getrlimit = real
             final = real(resource.RLIMIT_NOFILE)[0]
             large_soft = max([v for k, v in observed if k == "large"] or [0])
-            if errors or any(k == "lowered" for k, _v in observed) or final < large_soft or large_soft < 2000:
+            if (
+                errors
+                or any(k == "lowered" for k, _v in observed)
+                or final < large_soft
+                or large_soft < 2000
+            ):
                 return 5
             return 0
 
@@ -430,7 +537,10 @@ class DescriptorReservationConcurrencyTests(unittest.TestCase):
 
         def body():
             soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-            resource.setrlimit(resource.RLIMIT_NOFILE, (1024, min(hard, 4096) if hard != resource.RLIM_INFINITY else 4096))
+            resource.setrlimit(
+                resource.RLIMIT_NOFILE,
+                (1024, min(hard, 4096) if hard != resource.RLIM_INFINITY else 4096),
+            )
             with sb.reserve_descriptors(2000):
                 granted = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
                 try:

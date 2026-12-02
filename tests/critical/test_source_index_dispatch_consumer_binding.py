@@ -218,13 +218,23 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         base = initializer._source_intelligence_policy("codegraph-cli")
         stages = tuple(
-            (stage, self.MODE if stage is SourceIntelligenceStage.SOURCE_GENERATION else mode)
+            (
+                stage,
+                self.MODE
+                if stage is SourceIntelligenceStage.SOURCE_GENERATION
+                else mode,
+            )
             for stage, mode in base.stages
         )
         self.policy = replace(
-            base, artifact_path="litai/codegraph.db", minimum_version="1.6.0", stages=stages
+            base,
+            artifact_path="litai/codegraph.db",
+            minimum_version="1.6.0",
+            stages=stages,
         )
-        self.assertIs(self.policy.mode_for(SourceIntelligenceStage.SOURCE_GENERATION), self.MODE)
+        self.assertIs(
+            self.policy.mode_for(SourceIntelligenceStage.SOURCE_GENERATION), self.MODE
+        )
         definition = replace(
             fixtures_test_project_configuration._definition(),
             framework_directory="litai",
@@ -233,7 +243,8 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
         ProjectConfigurationStore(self.root).create(definition)
         (self.root / "src").mkdir()
         (self.root / "src" / "c2_app.py").write_text(
-            "def alpha(x):\n    return beta(x) + 1\n\n\ndef beta(y):\n    return y * 2\n"
+            "def alpha(x):\n    return beta(x) + 1\n\n\ndef beta(y):\n    r"
+            "eturn y * 2\n"
         )
         (self.root / "components" / "app").mkdir(parents=True)
         # Commit the published database (the broker's sealed rollback-journal form).
@@ -264,8 +275,12 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
         row = {
             "label": label,
             "raw_sha256": _sha(self.database.read_bytes()),
-            "live_identity": psi._CodeGraphCommandEngine._database_identity(self.database),
-            "sidecars": sorted(p.name for p in self.database.parent.glob("codegraph.db-*")),
+            "live_identity": psi._CodeGraphCommandEngine._database_identity(
+                self.database
+            ),
+            "sidecars": sorted(
+                p.name for p in self.database.parent.glob("codegraph.db-*")
+            ),
         }
         self.rows.append(row)
         return row
@@ -304,8 +319,13 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
             return result
 
         self.fingerprint(f"{label}:before")
-        with patch("literate_ai.cli.generation.plan_from_args", side_effect=_fixed_plan), patch.object(
-            psi._CodeGraphCommandEngine, "_copy_database_snapshot", staticmethod(observe)
+        with (
+            patch("literate_ai.cli.generation.plan_from_args", side_effect=_fixed_plan),
+            patch.object(
+                psi._CodeGraphCommandEngine,
+                "_copy_database_snapshot",
+                staticmethod(observe),
+            ),
         ):
             request = create_execution_dispatch_request(
                 Namespace(target="host", flavor=(), model=None),
@@ -322,7 +342,12 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
                 "request_identity": request.identity.uri,
                 "authority_identity": request.authority_identity.uri,
                 "snapshots": [
-                    {"target": name, "returned": returned, "independent": _sha(data), "size": len(data)}
+                    {
+                        "target": name,
+                        "returned": returned,
+                        "independent": _sha(data),
+                        "size": len(data),
+                    }
                     for name, returned, data in snapshots
                 ],
             }
@@ -334,7 +359,9 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
         reads). Its independent hash IS the bound identity, and the derived
         request and authority identities move with it."""
 
-        self.assertEqual([name for name, _r, _d in snapshots], ["codegraph.db", "codegraph-final.db"])
+        self.assertEqual(
+            [name for name, _r, _d in snapshots], ["codegraph.db", "codegraph-final.db"]
+        )
         name, returned, data = snapshots[0]
         self.assertEqual(returned, _sha(data))
         self.assertEqual(request.source_index_identity.uri, _sha(data))
@@ -349,14 +376,17 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
         path.write_bytes(data)
         connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
         try:
-            return [row[0] for row in connection.execute("select value from c2_peer_marker")]
+            return [
+                row[0] for row in connection.execute("select value from c2_peer_marker")
+            ]
         except sqlite3.OperationalError:
             return []
         finally:
             connection.close()
 
     def result_for(self, request) -> ExecutionDispatchResult:
-        """A well-formed PASSED result bound to ``request`` (as a remote worker returns)."""
+        """A well-formed PASSED result bound to ``request`` (as a remote worker
+        returns)."""
 
         return ExecutionDispatchResult(
             request.identity,
@@ -364,11 +394,17 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
             "c2-postlin-task",
             DispatchResultStatus.PASSED,
             ObservedExecutionEnvironment(
-                "linux", "26.04", os.uname().machine, 1, 1024,
+                "linux",
+                "26.04",
+                os.uname().machine,
+                1,
+                1024,
                 toolchain_identities=(_identity("5"),),
             ),
             0,
-            ContentReference("artifact-export", f"cas:{_identity('7').uri}", _identity("7")),
+            ContentReference(
+                "artifact-export", f"cas:{_identity('7').uri}", _identity("7")
+            ),
             _identity("8"),
         )
 
@@ -390,7 +426,9 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
         first, snapshots = self.request("control")
         data = self.consumed(first, snapshots)
         self.assertEqual(self.marker_rows(data), [])
-        same = ExecutionDispatchRequest.from_dict(json.loads(json.dumps(first.to_dict())))
+        same = ExecutionDispatchRequest.from_dict(
+            json.loads(json.dumps(first.to_dict()))
+        )
         self.assertEqual(same.identity, first.identity)
         self.assertEqual(same.authority_identity, first.authority_identity)
         old = self.result_for(first)
@@ -407,7 +445,9 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
         with self.assertRaises(ExecutionDispatchAdapterError) as caught:
             self.dispatch(changed, old)
         self.assertEqual(caught.exception.code, "execution.dispatcher_request_mismatch")
-        self.rows.append({"label": f"{label}-old-result", "refused": caught.exception.code})
+        self.rows.append(
+            {"label": f"{label}-old-result", "refused": caught.exception.code}
+        )
         current = self.result_for(changed)
         self.assertIs(self.dispatch(changed, current), current)
         self.rows.append({"label": f"{label}-matching-result", "accepted": True})
@@ -421,7 +461,9 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
         connection = sqlite3.connect(self.database)
         try:
             connection.execute("create table c2_peer_marker(value text)")
-            connection.execute("insert into c2_peer_marker values ('FOREIGN-PEER-MARKER')")
+            connection.execute(
+                "insert into c2_peer_marker values ('FOREIGN-PEER-MARKER')"
+            )
             connection.commit()
         finally:
             connection.close()
@@ -433,7 +475,9 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
 
     def test_peer_by_path_write_is_carried_or_refused_for_a_database_cause(self):
         first, old = self.control()
-        with open(self.database, "r+b") as stream:  # the Q4b peer8 pathwrite, offset 200
+        with open(
+            self.database, "r+b"
+        ) as stream:  # the Q4b peer8 pathwrite, offset 200
             stream.seek(200)
             stream.write(MARK)
         self.fingerprint("peer-pathwrite:written")
@@ -471,15 +515,25 @@ class DispatchConsumerPostlinTests(unittest.TestCase):
             with self.assertRaises(ExecutionDispatchAdapterError):
                 self.dispatch(changed, old)
             return
-        _changed, data = self.changed(first, old, "after-peer-pathwrite", (changed, snapshots))
+        _changed, data = self.changed(
+            first, old, "after-peer-pathwrite", (changed, snapshots)
+        )
         carried = MARK in data
-        self.rows.append({"label": "after-peer-pathwrite-marker", "marker_bytes_in_snapshot": carried})
-        self.assertTrue(carried, "the bound snapshot neither carries the peer bytes nor was refused")
+        self.rows.append(
+            {
+                "label": "after-peer-pathwrite-marker",
+                "marker_bytes_in_snapshot": carried,
+            }
+        )
+        self.assertTrue(
+            carried, "the bound snapshot neither carries the peer bytes nor was refused"
+        )
 
     def test_legitimate_source_edit_is_not_refused(self):
         first, old = self.control()
         (self.root / "src" / "c2_app.py").write_text(
-            "def alpha(x):\n    return beta(x) + 2\n\n\ndef beta(y):\n    return y * 3\n\n\n"
+            "def alpha(x):\n    return beta(x) + 2\n\n\ndef beta(y):\n    r"
+            "eturn y * 3\n\n\n"
             "def gamma(z):\n    return alpha(z)\n"
         )
         self.changed(first, old, "after-source-edit")
@@ -497,19 +551,27 @@ class DatabaseCauseAttributionTests(unittest.TestCase):
             ("project.source_intelligence_command_failed", "anything"),
             (UNHEALTHY, "the CodeGraph sync command failed"),
             (UNHEALTHY, "the CodeGraph status command failed"),
-            ("project.source_intelligence_unhealthy",
-             "the brokered CodeGraph sync failed (exit 1): boom"),
+            (
+                "project.source_intelligence_unhealthy",
+                "the brokered CodeGraph sync failed (exit 1): boom",
+            ),
             (UNHEALTHY, "the provider produced no database"),
-            ("project.source_intelligence_unhealthy",
-             "the CodeGraph index requires a compatible full rebuild"),
-            ("project.source_intelligence_snapshot_unsafe",
-             "the source snapshot contains an unsafe file"),
+            (
+                "project.source_intelligence_unhealthy",
+                "the CodeGraph index requires a compatible full rebuild",
+            ),
+            (
+                "project.source_intelligence_snapshot_unsafe",
+                "the source snapshot contains an unsafe file",
+            ),
             ("project.source_intelligence_confinement_unavailable", "unsupported"),
             ("project.source_intelligence_provider_unsupported", "unsupported"),
             ("project.source_intelligence_lifecycle_required", "required"),
             ("project.source_intelligence_command_unavailable", "missing"),
-            ("project.source_intelligence_snapshot_changed",
-             "the source snapshot changed while it was captured"),
+            (
+                "project.source_intelligence_snapshot_changed",
+                "the source snapshot changed while it was captured",
+            ),
         ):
             with self.subTest(code=code, message=message):
                 self.assertFalse(database_cause(code, message))

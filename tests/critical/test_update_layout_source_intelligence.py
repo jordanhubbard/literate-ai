@@ -36,6 +36,16 @@ from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
 from literate_ai.adapters.project_layout_update import content_decisions
 from literate_ai.project_source_index import ProjectSourceIntelligenceError
 from literate_ai.protected_owner import protected_owner
+from tests.critical.test_update_layout_composer import census
+from tests.critical.test_update_layout_content import (
+    _DECISIONS,
+    _REFERENCE,
+    _configure_source_intelligence,
+    _content_row,
+    _Journey,
+    _no_findings,
+    _registered,
+)
 
 
 def _real_chain() -> bool:
@@ -56,16 +66,6 @@ _REAL_CHAIN = _real_chain()
 _PROTECTED = protected_owner() is not None and _REAL_CHAIN
 _PROTECTED_ONLY = unittest.skipUnless(
     _PROTECTED, "runs only inside the protected owner (c2_protected_runner)"
-)
-from tests.critical.test_update_layout_composer import census
-from tests.critical.test_update_layout_content import (
-    _DECISIONS,
-    _REFERENCE,
-    _configure_source_intelligence,
-    _content_row,
-    _Journey,
-    _no_findings,
-    _registered,
 )
 
 _FAKE = r'''#!{python}
@@ -91,7 +91,10 @@ def files(root):
     out = {{}}
     for directory, names, leaves in os.walk(root):
         rel = os.path.relpath(directory, root)
-        names[:] = [n for n in names if not (rel == "." and n in (data, ".codegraph", ".git"))]
+        names[:] = [
+            n for n in names
+            if not (rel == "." and n in (data, ".codegraph", ".git"))
+        ]
         for leaf in leaves:
             path = os.path.join(directory, leaf)
             key = os.path.relpath(path, root).replace(os.sep, "/")
@@ -115,16 +118,22 @@ if args[0] in ("init", "sync"):
             attempts.append(("chmod", path, "DONE"))
         except OSError as error:
             attempts.append(("chmod", path, error.errno))
-command, root = args[0], os.path.abspath(args[-1] if args[-1] != "--quiet" else args[-2])
+command, root = (
+    args[0], os.path.abspath(args[-1] if args[-1] != "--quiet" else args[-2])
+)
 if command in ("init", "sync"):
     os.makedirs(os.path.join(root, data), exist_ok=True)
     with open(os.path.join(root, data, ".gitignore"), "w") as stream:
         stream.write("*\n")
     connection = sqlite3.connect(database(root))
     connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, sha TEXT)")
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, sha TEXT)"
+    )
     connection.execute("DELETE FROM files")
-    connection.executemany("INSERT INTO files VALUES (?, ?)", sorted(files(root).items()))
+    connection.executemany(
+        "INSERT INTO files VALUES (?, ?)", sorted(files(root).items())
+    )
     connection.commit(); connection.close(); sys.exit(0)
 if command == "status":
     connection = sqlite3.connect(database(root))
@@ -227,7 +236,8 @@ class _SourceIntelligence(_Journey):
             # Application source the real provider indexes (non-empty graph).
             (self.root / "src").mkdir(exist_ok=True)
             (self.root / "src" / "c2_app.py").write_text(
-                "def alpha(x):\n    return beta(x) + 1\n\n\ndef beta(y):\n    return y * 2\n"
+                "def alpha(x):\n    return beta(x) + 1\n\n\ndef beta(y):\n "
+                "   return y * 2\n"
             )
 
     def step(self, **options):
@@ -282,11 +292,21 @@ class _SourceIntelligence(_Journey):
             (project / "seed.py").write_text("def seeded():\n    return 1\n")
             done = subprocess.run(
                 [shutil.which("codegraph"), "init", str(project)],
-                capture_output=True, text=True, timeout=300,
-                env={**os.environ, "CODEGRAPH_DIR": ".codegraph", "HOME": str(home),
-                     "CODEGRAPH_NO_DAEMON": "1", "CODEGRAPH_TELEMETRY": "0", "DO_NOT_TRACK": "1"},
+                capture_output=True,
+                text=True,
+                timeout=300,
+                env={
+                    **os.environ,
+                    "CODEGRAPH_DIR": ".codegraph",
+                    "HOME": str(home),
+                    "CODEGRAPH_NO_DAEMON": "1",
+                    "CODEGRAPH_TELEMETRY": "0",
+                    "DO_NOT_TRACK": "1",
+                },
             )
-            self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
+            self.assertEqual(
+                done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:]
+            )
             scratch = project
             target = self.root / ".codegraph"
             target.mkdir()
@@ -310,7 +330,9 @@ class _SourceIntelligence(_Journey):
 
         stack = ExitStack()
         for name in ("_run", "identify", "preflight"):
-            stack.enter_context(patch.object(module._CodeGraphCommandEngine, name, trap))
+            stack.enter_context(
+                patch.object(module._CodeGraphCommandEngine, name, trap)
+            )
         return stack
 
 
@@ -382,9 +404,7 @@ class RequiredJourneyTests(_SourceIntelligence):
         # coordinate and this owner's own journal changed.
         before, done = snapshots["content"], snapshots[si.OWNER]
         changed = {
-            key
-            for key in set(before) | set(done)
-            if before.get(key) != done.get(key)
+            key for key in set(before) | set(done) if before.get(key) != done.get(key)
         }
         self.assertIn("litai/codegraph.db", changed)
         self.assertEqual(
@@ -419,13 +439,17 @@ class RequiredJourneyTests(_SourceIntelligence):
         # only; the framework directory is the provider's data directory).
         from literate_ai.projects import ProjectConfigurationStore
 
-        policy = ProjectConfigurationStore(self.root).read().definition.source_intelligence
+        policy = (
+            ProjectConfigurationStore(self.root).read().definition.source_intelligence
+        )
         self.assertEqual(policy.artifact_path, "litai/codegraph.db")
         connection = sqlite3.connect(
             (self.root / "litai" / "codegraph.db").as_uri() + "?mode=ro", uri=True
         )
         paths = {row[0] for row in connection.execute("SELECT file_path FROM nodes")}
-        self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+        self.assertEqual(
+            connection.execute("PRAGMA integrity_check").fetchone(), ("ok",)
+        )
         connection.close()
         self.assertTrue(paths)
         self.assertFalse([p for p in paths if "/litai/" in p or p.startswith("litai/")])
@@ -511,17 +535,23 @@ class RequiredRollbackTests(_SourceIntelligence):
 
         with patch.object(si, "recover_source_intelligence", recover):
             result = self.apply(
-                plan, steps, after_step=lambda n: snapshots.setdefault(n, census(self.root))
+                plan,
+                steps,
+                after_step=lambda n: snapshots.setdefault(n, census(self.root)),
             )
         self.assertEqual(result["status"], "compensated", result)
         self.assertIn("injected", result["error"]["message"])
-        self.assertEqual(result["compensation"][0], {"owner": si.OWNER, "status": "compensated"})
+        self.assertEqual(
+            result["compensation"][0], {"owner": si.OWNER, "status": "compensated"}
+        )
         # The source-intelligence rollback alone is EXACT: every node outside
         # its own retained journal equals the pre-step census (the moved
         # pre-image comes back as the same inode, bytes and mode).
         before = {k: v for k, v in snapshots["content"].items() if not _journal_key(k)}
         after = {
-            k: v for k, v in snapshots["after-si-rollback"].items() if not _journal_key(k)
+            k: v
+            for k, v in snapshots["after-si-rollback"].items()
+            if not _journal_key(k)
         }
         self.assertEqual(after, before)
         # And through the whole envelope: the original legacy index is back
@@ -553,11 +583,15 @@ class RequiredRollbackTests(_SourceIntelligence):
         snapshots: dict[str, dict] = {}
         with patch.object(module, "run_provider", status):
             result = self.apply(
-                plan, steps, after_step=lambda n: snapshots.setdefault(n, census(self.root))
+                plan,
+                steps,
+                after_step=lambda n: snapshots.setdefault(n, census(self.root)),
             )
         self.assertTrue(edited, result)
         self.assertEqual(result["status"], "compensated", result)
-        self.assertIn("source_intelligence_snapshot_changed", result["error"]["message"])
+        self.assertIn(
+            "source_intelligence_snapshot_changed", result["error"]["message"]
+        )
         self.assertNotIn(si.OWNER, snapshots)
         journal = si.journal_path(self.root, self.si_row(plan)["plan_identity"])
         self.assertFalse((self.root / "litai" / "codegraph.db").exists())
@@ -678,13 +712,19 @@ class LinearizationTests(_SourceIntelligence):
             report = original(root, identity)
             rolled = Path(report["journal"]) / "rolled-back" / "codegraph.db"
             status = rolled.lstat()
-            decoded.update(report=report, node=(status.st_dev, status.st_ino),
-                           mode=status.st_mode, data=rolled.read_bytes())
+            decoded.update(
+                report=report,
+                node=(status.st_dev, status.st_ino),
+                mode=status.st_mode,
+                data=rolled.read_bytes(),
+            )
             return report
 
         with patch.object(si, "recover_source_intelligence", recover):
             result = self.apply(
-                plan, steps, after_step=lambda n: snapshots.setdefault(n, census(self.root))
+                plan,
+                steps,
+                after_step=lambda n: snapshots.setdefault(n, census(self.root)),
             )
         self.assertEqual(result["status"], "compensated", result)
         # Detected at the first post-publication currentness point (the
@@ -694,9 +734,13 @@ class LinearizationTests(_SourceIntelligence):
             or "published CodeGraph database changed" in result["error"]["message"],
             result["error"],
         )
-        self.assertEqual(result["compensation"][0], {"owner": si.OWNER, "status": "compensated"})
+        self.assertEqual(
+            result["compensation"][0], {"owner": si.OWNER, "status": "compensated"}
+        )
         self.assertTrue(decoded["report"]["complete"], decoded["report"])
-        self.assertIn(b"FOREIGN-PATH-WRITE", decoded["data"])  # the tampered node, kept as evidence
+        self.assertIn(
+            b"FOREIGN-PATH-WRITE", decoded["data"]
+        )  # the tampered node, kept as evidence
         # After the WHOLE envelope compensation the SAME node (inode, mode,
         # bytes) is retained under one of the result's retained coordinates.
         found = []
@@ -710,7 +754,9 @@ class LinearizationTests(_SourceIntelligence):
         self.assertEqual(len(found), 1, result.get("retained"))
         self.assertEqual(found[0].lstat().st_mode, decoded["mode"])
         self.assertEqual(found[0].read_bytes(), decoded["data"])
-        self.assertFalse((self.root / "litai" / "codegraph.db").exists())  # pre-image: absence
+        self.assertFalse(
+            (self.root / "litai" / "codegraph.db").exists()
+        )  # pre-image: absence
         self.assertNotIn(si.OWNER, snapshots)
 
 
@@ -727,8 +773,11 @@ class DeadlinePlumbingTests(_SourceIntelligence):
 
         seen: list[tuple[str, object]] = []
         originals = {
-            "derive": binding.derive_case_c, "seal": binding.seal_binding,
-            "read": psi.read_finite, "run": broker.run_provider, "support": broker.require_support,
+            "derive": binding.derive_case_c,
+            "seal": binding.seal_binding,
+            "read": psi.read_finite,
+            "run": broker.run_provider,
+            "support": broker.require_support,
         }
 
         def derive(command, *, deadline=None, **options):
@@ -746,7 +795,9 @@ class DeadlinePlumbingTests(_SourceIntelligence):
             # labelled separately (Codex counter
             # codex-c2-step-preimage-budget-and-fifo-counter): they too must
             # carry the ONE original budget inside the apply interval.
-            step = str(path).endswith("litai/codegraph.db") or "source-index-" in str(path)
+            step = str(path).endswith("litai/codegraph.db") or "source-index-" in str(
+                path
+            )
             seen.append(("step-read" if step else "read", options.get("deadline")))
             return originals["read"](path, **options)
 
@@ -784,10 +835,18 @@ class DeadlinePlumbingTests(_SourceIntelligence):
         stack = ExitStack()
         stack.enter_context(patch.object(si, "apply_source_intelligence", owner))
         stack.enter_context(
-            patch.object(si, "archive_source_intelligence", bounded("archive", si.archive_source_intelligence))
+            patch.object(
+                si,
+                "archive_source_intelligence",
+                bounded("archive", si.archive_source_intelligence),
+            )
         )
         stack.enter_context(
-            patch.object(si, "recover_source_intelligence", bounded("recover", si.recover_source_intelligence))
+            patch.object(
+                si,
+                "recover_source_intelligence",
+                bounded("recover", si.recover_source_intelligence),
+            )
         )
         stack.enter_context(patch.object(binding, "derive_case_c", derive))
         stack.enter_context(patch.object(binding, "seal_binding", seal))
@@ -818,7 +877,8 @@ class DeadlinePlumbingTests(_SourceIntelligence):
         self.assertIsNotNone(original)
         self.assertEqual([(n, d) for n, d in inside if d is not original], [])
         self.assertTrue(
-            {"derive", "seal", "read", "step-read", "run", "support"} <= {n for n, _d in inside}
+            {"derive", "seal", "read", "step-read", "run", "support"}
+            <= {n for n, _d in inside}
         )
         # AFTER apply: only the archive owner's interval, whose reads (its
         # own journal records) carry ONE fresh, unexpired budget of its own,
@@ -837,7 +897,9 @@ class DeadlinePlumbingTests(_SourceIntelligence):
         self.assertIsNot(archive_budget, original)
         self.assertFalse(archive_budget.expired())
         self.assertEqual(archive_budget.seconds, si._RECOVERY_SECONDS)
-        self.assertEqual({n for n, _d in seen[:start]} - {"derive", "read", "step-read"}, set())
+        self.assertEqual(
+            {n for n, _d in seen[:start]} - {"derive", "read", "step-read"}, set()
+        )
 
     def test_expiry_during_the_applied_binding_is_typed_with_no_later_effect(self):
         steps = self.steps()
@@ -856,7 +918,9 @@ class DeadlinePlumbingTests(_SourceIntelligence):
         before = census(self.root)
         with stack:
             result = self.apply(
-                plan, steps, after_step=lambda n: snapshots.setdefault(n, census(self.root))
+                plan,
+                steps,
+                after_step=lambda n: snapshots.setdefault(n, census(self.root)),
             )
         self.assertEqual(result["status"], "compensated", result)
         self.assertIn("command_timeout", result["error"]["message"])
@@ -872,10 +936,14 @@ class DeadlinePlumbingTests(_SourceIntelligence):
         delta = {
             "added": sorted(set(after) - set(before))[:40],
             "removed": sorted(set(before) - set(after))[:40],
-            "changed": sorted(k for k in set(before) & set(after) if before[k] != after[k])[:40],
+            "changed": sorted(
+                k for k in set(before) & set(after) if before[k] != after[k]
+            )[:40],
             "retained": result.get("retained"),
         }
-        sys.stderr.write("C2-CENSUS-DELTA " + json.dumps(delta) + "\n")  # compact diagnostics
+        sys.stderr.write(
+            "C2-CENSUS-DELTA " + json.dumps(delta) + "\n"
+        )  # compact diagnostics
         # C2-owner exact facts: no published database, no source-index journal
         # anywhere in the tree, and every pre-existing file is byte-, mode-
         # and inode-identical (directories and new coordinates: see above).
@@ -906,7 +974,12 @@ class DeadlinePlumbingTests(_SourceIntelligence):
         self.assertIs(seen[start + 1][1], derives[1])
         self.assertFalse((self.root / "litai" / "codegraph.db").exists())
         self.assertEqual(snapshots.get(si.OWNER), None)
-        self.assertEqual(list((self.root / "litai" / ".literate").glob("source-index-*")) if (self.root / "litai").exists() else [], [])
+        self.assertEqual(
+            list((self.root / "litai" / ".literate").glob("source-index-*"))
+            if (self.root / "litai").exists()
+            else [],
+            [],
+        )
 
 
 @_PROTECTED_ONLY
@@ -929,7 +1002,9 @@ class OutputPointTests(_SourceIntelligence):
             value = original(*arguments, **options)
             calls.append(arguments[2:] if len(arguments) > 2 else options.get("argv"))
             if len(calls) == 2 and not moved:  # build: init then status
-                (stage,) = (self.root / "litai" / ".literate").glob("source-index-*/stage")
+                (stage,) = (self.root / "litai" / ".literate").glob(
+                    "source-index-*/stage"
+                )
                 held = stage.with_name("stage-held-original")
                 os.rename(stage, held)
                 stage.mkdir(mode=0o700)
@@ -959,7 +1034,9 @@ class OutputPointTests(_SourceIntelligence):
         held = moved["held"]
         # The sealed node was written ONLY into the held original stage.
         self.assertTrue((held / "codegraph.db").is_file())
-        self.assertEqual((held / "codegraph.db").read_bytes()[:16], b"SQLite format 3\x00")
+        self.assertEqual(
+            (held / "codegraph.db").read_bytes()[:16], b"SQLite format 3\x00"
+        )
         return moved
 
     def test_stage_swapped_at_the_output_point_refuses_and_preserves_both(self):
@@ -990,13 +1067,17 @@ class UnprotectedApplyTests(_SourceIntelligence):
         before = census(self.root)
         with self.assertRaises(ProjectLayoutPlanError) as raised:
             self.apply(plan, steps)
-        self.assertEqual(raised.exception.code, "project.layout.source_intelligence_refused")
+        self.assertEqual(
+            raised.exception.code, "project.layout.source_intelligence_refused"
+        )
         self.assertIn("confinement_unavailable", raised.exception.message)
         after = census(self.root)
         changed = {k for k in set(before) | set(after) if before.get(k) != after.get(k)}
         # Only the composer's own L1/L2 lock coordinates (taken before it
         # plans) may differ: no litai/, no envelope, no source-index journal.
-        self.assertEqual({k for k in changed if not k.startswith(".litai-locks")}, set())
+        self.assertEqual(
+            {k for k in changed if not k.startswith(".litai-locks")}, set()
+        )
         self.assertFalse((self.root / "litai").exists())
 
 
@@ -1049,7 +1130,9 @@ class DelegationCustodyTests(unittest.TestCase):
         # Positional caller data is not custody either.
         self.assertEqual(self.enter(self.root), invalid)
         self.assertEqual(
-            self.enter(self.root, module.source_intelligence_policy_identity(self.policy)),
+            self.enter(
+                self.root, module.source_intelligence_policy_identity(self.policy)
+            ),
             invalid,
         )
         self.assertFalse(
@@ -1142,7 +1225,8 @@ class DelegationCustodyTests(unittest.TestCase):
                 SimpleNamespace(source_intelligence=self.policy), self.root
             )
         self.assertEqual(
-            raised.exception.code, "project.layout.source_intelligence_delegation_invalid"
+            raised.exception.code,
+            "project.layout.source_intelligence_delegation_invalid",
         )
 
 
@@ -1157,7 +1241,9 @@ class PublicPlanTests(_SourceIntelligence):
         plan = value["result"]["layout"]
         (row,) = [r for r in plan["steps"] if r["owner"] == si.OWNER]
         (effect,) = row["effects"]
-        self.assertEqual((effect["kind"], effect["path"]), ("source-index", "litai/codegraph.db"))
+        self.assertEqual(
+            (effect["kind"], effect["path"]), ("source-index", "litai/codegraph.db")
+        )
         self.assertNotIn(
             "project.layout.source_intelligence_unbound",
             [b["code"] for b in plan["blockers"]],
@@ -1175,14 +1261,21 @@ class ProtectedRunnerTests(unittest.TestCase):
     CASES = (
         "RequiredJourneyTests.test_required_init_is_part_of_the_one_reviewed_update",
         "RequiredJourneyTests.test_required_sync_replaces_the_moved_index_exactly_once",
-        "RequiredJourneyTests.test_apply_binding_requires_the_issued_plan_and_bound_step_plan",
-        "RequiredRollbackTests.test_injected_failure_after_publication_restores_the_exact_pre_image",
-        "RequiredRollbackTests.test_live_source_change_during_the_build_refuses_before_publication",
-        "LinearizationTests.test_path_write_after_publication_is_unauthentic_and_compensated",
-        "OutputPointTests.test_stage_swapped_at_the_output_point_refuses_and_preserves_both",
-        "OutputPointTests.test_foreign_database_swapped_at_the_output_point_is_never_written",
+        "RequiredJourneyTests.test_apply_binding_requires_the_issued_plan_a"
+        "nd_bound_step_plan",
+        "RequiredRollbackTests.test_injected_failure_after_publication_rest"
+        "ores_the_exact_pre_image",
+        "RequiredRollbackTests.test_live_source_change_during_the_build_ref"
+        "uses_before_publication",
+        "LinearizationTests.test_path_write_after_publication_is_unauthenti"
+        "c_and_compensated",
+        "OutputPointTests.test_stage_swapped_at_the_output_point_refuses_an"
+        "d_preserves_both",
+        "OutputPointTests.test_foreign_database_swapped_at_the_output_point"
+        "_is_never_written",
         "DeadlinePlumbingTests.test_the_same_original_deadline_reaches_every_site",
-        "DeadlinePlumbingTests.test_expiry_during_the_applied_binding_is_typed_with_no_later_effect",
+        "DeadlinePlumbingTests.test_expiry_during_the_applied_binding_is_ty"
+        "ped_with_no_later_effect",
     )
 
     @unittest.skipUnless(_REAL_CHAIN, "the configured CodeGraph chain on Linux aarch64")
@@ -1192,11 +1285,18 @@ class ProtectedRunnerTests(unittest.TestCase):
                 from tests.critical.c2_protected_runner import run_bound_to_parent
 
                 done = run_bound_to_parent(
-                    [sys.executable, "-m", "tests.critical.c2_protected_runner", f"{__name__}.{case}"],
+                    [
+                        sys.executable,
+                        "-m",
+                        "tests.critical.c2_protected_runner",
+                        f"{__name__}.{case}",
+                    ],
                     timeout=900,
                 )
                 sys.stderr.write(f"--- {case}\n" + done.stderr[-3000:])
-                self.assertIn("PROTECTED-WITNESS true", done.stdout, done.stdout[-1000:])
+                self.assertIn(
+                    "PROTECTED-WITNESS true", done.stdout, done.stdout[-1000:]
+                )
                 self.assertIn(
                     f"CASE {__name__}.{case} RAN 1 FAILURES 0 ERRORS 0 SKIPPED 0",
                     done.stdout,

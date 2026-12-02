@@ -42,7 +42,9 @@ COOKIE = 0x0123456789ABCDEF
 AARCH64_F1_ZERO = "a6ea4137311757967e132be6f56d275e77997809a74b6f0d20ade9f47620f97b"
 AARCH64_F1_COOKIE = "641e4b66f6052c4585001e5f6a65ca5c88179fb537b4f2f5cf6b39c0f4f1d436"
 AARCH64_F2 = "c77d8cd1c4b70cca2f52fde720332587c96b6ade4fe36bb26b4e3089846183cd"
-AARCH64_POLICY = "sha256:f94c3910a539c207511bc54fe2c9ef6b99d42ba86e177a8f7897d3d22f19581f"
+AARCH64_POLICY = (
+    "sha256:f94c3910a539c207511bc54fe2c9ef6b99d42ba86e177a8f7897d3d22f19581f"
+)
 
 
 def run_bpf(program: bytes, data: bytes) -> int:
@@ -76,19 +78,33 @@ def expected(profile, name, args):
     n = profile.syscalls
     if name in sb.KERNEL_ALLOWED + profile.kernel_allowed_extra + sb.STAGE_ONLY:
         return sb.RET_ALLOW
-    if name in sb.REFUSED_EPERM + profile.refused_eperm_extra or n[name] in profile.xattr_numbers:
+    if (
+        name in sb.REFUSED_EPERM + profile.refused_eperm_extra
+        or n[name] in profile.xattr_numbers
+    ):
         return sb.RET_ERRNO | errno.EPERM
     if name in sb.REFUSED_ENOSYS + profile.refused_enosys_extra:
         return sb.RET_ERRNO | errno.ENOSYS
     if name in sb.SIGNAL_CHECKED:
         return sb.RET_TRACE | n[name]
     if name == "clone":
-        return sb.RET_ALLOW if a[0] == sb.THREAD_CLONE_FLAGS else sb.RET_ERRNO | errno.EPERM
+        return (
+            sb.RET_ALLOW
+            if a[0] == sb.THREAD_CLONE_FLAGS
+            else sb.RET_ERRNO | errno.EPERM
+        )
     checked = {
-        "ioctl": (1, sb.IOCTL_ALLOWED, errno.ENOTTY), "fcntl": (1, sb.FCNTL_ALLOWED, errno.EINVAL),
-        "prctl": (0, sb.PRCTL_ALLOWED, errno.EPERM), "socketpair": (0, (1,), errno.EPERM),
+        "ioctl": (1, sb.IOCTL_ALLOWED, errno.ENOTTY),
+        "fcntl": (1, sb.FCNTL_ALLOWED, errno.EINVAL),
+        "prctl": (0, sb.PRCTL_ALLOWED, errno.EPERM),
+        "socketpair": (0, (1,), errno.EPERM),
     }
-    checked.update({row[0]: ((row[1] - 16) // 8, row[2], row[3]) for row in profile.argument_checked_extra})
+    checked.update(
+        {
+            row[0]: ((row[1] - 16) // 8, row[2], row[3])
+            for row in profile.argument_checked_extra
+        }
+    )
     if name in checked:
         index, allowed, denial = checked[name]
         return sb.RET_ALLOW if a[index] in allowed else sb.RET_ERRNO | denial
@@ -111,7 +127,9 @@ class X86PolicyTests(unittest.TestCase):
 
     def test_aarch64_policy_bytes_are_unchanged_by_the_profile_refactor(self):
         self.assertEqual(hashlib.sha256(sb.compile_f1(0)).hexdigest(), AARCH64_F1_ZERO)
-        self.assertEqual(hashlib.sha256(sb.compile_f1(COOKIE)).hexdigest(), AARCH64_F1_COOKIE)
+        self.assertEqual(
+            hashlib.sha256(sb.compile_f1(COOKIE)).hexdigest(), AARCH64_F1_COOKIE
+        )
         self.assertEqual(hashlib.sha256(sb.compile_f2()).hexdigest(), AARCH64_F2)
         self.assertEqual(sb.policy_identity(), AARCH64_POLICY)
         self.assertNotEqual(sb.policy_identity(X), AARCH64_POLICY)
@@ -119,9 +137,18 @@ class X86PolicyTests(unittest.TestCase):
     def test_every_x86_64_name_and_argument_variant_matches_the_model(self):
         program = sb.compile_f1(COOKIE, X)
         variants = (
-            [0] * 6, [sb.THREAD_CLONE_FLAGS], [0x4000000], [0, 0, 0, 0, 0, COOKIE],
-            [3, 0, 0, 0, 0, COOKIE], [3, 0x5421], [0, 15], [arch.ARCH_SET_FS],
-            [arch.ARCH_GET_FS], [0x1001], [7, 1030], [2**64 - 1] * 6,
+            [0] * 6,
+            [sb.THREAD_CLONE_FLAGS],
+            [0x4000000],
+            [0, 0, 0, 0, 0, COOKIE],
+            [3, 0, 0, 0, 0, COOKIE],
+            [3, 0x5421],
+            [0, 15],
+            [arch.ARCH_SET_FS],
+            [arch.ARCH_GET_FS],
+            [0x1001],
+            [7, 1030],
+            [2**64 - 1] * 6,
         )
         mismatches, rows = [], 0
         for name, number in X.syscalls.items():
@@ -143,13 +170,23 @@ class X86PolicyTests(unittest.TestCase):
     def test_x32_and_foreign_architectures_are_killed(self):
         program = sb.compile_f1(COOKIE, X)
         read = X.syscalls["read"]
-        self.assertEqual(run_bpf(program, seccomp_data(X.audit_arch, arch.X32_SYSCALL_BIT | read)), sb.RET_KILL_PROCESS)
-        self.assertEqual(run_bpf(program, seccomp_data(X.audit_arch, 0x7FFFFFFF)), sb.RET_KILL_PROCESS)
+        self.assertEqual(
+            run_bpf(program, seccomp_data(X.audit_arch, arch.X32_SYSCALL_BIT | read)),
+            sb.RET_KILL_PROCESS,
+        )
+        self.assertEqual(
+            run_bpf(program, seccomp_data(X.audit_arch, 0x7FFFFFFF)),
+            sb.RET_KILL_PROCESS,
+        )
         for foreign in (arch.AUDIT_ARCH_AARCH64, 0x40000003):  # aarch64, i386
-            self.assertEqual(run_bpf(program, seccomp_data(foreign, read)), sb.RET_KILL_PROCESS)
+            self.assertEqual(
+                run_bpf(program, seccomp_data(foreign, read)), sb.RET_KILL_PROCESS
+            )
         # and the aarch64 program kills x86_64
         self.assertEqual(
-            run_bpf(sb.compile_f1(COOKIE), seccomp_data(X.audit_arch, A.syscalls["read"])),
+            run_bpf(
+                sb.compile_f1(COOKIE), seccomp_data(X.audit_arch, A.syscalls["read"])
+            ),
             sb.RET_KILL_PROCESS,
         )
 
@@ -157,9 +194,14 @@ class X86PolicyTests(unittest.TestCase):
         program = sb.compile_f1(COOKIE, X)
         for name in X.legacy_served:
             number = X.syscalls[name]
-            self.assertEqual(run_bpf(program, seccomp_data(X.audit_arch, number)), sb.RET_TRACE | number)
             self.assertEqual(
-                run_bpf(program, seccomp_data(X.audit_arch, number, [0, 0, 0, 0, 0, COOKIE])),
+                run_bpf(program, seccomp_data(X.audit_arch, number)),
+                sb.RET_TRACE | number,
+            )
+            self.assertEqual(
+                run_bpf(
+                    program, seccomp_data(X.audit_arch, number, [0, 0, 0, 0, 0, COOKIE])
+                ),
                 sb.RET_USER_NOTIF,
             )
             self.assertNotIn(name, sb.KERNEL_ALLOWED + X.kernel_allowed_extra)
@@ -168,11 +210,17 @@ class X86PolicyTests(unittest.TestCase):
         program = sb.compile_f2(X)
         for name in sb.STAGE_ONLY:
             self.assertEqual(
-                run_bpf(program, seccomp_data(X.audit_arch, X.syscalls[name])), sb.RET_ERRNO | errno.EPERM
+                run_bpf(program, seccomp_data(X.audit_arch, X.syscalls[name])),
+                sb.RET_ERRNO | errno.EPERM,
             )
-        self.assertEqual(run_bpf(program, seccomp_data(X.audit_arch, X.syscalls["read"])), sb.RET_ALLOW)
+        self.assertEqual(
+            run_bpf(program, seccomp_data(X.audit_arch, X.syscalls["read"])),
+            sb.RET_ALLOW,
+        )
 
-    @unittest.skipUnless(ctypes.util.find_library("seccomp"), "libseccomp (the P10 reference) is absent")
+    @unittest.skipUnless(
+        ctypes.util.find_library("seccomp"), "libseccomp (the P10 reference) is absent"
+    )
     def test_both_tables_equal_libseccomp(self):
         library = ctypes.CDLL(ctypes.util.find_library("seccomp"))
         resolve = library.seccomp_syscall_resolve_name_arch
@@ -187,10 +235,23 @@ class X86PolicyTests(unittest.TestCase):
             self.assertEqual(wrong, {}, profile.name)
         self.assertEqual(
             X.xattr_numbers,
-            tuple(resolve(X.audit_arch, n.encode()) for n in (
-                "setxattr", "lsetxattr", "fsetxattr", "getxattr", "lgetxattr", "fgetxattr",
-                "listxattr", "llistxattr", "flistxattr", "removexattr", "lremovexattr", "fremovexattr",
-            )),
+            tuple(
+                resolve(X.audit_arch, n.encode())
+                for n in (
+                    "setxattr",
+                    "lsetxattr",
+                    "fsetxattr",
+                    "getxattr",
+                    "lgetxattr",
+                    "fgetxattr",
+                    "listxattr",
+                    "llistxattr",
+                    "flistxattr",
+                    "removexattr",
+                    "lremovexattr",
+                    "fremovexattr",
+                )
+            ),
         )
 
 
@@ -249,10 +310,23 @@ def x86_broker(registers):
     broker.ports = ports
     broker.sticky, broker.pending, broker.deferred = [], {}, []
     broker.tids, broker.busy, broker.leader, broker.cookie = {7}, None, 7, COOKIE
-    broker.counters = {k: 0 for k in (
-        "trace_stops", "copy_out", "copy_in_chunks", "copy_in_bytes", "addfd", "rewrites",
-        "reentries_validated", "deferred", "oracle", "listing_entries", "listing_bytes", "injected",
-    )}
+    broker.counters = {
+        k: 0
+        for k in (
+            "trace_stops",
+            "copy_out",
+            "copy_in_chunks",
+            "copy_in_bytes",
+            "addfd",
+            "rewrites",
+            "reentries_validated",
+            "deferred",
+            "oracle",
+            "listing_entries",
+            "listing_bytes",
+            "injected",
+        )
+    }
     broker.served, broker.refused = {}, {}
     broker.namespace = broker.outputs = None  # the copy-out stage needs neither
     broker.cwd = "/"
@@ -280,7 +354,9 @@ class X86RegisterTests(unittest.TestCase):
         self.assertEqual((X.nr, X.result, X.pc, X.rewind), (15, 10, 16, 2))
         self.assertEqual(X.args, (14, 13, 12, 7, 9, 8))
         self.assertEqual(X.regset_words * 8, 216)
-        self.assertEqual((A.nr, A.result, A.pc, A.rewind, A.regset_words * 8), (8, 0, 32, 4, 272))
+        self.assertEqual(
+            (A.nr, A.result, A.pc, A.rewind, A.regset_words * 8), (8, 0, 32, 4, 272)
+        )
 
     def test_legacy_open_copies_its_path_out_through_x86_argument_registers(self):
         pointer = 0x7FFF0010
@@ -310,14 +386,25 @@ class X86RegisterTests(unittest.TestCase):
         self.assertNotIn(7, broker.pending)
 
     def test_legacy_canonical_views(self):
-        self.assertEqual(X.canonical("open", [1, 2, 3, 0, 0, 0])[:2], ("openat", [arch.AT_FDCWD, 1, 2, 3, 0, 0]))
+        self.assertEqual(
+            X.canonical("open", [1, 2, 3, 0, 0, 0])[:2],
+            ("openat", [arch.AT_FDCWD, 1, 2, 3, 0, 0]),
+        )
         self.assertEqual(
             X.canonical("lstat", [1, 2, 0, 0, 0, 0])[:2],
             ("newfstatat", [arch.AT_FDCWD, 1, 2, arch.AT_SYMLINK_NOFOLLOW, 0, 0]),
         )
-        self.assertEqual(X.canonical("rmdir", [9, 0, 0, 0, 0, 0])[1][2], arch.AT_REMOVEDIR)
-        self.assertEqual(X.canonical("rename", [1, 2, 0, 0, 0, 0])[1], [arch.AT_FDCWD, 1, arch.AT_FDCWD, 2, 0, 0])
-        self.assertEqual(A.canonical("openat", [1, 2, 3, 4, 5, 6]), ("openat", [1, 2, 3, 4, 5, 6], False))
+        self.assertEqual(
+            X.canonical("rmdir", [9, 0, 0, 0, 0, 0])[1][2], arch.AT_REMOVEDIR
+        )
+        self.assertEqual(
+            X.canonical("rename", [1, 2, 0, 0, 0, 0])[1],
+            [arch.AT_FDCWD, 1, arch.AT_FDCWD, 2, 0, 0],
+        )
+        self.assertEqual(
+            A.canonical("openat", [1, 2, 3, 4, 5, 6]),
+            ("openat", [1, 2, 3, 4, 5, 6], False),
+        )
 
     def test_continue_rewinds_two_bytes_and_reloads_rax(self):
         saved = x86_registers(X.syscalls["fstat"], [3, 0x7000], rip=0x401002)
@@ -326,11 +413,20 @@ class X86RegisterTests(unittest.TestCase):
         broker._answer(7, ("continue",))
         rewound = [c for c in ports.calls if c[0] == "set_registers"][-1][2]
         self.assertEqual(rewound[X.pc], 0x401000)
-        self.assertEqual(rewound[X.result], X.syscalls["fstat"])  # the syscall insn reads rax
-        self.assertEqual(broker.pending[7].expect, (X.syscalls["fstat"], tuple(X.arguments(saved)), 0x401002))
+        self.assertEqual(
+            rewound[X.result], X.syscalls["fstat"]
+        )  # the syscall insn reads rax
+        self.assertEqual(
+            broker.pending[7].expect,
+            (X.syscalls["fstat"], tuple(X.arguments(saved)), 0x401002),
+        )
 
     def test_descriptor_answer_puts_the_cookie_in_r9(self):
-        saved = x86_registers(X.syscalls["openat"], [arch.AT_FDCWD & 0xFFFFFFFFFFFFFFFF, 0x7000, 0], rip=0x401002)
+        saved = x86_registers(
+            X.syscalls["openat"],
+            [arch.AT_FDCWD & 0xFFFFFFFFFFFFFFFF, 0x7000, 0],
+            rip=0x401002,
+        )
         broker, ports = self.broker(saved)
         broker.pending[7] = sb._Pending("gen", saved, at="exit")
         broker._answer(7, ("fd", 99, os.O_RDONLY, 0))
@@ -338,7 +434,9 @@ class X86RegisterTests(unittest.TestCase):
         self.assertEqual(rewound[8], COOKIE)  # r9 = args[5]
         self.assertEqual(rewound[X.pc], 0x401000)
         number, arguments, pointer = broker.pending[7].expect
-        self.assertEqual((number, arguments[5], pointer), (X.syscalls["openat"], COOKIE, 0x401002))
+        self.assertEqual(
+            (number, arguments[5], pointer), (X.syscalls["openat"], COOKIE, 0x401002)
+        )
 
     def test_reentry_mismatch_on_orig_rax_is_refused_without_pt_cont(self):
         saved = x86_registers(X.syscalls["fstat"], [3, 0x7000], rip=0x401002)
@@ -346,14 +444,18 @@ class X86RegisterTests(unittest.TestCase):
         observed[X.nr] = X.syscalls["openat"]
         broker, ports = self.broker(observed)
         broker.pending[7] = sb._Pending(
-            "reentry", saved, expect=(saved[X.nr], tuple(X.arguments(saved)), saved[X.pc])
+            "reentry",
+            saved,
+            expect=(saved[X.nr], tuple(X.arguments(saved)), saved[X.pc]),
         )
         broker.busy = 7
         broker._seccomp(7, X.syscalls["openat"])
         self.assertIn(("set_number", 7, -1), ports.calls)
         self.assertIn(("kill",), ports.calls)
         self.assertFalse([c for c in ports.calls if c[0] in ("resume", "step_syscall")])
-        self.assertTrue(any(s.startswith("reentry_mismatch:fstat->openat") for s in broker.sticky))
+        self.assertTrue(
+            any(s.startswith("reentry_mismatch:fstat->openat") for s in broker.sticky)
+        )
 
     def test_reentry_with_a_changed_r9_or_rip_is_refused(self):
         saved = x86_registers(X.syscalls["fstat"], [3, 0x7000], rip=0x401002)
@@ -362,7 +464,9 @@ class X86RegisterTests(unittest.TestCase):
             observed[index] = value
             broker, ports = self.broker(observed)
             broker.pending[7] = sb._Pending(
-                "reentry", saved, expect=(saved[X.nr], tuple(X.arguments(saved)), saved[X.pc])
+                "reentry",
+                saved,
+                expect=(saved[X.nr], tuple(X.arguments(saved)), saved[X.pc]),
             )
             broker._seccomp(7, X.syscalls["fstat"])
             self.assertIn(("kill",), ports.calls)
@@ -374,13 +478,17 @@ class X86RegisterTests(unittest.TestCase):
         saved = x86_registers(X.syscalls["fstat"], [3, 0x7000], rip=0x401002)
         broker, ports = self.broker(list(saved))
         broker.pending[7] = sb._Pending(
-            "reentry", saved, expect=(saved[X.nr], tuple(X.arguments(saved)), saved[X.pc])
+            "reentry",
+            saved,
+            expect=(saved[X.nr], tuple(X.arguments(saved)), saved[X.pc]),
         )
         broker._seccomp(7, X.syscalls["fstat"])
         self.assertEqual(ports.calls, [("resume", 7, 0)])
 
     def test_notification_of_a_foreign_audit_arch_is_refused(self):
-        saved = x86_registers(X.syscalls["openat"], [0, 0x7000, 0, 0, 0, COOKIE], rip=0x401002)
+        saved = x86_registers(
+            X.syscalls["openat"], [0, 0x7000, 0, 0, 0, COOKIE], rip=0x401002
+        )
         broker, ports = self.broker(saved)
         broker.listener = 5
         pending = sb._Pending("fd", saved, descriptor=(0, os.O_RDONLY, 0))
@@ -388,13 +496,24 @@ class X86RegisterTests(unittest.TestCase):
 
         def ioctl(fd, request, payload):
             if request == sb.NOTIF_RECV:
-                raw = struct.pack("<QIIiIQ", 1, 7, 0, X.syscalls["openat"], arch.AUDIT_ARCH_AARCH64, 0x401002)
+                raw = struct.pack(
+                    "<QIIiIQ",
+                    1,
+                    7,
+                    0,
+                    X.syscalls["openat"],
+                    arch.AUDIT_ARCH_AARCH64,
+                    0x401002,
+                )
                 return raw + struct.pack("<6Q", *X.arguments(saved))
             sent.append(request)
             return payload
 
         poller = SimpleNamespace(register=lambda *a: None, poll=lambda *a: [(5, 1)])
-        with patch.object(sb, "_ioctl", ioctl), patch.object(sb.select, "poll", lambda: poller):
+        with (
+            patch.object(sb, "_ioctl", ioctl),
+            patch.object(sb.select, "poll", lambda: poller),
+        ):
             broker._serve_notification(7, pending)
         self.assertIn("notification_mismatch", broker.sticky)
         self.assertNotIn(sb.NOTIF_ADDFD, sent)
@@ -434,8 +553,13 @@ class X86PortsTests(unittest.TestCase):
         ports = Fake(arch=X)
         ports.set_number(7, -1)
         self.assertEqual(state[X.nr], 0xFFFFFFFFFFFFFFFF)
-        self.assertEqual([v for i, v in enumerate(state) if i != X.nr], [v for i, v in enumerate(range(100, 127)) if i != X.nr])
-        self.assertNotIn(arch.NT_ARM_SYSTEM_CALL, [address for _r, address in Fake.requests])
+        self.assertEqual(
+            [v for i, v in enumerate(state) if i != X.nr],
+            [v for i, v in enumerate(range(100, 127)) if i != X.nr],
+        )
+        self.assertNotIn(
+            arch.NT_ARM_SYSTEM_CALL, [address for _r, address in Fake.requests]
+        )
         with self.assertRaises(ValueError):
             ports.set_registers(7, [0] * A.regset_words)
 
@@ -445,8 +569,16 @@ class X86GatingTests(unittest.TestCase):
 
     def test_require_support_refuses_unqualified_x86_64_before_any_probe(self):
         forks = []
-        with patch.object(sb.platform, "machine", lambda: "x86_64"), patch.object(sb.sys, "platform", "linux"), patch.object(
-            sb.os, "fork", lambda: forks.append(1) or (_ for _ in ()).throw(AssertionError("forked"))
+        with (
+            patch.object(sb.platform, "machine", lambda: "x86_64"),
+            patch.object(sb.sys, "platform", "linux"),
+            patch.object(
+                sb.os,
+                "fork",
+                lambda: (
+                    forks.append(1) or (_ for _ in ()).throw(AssertionError("forked"))
+                ),
+            ),
         ):
             with self.assertRaises(ProjectSourceIntelligenceError) as raised:
                 sb.require_support(sb.Deadline(30))
@@ -458,18 +590,24 @@ class X86GatingTests(unittest.TestCase):
     def test_an_unqualified_profile_never_launches(self):
         broker = sb.Broker.__new__(sb.Broker)
         broker.arch, broker.deadline = X, sb.Deadline(30)
-        with patch.object(sb.os, "fork", lambda: (_ for _ in ()).throw(AssertionError("forked"))):
+        with patch.object(
+            sb.os, "fork", lambda: (_ for _ in ()).throw(AssertionError("forked"))
+        ):
             with self.assertRaises(ProjectSourceIntelligenceError) as raised:
                 broker.launch()
         self.assertEqual(raised.exception.code, sb.UNAVAILABLE)
 
     def test_protected_owner_x86_64_entry_is_implemented_but_refuses(self):
         calls = []
-        with patch.object(po.platform, "machine", lambda: "x86_64"), patch.object(po.sys, "platform", "linux"), patch.object(
-            po, "_ENTRY_SEEN", False
-        ), patch.object(po, "_WITNESS", None), patch.dict(os.environ, {}, clear=False), patch.object(
-            po, "_libc", lambda: calls.append("libc")
-        ), patch.object(po, "_ENTRY_FAILURE", None):
+        with (
+            patch.object(po.platform, "machine", lambda: "x86_64"),
+            patch.object(po.sys, "platform", "linux"),
+            patch.object(po, "_ENTRY_SEEN", False),
+            patch.object(po, "_WITNESS", None),
+            patch.dict(os.environ, {}, clear=False),
+            patch.object(po, "_libc", lambda: calls.append("libc")),
+            patch.object(po, "_ENTRY_FAILURE", None),
+        ):
             os.environ.pop(po.ENVIRONMENT, None)
             po.reexec_protected([])
             failure = po._ENTRY_FAILURE
@@ -495,14 +633,43 @@ def elf(machine, interpreter=None, needed=()):
     base = 64 + 56 * headers
     interp_at, strings_at = base, base + len(interp)
     dynamic_at = (strings_at + len(strings) + 7) & ~7
-    dynamic = b"".join(struct.pack("<qQ", 1, o) for o in offsets) + struct.pack("<qQ", 5, strings_at) + struct.pack("<qQ", 0, 0)
+    dynamic = (
+        b"".join(struct.pack("<qQ", 1, o) for o in offsets)
+        + struct.pack("<qQ", 5, strings_at)
+        + struct.pack("<qQ", 0, 0)
+    )
     total = dynamic_at + len(dynamic)
-    header = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9) + struct.pack(
-        "<HHIQQQIHHHHHH", 3, machine, 1, 0, 64, 0, 0, 64, 56, headers, 64, 0, 0
+    header = (
+        b"\x7fELF"
+        + bytes([2, 1, 1])
+        + bytes(9)
+        + struct.pack(
+            "<HHIQQQIHHHHHH", 3, machine, 1, 0, 64, 0, 0, 64, 56, headers, 64, 0, 0
+        )
     )
     programs = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, total, total, 0x1000)
-    programs += struct.pack("<IIQQQQQQ", 3 if interp else 6, 4, interp_at, interp_at, interp_at, len(interp), len(interp), 1)
-    programs += struct.pack("<IIQQQQQQ", 2, 6, dynamic_at, dynamic_at, dynamic_at, len(dynamic), len(dynamic), 8)
+    programs += struct.pack(
+        "<IIQQQQQQ",
+        3 if interp else 6,
+        4,
+        interp_at,
+        interp_at,
+        interp_at,
+        len(interp),
+        len(interp),
+        1,
+    )
+    programs += struct.pack(
+        "<IIQQQQQQ",
+        2,
+        6,
+        dynamic_at,
+        dynamic_at,
+        dynamic_at,
+        len(dynamic),
+        len(dynamic),
+        8,
+    )
     body = header + programs + interp + strings
     return body + bytes(dynamic_at - len(body)) + dynamic
 
@@ -530,54 +697,88 @@ class X86BindingTests(unittest.TestCase):
 
     def test_elf_machine_check_refuses_a_foreign_image(self):
         image = self.base / "node"
-        image.write_bytes(elf(arch.EM_X86_64, "/lib64/ld-linux-x86-64.so.2", ["libc.so.6"]))
+        image.write_bytes(
+            elf(arch.EM_X86_64, "/lib64/ld-linux-x86-64.so.2", ["libc.so.6"])
+        )
         parsed = binding._elf(str(image), arch.EM_X86_64)
-        self.assertEqual(parsed, {"interpreter": "/lib64/ld-linux-x86-64.so.2", "needed": ["libc.so.6"]})
+        self.assertEqual(
+            parsed,
+            {"interpreter": "/lib64/ld-linux-x86-64.so.2", "needed": ["libc.so.6"]},
+        )
         with self.assertRaises(ProjectSourceIntelligenceError) as raised:
             binding._elf(str(image), arch.EM_AARCH64)
         self.assertEqual(raised.exception.code, binding.SHAPE)
 
     def test_ld_cache_selects_only_the_profile_flags(self):
         cache = self.base / "ld.so.cache"
-        cache.write_bytes(ld_cache([
-            (A.ld_cache_flags, "libc.so.6", "/lib/aarch64-linux-gnu/libc.so.6"),
-            (X.ld_cache_flags, "libc.so.6", "/lib/x86_64-linux-gnu/libc.so.6"),
-            (0x0003, "libc.so.6", "/lib/i386/libc.so.6"),
-        ]))
-        self.assertEqual(binding._ld_cache(str(cache), X.ld_cache_flags), {"libc.so.6": "/lib/x86_64-linux-gnu/libc.so.6"})
-        self.assertEqual(binding._ld_cache(str(cache), A.ld_cache_flags), {"libc.so.6": "/lib/aarch64-linux-gnu/libc.so.6"})
+        cache.write_bytes(
+            ld_cache(
+                [
+                    (A.ld_cache_flags, "libc.so.6", "/lib/aarch64-linux-gnu/libc.so.6"),
+                    (X.ld_cache_flags, "libc.so.6", "/lib/x86_64-linux-gnu/libc.so.6"),
+                    (0x0003, "libc.so.6", "/lib/i386/libc.so.6"),
+                ]
+            )
+        )
+        self.assertEqual(
+            binding._ld_cache(str(cache), X.ld_cache_flags),
+            {"libc.so.6": "/lib/x86_64-linux-gnu/libc.so.6"},
+        )
+        self.assertEqual(
+            binding._ld_cache(str(cache), A.ld_cache_flags),
+            {"libc.so.6": "/lib/aarch64-linux-gnu/libc.so.6"},
+        )
         broken = self.base / "broken"
-        broken.write_bytes(b"glibc-ld.so.cache1.1" + struct.pack("<I", 1000) + bytes(24))
+        broken.write_bytes(
+            b"glibc-ld.so.cache1.1" + struct.pack("<I", 1000) + bytes(24)
+        )
         with self.assertRaises(ProjectSourceIntelligenceError):
             binding._ld_cache(str(broken), X.ld_cache_flags)
 
     def test_a_profile_without_a_reviewed_row_refuses_unreviewed_before_any_read(self):
         reads = []
-        aarch64_only = {key: row for key, row in binding.REVIEWED_SHAPES.items() if key[0] == "aarch64"}
-        with patch.dict(binding.REVIEWED_SHAPES, aarch64_only, clear=True), patch.object(
-            binding, "read_finite", lambda *a, **k: reads.append(a)
-        ), patch.object(binding.shutil, "which", lambda *a, **k: reads.append(a)):
+        aarch64_only = {
+            key: row
+            for key, row in binding.REVIEWED_SHAPES.items()
+            if key[0] == "aarch64"
+        }
+        with (
+            patch.dict(binding.REVIEWED_SHAPES, aarch64_only, clear=True),
+            patch.object(binding, "read_finite", lambda *a, **k: reads.append(a)),
+            patch.object(binding.shutil, "which", lambda *a, **k: reads.append(a)),
+        ):
             with self.assertRaises(ProjectSourceIntelligenceError) as raised:
-                binding.derive_case_c("codegraph", machine="x86_64", deadline=sb.Deadline(30))
+                binding.derive_case_c(
+                    "codegraph", machine="x86_64", deadline=sb.Deadline(30)
+                )
         self.assertEqual(raised.exception.code, binding.PROFILE_UNREVIEWED)
         self.assertEqual(reads, [])
 
     def test_the_reviewed_x86_64_row_is_the_anchored_review(self):
         row = binding.REVIEWED_SHAPES[("x86_64", "1.6.2")]
         arm = binding.REVIEWED_SHAPES[("aarch64", "1.6.2")]
-        self.assertEqual(binding.PACKAGES["x86_64"], "@colbymchenry/codegraph-linux-x64")
+        self.assertEqual(
+            binding.PACKAGES["x86_64"], "@colbymchenry/codegraph-linux-x64"
+        )
         self.assertEqual(row["launcher"], arm["launcher"])  # byte-identical launcher
-        self.assertEqual(row["shim"], arm["shim"])  # the arch-independent installed shim
+        self.assertEqual(
+            row["shim"], arm["shim"]
+        )  # the arch-independent installed shim
         self.assertEqual(row["interpreter"], "/lib64/ld-linux-x86-64.so.2")
         self.assertEqual(set(binding.BUNDLE_PINS) - set(row), set())
-        self.assertEqual(set(binding.BUNDLE_PINS) & set(arm), set())  # aarch64 row unchanged
+        self.assertEqual(
+            set(binding.BUNDLE_PINS) & set(arm), set()
+        )  # aarch64 row unchanged
         anchor = binding.ACQUISITION_ANCHORS[("x86_64", "1.6.2")]
         self.assertEqual(anchor["shasum"], "7fca3d49db06571846ca98bca778c4ee6e83553c")
         self.assertTrue(anchor["integrity"].startswith("sha512-DJWizz1q"))
         self.assertFalse(arch.X86_64.qualified)  # bound and reviewed is NOT qualified
 
     def test_an_unqualified_profile_blocks_planning_without_binding(self):
-        with patch.object(sb.platform, "machine", lambda: "x86_64"), patch.object(sb.sys, "platform", "linux"):
+        with (
+            patch.object(sb.platform, "machine", lambda: "x86_64"),
+            patch.object(sb.sys, "platform", "linux"),
+        ):
             with self.assertRaises(ProjectSourceIntelligenceError) as raised:
                 sb.require_qualified_profile()
         self.assertEqual(raised.exception.code, sb.UNAVAILABLE)
@@ -587,33 +788,62 @@ class X86BindingTests(unittest.TestCase):
         """A SYNTHETIC installed x86_64 CodeGraph tree (never real bytes)."""
         prefix = self.base / "prefix"
         installed = prefix / "lib" / "node_modules" / "@colbymchenry" / "codegraph"
-        platform_dir = installed / "node_modules" / "@colbymchenry" / "codegraph-linux-x64"
+        platform_dir = (
+            installed / "node_modules" / "@colbymchenry" / "codegraph-linux-x64"
+        )
         (platform_dir / "bin").mkdir(parents=True)
         (platform_dir / "lib" / "kernel").mkdir(parents=True)
         (platform_dir / "lib" / "dist" / "bin").mkdir(parents=True)
         shim = installed / "npm-shim.js"
         shim.write_text("#!/usr/bin/env node\n// SYNTHETIC test shim\n")
-        (installed / "package.json").write_text(json.dumps({
-            "name": "@colbymchenry/codegraph", "version": "9.9.9-synthetic", "bin": {"codegraph": "npm-shim.js"},
-            "optionalDependencies": {"@colbymchenry/codegraph-linux-x64": "9.9.9-synthetic"},
-        }))
+        (installed / "package.json").write_text(
+            json.dumps(
+                {
+                    "name": "@colbymchenry/codegraph",
+                    "version": "9.9.9-synthetic",
+                    "bin": {"codegraph": "npm-shim.js"},
+                    "optionalDependencies": {
+                        "@colbymchenry/codegraph-linux-x64": "9.9.9-synthetic"
+                    },
+                }
+            )
+        )
         launcher = platform_dir / "bin" / "codegraph"
-        launcher.write_text("#!/bin/sh\n" + "\n".join(binding.LAUNCHER_ASSIGNMENTS) + "\n" + binding.LAUNCHER_EXEC + "\n")
-        keys = {"cpu": ["x64"], "description": "s", "files": ["*"], "license": "MIT",
-                "name": "@colbymchenry/codegraph-linux-x64", "os": ["linux"], "repository": "r",
-                "version": "9.9.9-synthetic"}
+        launcher.write_text(
+            "#!/bin/sh\n"
+            + "\n".join(binding.LAUNCHER_ASSIGNMENTS)
+            + "\n"
+            + binding.LAUNCHER_EXEC
+            + "\n"
+        )
+        keys = {
+            "cpu": ["x64"],
+            "description": "s",
+            "files": ["*"],
+            "license": "MIT",
+            "name": "@colbymchenry/codegraph-linux-x64",
+            "os": ["linux"],
+            "repository": "r",
+            "version": "9.9.9-synthetic",
+        }
         (platform_dir / "package.json").write_text(json.dumps(keys))
         loader = self.base / "ld-linux-x86-64.so.2"
         loader.write_bytes(elf(arch.EM_X86_64))
         library = self.base / "libsynthetic.so.1"
         library.write_bytes(elf(arch.EM_X86_64))
-        (platform_dir / "node").write_bytes(elf(arch.EM_X86_64, str(loader), ["libsynthetic.so.1"]))
+        (platform_dir / "node").write_bytes(
+            elf(arch.EM_X86_64, str(loader), ["libsynthetic.so.1"])
+        )
         (platform_dir / "lib" / "kernel" / "codegraph-kernel.node").write_bytes(
             elf(arch.EM_X86_64, None, ["libsynthetic.so.1"])
         )
-        (platform_dir / "lib" / "dist" / "bin" / "codegraph.js").write_text("// synthetic\n")
+        (platform_dir / "lib" / "dist" / "bin" / "codegraph.js").write_text(
+            "// synthetic\n"
+        )
         cache = self.base / "ld.so.cache"
-        cache.write_bytes(ld_cache([(X.ld_cache_flags, "libsynthetic.so.1", str(library))]))
+        cache.write_bytes(
+            ld_cache([(X.ld_cache_flags, "libsynthetic.so.1", str(library))])
+        )
         bindir = self.base / "bin"
         bindir.mkdir()
         (bindir / "codegraph").symlink_to(shim)
@@ -626,7 +856,10 @@ class X86BindingTests(unittest.TestCase):
             "launcher": "sha256:" + hashlib.sha256(launcher.read_bytes()).hexdigest(),
         }
         if pins:
-            digest = lambda path: "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+
+            def digest(path):
+                return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+
             lib = platform_dir / "lib"
             row.update(
                 platform_package=digest(platform_dir / "package.json"),
@@ -634,7 +867,9 @@ class X86BindingTests(unittest.TestCase):
                 addon=digest(lib / "kernel" / "codegraph-kernel.node"),
                 interpreter=str(loader),
                 lib_tree=binding.lib_tree_digest(
-                    (p.relative_to(lib).as_posix(), digest(p)) for p in lib.rglob("*") if p.is_file()
+                    (p.relative_to(lib).as_posix(), digest(p))
+                    for p in lib.rglob("*")
+                    if p.is_file()
                 ),
             )
         self.platform_dir = platform_dir
@@ -642,10 +877,16 @@ class X86BindingTests(unittest.TestCase):
 
     def test_a_synthetic_reviewed_x86_64_row_binds_the_whole_chain(self):
         bindir, cache, loader, library, row = self.bundle()
-        with patch.dict(binding.REVIEWED_SHAPES, {("x86_64", "9.9.9-synthetic"): row}), patch.object(
-            binding, "LD_CACHE_HOST", str(cache)
+        with (
+            patch.dict(binding.REVIEWED_SHAPES, {("x86_64", "9.9.9-synthetic"): row}),
+            patch.object(binding, "LD_CACHE_HOST", str(cache)),
         ):
-            bound = binding.derive_case_c("codegraph", search_path=str(bindir), machine="x86_64", deadline=sb.Deadline(30))
+            bound = binding.derive_case_c(
+                "codegraph",
+                search_path=str(bindir),
+                machine="x86_64",
+                deadline=sb.Deadline(30),
+            )
         self.assertEqual(bound.loader.host, str(loader))
         self.assertEqual(bound.loader.mode, 0o100)
         keys = {item.key for item in bound.files}
@@ -658,33 +899,58 @@ class X86BindingTests(unittest.TestCase):
     def test_a_synthetic_x86_64_row_refuses_an_aarch64_library_in_the_closure(self):
         bindir, cache, _loader, library, row = self.bundle()
         library.write_bytes(elf(arch.EM_AARCH64))
-        with patch.dict(binding.REVIEWED_SHAPES, {("x86_64", "9.9.9-synthetic"): row}), patch.object(
-            binding, "LD_CACHE_HOST", str(cache)
+        with (
+            patch.dict(binding.REVIEWED_SHAPES, {("x86_64", "9.9.9-synthetic"): row}),
+            patch.object(binding, "LD_CACHE_HOST", str(cache)),
         ):
             with self.assertRaises(ProjectSourceIntelligenceError) as raised:
-                binding.derive_case_c("codegraph", search_path=str(bindir), machine="x86_64", deadline=sb.Deadline(30))
+                binding.derive_case_c(
+                    "codegraph",
+                    search_path=str(bindir),
+                    machine="x86_64",
+                    deadline=sb.Deadline(30),
+                )
         self.assertEqual(raised.exception.code, binding.SHAPE)
 
     def test_a_synthetic_x86_64_row_refuses_an_aarch64_cache_entry(self):
         bindir, cache, _loader, library, row = self.bundle()
-        cache.write_bytes(ld_cache([(A.ld_cache_flags, "libsynthetic.so.1", str(library))]))
-        with patch.dict(binding.REVIEWED_SHAPES, {("x86_64", "9.9.9-synthetic"): row}), patch.object(
-            binding, "LD_CACHE_HOST", str(cache)
+        cache.write_bytes(
+            ld_cache([(A.ld_cache_flags, "libsynthetic.so.1", str(library))])
+        )
+        with (
+            patch.dict(binding.REVIEWED_SHAPES, {("x86_64", "9.9.9-synthetic"): row}),
+            patch.object(binding, "LD_CACHE_HOST", str(cache)),
         ):
             with self.assertRaises(ProjectSourceIntelligenceError) as raised:
-                binding.derive_case_c("codegraph", search_path=str(bindir), machine="x86_64", deadline=sb.Deadline(30))
+                binding.derive_case_c(
+                    "codegraph",
+                    search_path=str(bindir),
+                    machine="x86_64",
+                    deadline=sb.Deadline(30),
+                )
         self.assertIn("not resolvable through ld.so.cache", raised.exception.message)
 
     def derive_synthetic(self, bindir, cache, row, machine="x86_64"):
-        with patch.dict(binding.REVIEWED_SHAPES, {(machine, "9.9.9-synthetic"): row}), patch.object(
-            binding, "LD_CACHE_HOST", str(cache)
+        with (
+            patch.dict(binding.REVIEWED_SHAPES, {(machine, "9.9.9-synthetic"): row}),
+            patch.object(binding, "LD_CACHE_HOST", str(cache)),
         ):
-            return binding.derive_case_c("codegraph", search_path=str(bindir), machine=machine, deadline=sb.Deadline(30))
+            return binding.derive_case_c(
+                "codegraph",
+                search_path=str(bindir),
+                machine=machine,
+                deadline=sb.Deadline(30),
+            )
 
     def test_every_whole_bundle_pin_refuses_a_one_byte_change(self):
         bindir, cache, _loader, _library, row = self.bundle(pins=True)
         self.derive_synthetic(bindir, cache, row)  # the pinned synthetic bundle binds
-        for relative in ("node", "lib/kernel/codegraph-kernel.node", "lib/dist/bin/codegraph.js", "package.json"):
+        for relative in (
+            "node",
+            "lib/kernel/codegraph-kernel.node",
+            "lib/dist/bin/codegraph.js",
+            "package.json",
+        ):
             with self.subTest(member=relative):
                 path = self.platform_dir / relative
                 original = path.read_bytes()
@@ -714,7 +980,9 @@ class X86BindingTests(unittest.TestCase):
         (arm_dir / "package.json").write_text(json.dumps(meta))
         installed = arm_dir.parent.parent.parent
         package = json.loads((installed / "package.json").read_text())
-        package["optionalDependencies"] = {"@colbymchenry/codegraph-linux-arm64": "9.9.9-synthetic"}
+        package["optionalDependencies"] = {
+            "@colbymchenry/codegraph-linux-arm64": "9.9.9-synthetic"
+        }
         (installed / "package.json").write_text(json.dumps(package))
         with self.assertRaises(ProjectSourceIntelligenceError) as raised:
             self.derive_synthetic(bindir, cache, row, machine="aarch64")
@@ -724,7 +992,9 @@ class X86BindingTests(unittest.TestCase):
     def test_protected_owner_interpreter_machine_check(self):
         image = self.base / "python"
         image.write_bytes(elf(arch.EM_X86_64, "/lib64/ld-linux-x86-64.so.2"))
-        self.assertEqual(po.interpreter_of(str(image), "x86_64"), "/lib64/ld-linux-x86-64.so.2")
+        self.assertEqual(
+            po.interpreter_of(str(image), "x86_64"), "/lib64/ld-linux-x86-64.so.2"
+        )
         self.assertIsNone(po.interpreter_of(str(image), "aarch64"))
 
 
@@ -733,8 +1003,11 @@ _INSTALLED_SHIM = "/usr/local/lib/node_modules/@colbymchenry/codegraph"
 
 
 @unittest.skipUnless(
-    _REVIEWED_TARBALL and os.path.isfile(_REVIEWED_TARBALL) and os.path.isdir(_INSTALLED_SHIM),
-    "C2_X86_REVIEWED_TARBALL (the published linux-x64 1.6.2 tarball) and the installed shim",
+    _REVIEWED_TARBALL
+    and os.path.isfile(_REVIEWED_TARBALL)
+    and os.path.isdir(_INSTALLED_SHIM),
+    "C2_X86_REVIEWED_TARBALL (the published linux-x64 1.6.2 tarball) and th"
+    "e installed shim",
 )
 class X86ReviewedBytesTests(unittest.TestCase):
     """The REVIEWED x86_64 1.6.2 row against the REAL published bytes. Members
@@ -751,28 +1024,48 @@ class X86ReviewedBytesTests(unittest.TestCase):
         anchor = binding.ACQUISITION_ANCHORS[("x86_64", "1.6.2")]
         import base64
 
-        assert "sha512-" + base64.b64encode(hashlib.sha512(raw).digest()).decode() == anchor["integrity"]
+        assert (
+            "sha512-" + base64.b64encode(hashlib.sha512(raw).digest()).decode()
+            == anchor["integrity"]
+        )
         cls.base = Path(tempfile.mkdtemp(prefix="c2-x86-reviewed-"))
-        prefix = cls.base / "prefix" / "lib" / "node_modules" / "@colbymchenry" / "codegraph"
+        prefix = (
+            cls.base / "prefix" / "lib" / "node_modules" / "@colbymchenry" / "codegraph"
+        )
         prefix.mkdir(parents=True)
         for name in ("npm-shim.js", "package.json"):
             shutil.copyfile(os.path.join(_INSTALLED_SHIM, name), prefix / name)
-        cls.platform_dir = prefix / "node_modules" / "@colbymchenry" / "codegraph-linux-x64"
+        cls.platform_dir = (
+            prefix / "node_modules" / "@colbymchenry" / "codegraph-linux-x64"
+        )
         with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
             for member in archive.getmembers():
                 if not member.isfile():
                     continue
                 relative = Path(member.name)
-                if relative.parts[0] != "package" or ".." in relative.parts or relative.is_absolute():
+                if (
+                    relative.parts[0] != "package"
+                    or ".." in relative.parts
+                    or relative.is_absolute()
+                ):
                     raise AssertionError(f"unexpected member {member.name}")
                 target = cls.platform_dir.joinpath(*relative.parts[1:])
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(archive.extractfile(member).read())
-                os.chmod(target, 0o755 if target.name in ("node", "codegraph") else 0o644)
+                os.chmod(
+                    target, 0o755 if target.name in ("node", "codegraph") else 0o644
+                )
         cls.loader = cls.base / "ld-linux-x86-64.so.2"
         cls.loader.write_bytes(elf(arch.EM_X86_64))
         entries = []
-        for soname in ("libdl.so.2", "libstdc++.so.6", "libm.so.6", "libgcc_s.so.1", "libpthread.so.0", "libc.so.6"):
+        for soname in (
+            "libdl.so.2",
+            "libstdc++.so.6",
+            "libm.so.6",
+            "libgcc_s.so.1",
+            "libpthread.so.0",
+            "libc.so.6",
+        ):
             library = cls.base / soname
             library.write_bytes(elf(arch.EM_X86_64))
             entries.append((X.ld_cache_flags, soname, str(library)))
@@ -793,10 +1086,20 @@ class X86ReviewedBytesTests(unittest.TestCase):
         loader = str(self.loader)
 
         def realpath(path, *a, **k):  # this aarch64 host has no x86_64 loader
-            return loader if path == "/lib64/ld-linux-x86-64.so.2" else real(path, *a, **k)
+            return (
+                loader if path == "/lib64/ld-linux-x86-64.so.2" else real(path, *a, **k)
+            )
 
-        with patch.object(binding, "LD_CACHE_HOST", str(self.cache)), patch.object(binding.os.path, "realpath", realpath):
-            return binding.derive_case_c("codegraph", search_path=str(self.bindir), machine=machine, deadline=sb.Deadline(120))
+        with (
+            patch.object(binding, "LD_CACHE_HOST", str(self.cache)),
+            patch.object(binding.os.path, "realpath", realpath),
+        ):
+            return binding.derive_case_c(
+                "codegraph",
+                search_path=str(self.bindir),
+                machine=machine,
+                deadline=sb.Deadline(120),
+            )
 
     def test_the_reviewed_bundle_binds_and_each_one_byte_change_refuses(self):
         bound = self.derive()
@@ -804,7 +1107,9 @@ class X86ReviewedBytesTests(unittest.TestCase):
         digests = {item.key: item.digest for item in bound.files}
         row = binding.REVIEWED_SHAPES[("x86_64", "1.6.2")]
         self.assertEqual(digests[binding.BUNDLE + "/node"], row["node"])
-        self.assertEqual(digests[binding.BUNDLE + "/lib/kernel/codegraph-kernel.node"], row["addon"])
+        self.assertEqual(
+            digests[binding.BUNDLE + "/lib/kernel/codegraph-kernel.node"], row["addon"]
+        )
         self.assertEqual(bound.launcher_digest, row["launcher"])
         for relative in ("bin/codegraph", "node", "lib/kernel/codegraph-kernel.node"):
             with self.subTest(member=relative):
@@ -841,7 +1146,12 @@ def _stat(mode=stat.S_IFREG | 0o644, attributes=0):
 class _WinPorts:
     def __init__(self, reparse=(), active_zero=True, assign_fails=False, swap=None):
         self.events, self.closed, self.handles = [], [], iter(range(100, 1000))
-        self.reparse, self.active_zero, self.assign_fails, self.swap = set(reparse), active_zero, assign_fails, swap
+        self.reparse, self.active_zero, self.assign_fails, self.swap = (
+            set(reparse),
+            active_zero,
+            assign_fails,
+            swap,
+        )
         self.ids = {}
 
     def user_sid(self):
@@ -936,15 +1246,24 @@ class WindowsOutputObjectTests(unittest.TestCase):
 
     def test_outputs_are_created_share_read_with_the_protected_dacl(self):
         ports = _WinPorts()
-        held = win.hold_outputs(ports, self.root, win.OUTPUT_NAMES, "S-1-5-21-1-2-3-1001")
+        held = win.hold_outputs(
+            ports, self.root, win.OUTPUT_NAMES, "S-1-5-21-1-2-3-1001"
+        )
         made = [e for e in ports.events if e[0] == "create_output"]
         self.assertEqual([os.path.basename(e[1]) for e in made], list(win.OUTPUT_NAMES))
         self.assertEqual({e[2] for e in made}, {win.FILE_SHARE_READ})
-        self.assertTrue(all(e[3].startswith("O:S-1-5-21-1-2-3-1001D:P(") and "OW)" in e[3] for e in made))
+        self.assertTrue(
+            all(
+                e[3].startswith("O:S-1-5-21-1-2-3-1001D:P(") and "OW)" in e[3]
+                for e in made
+            )
+        )
         self.assertNotIn("0x12019f", made[0][3])  # never generic write in the DACL
         granted = win.grant_outputs(ports, 77, held)
         self.assertEqual(set(granted), set(win.OUTPUT_NAMES))
-        self.assertEqual({e[3] for e in ports.events if e[0] == "duplicate"}, {win.OUTPUT_ACCESS})
+        self.assertEqual(
+            {e[3] for e in ports.events if e[0] == "duplicate"}, {win.OUTPUT_ACCESS}
+        )
         self.assertFalse(win.OUTPUT_ACCESS & 0x00010000)  # no DELETE
         ports.data[held[0].handle] = b"P" * 10
         self.assertEqual(win.read_output(ports, held[0], 10), b"P" * 10)
@@ -988,7 +1307,10 @@ class WindowsDesignTests(unittest.TestCase):
     root = os.path.abspath(os.sep + "run")
 
     def inputs(self):
-        return {"/proj/a.py": os.path.join(self.root, "a.py"), "/proj/b.py": os.path.join(self.root, "b.py")}
+        return {
+            "/proj/a.py": os.path.join(self.root, "a.py"),
+            "/proj/b.py": os.path.join(self.root, "b.py"),
+        }
 
     def test_inputs_are_held_share_read_only_and_bound_by_file_id(self):
         ports = _WinPorts()
@@ -996,7 +1318,9 @@ class WindowsDesignTests(unittest.TestCase):
         shares = {event[2] for event in ports.events if event[0] == "open_held"}
         self.assertEqual(shares, {win.FILE_SHARE_READ})
         self.assertEqual(len(plan.inputs), 2)
-        self.assertEqual(plan.inherited, (1, 2, 3) + tuple(item.handle for item in plan.inputs))
+        self.assertEqual(
+            plan.inherited, (1, 2, 3) + tuple(item.handle for item in plan.inputs)
+        )
         self.assertEqual(plan.token["integrity"], win.LOW_INTEGRITY_SID)
         self.assertIsNone(plan.token["app_container"])
         self.assertFalse(plan.job_limits & win.FORBIDDEN_JOB_LIMITS)
@@ -1029,7 +1353,14 @@ class WindowsDesignTests(unittest.TestCase):
         self.assertIn(";;;OW)", sddl)
         mask = int(sddl.split("(A;;")[1].split(";")[0], 16)
         self.assertEqual(mask, win.SYNCHRONIZE | win.PROCESS_QUERY_LIMITED_INFORMATION)
-        for forbidden in (0x40000, 0x20000, 0x0010, 0x0020, 0x0040, 0x0008):  # WRITE_DAC, READ_CONTROL, VM_*, VM_OPERATION
+        for forbidden in (
+            0x40000,
+            0x20000,
+            0x0010,
+            0x0020,
+            0x0040,
+            0x0008,
+        ):  # WRITE_DAC, READ_CONTROL, VM_*, VM_OPERATION
             self.assertFalse(mask & forbidden)
 
     def test_the_run_orders_job_assign_resume_witness_and_never_reads_output(self):
@@ -1039,7 +1370,10 @@ class WindowsDesignTests(unittest.TestCase):
         with self.assertRaises(ProjectSourceIntelligenceError) as raised:
             broker.run()
         self.assertIn("unresolved", raised.exception.message)
-        self.assertEqual(broker.events, ["job", "token", "suspended", "assigned", "resumed", "active-zero"])
+        self.assertEqual(
+            broker.events,
+            ["job", "token", "suspended", "assigned", "resumed", "active-zero"],
+        )
         held = {item.handle for item in plan.inputs}
         self.assertTrue(held <= set(ports.closed))
 
@@ -1074,7 +1408,9 @@ class WindowsDesignTests(unittest.TestCase):
 
         for bad in (
             dataclasses.replace(plan, inherited=plan.inherited + (555,)),
-            dataclasses.replace(plan, job_limits=plan.job_limits | win.JOB_OBJECT_LIMIT_BREAKAWAY_OK),
+            dataclasses.replace(
+                plan, job_limits=plan.job_limits | win.JOB_OBJECT_LIMIT_BREAKAWAY_OK
+            ),
         ):
             events = len(ports.events)
             with self.assertRaises(ProjectSourceIntelligenceError):
@@ -1121,7 +1457,9 @@ class _FakeDLL:
     def __getattr__(self, name):
         if name.startswith("_"):
             raise AttributeError(name)
-        return self._functions.setdefault(name, _FakeFunction(name, self._log, self._results))
+        return self._functions.setdefault(
+            name, _FakeFunction(name, self._log, self._results)
+        )
 
 
 class Win32PortsRepairTests(unittest.TestCase):
@@ -1133,25 +1471,45 @@ class Win32PortsRepairTests(unittest.TestCase):
         import ctypes
 
         self.log = []
-        return win.Win32Ports(_FakeDLL(self.log, results), _FakeDLL(self.log, results)), ctypes
+        return win.Win32Ports(
+            _FakeDLL(self.log, results), _FakeDLL(self.log, results)
+        ), ctypes
 
     def names(self):
         return [name for name, _args in self.log]
 
-    @unittest.skipUnless(__import__("ctypes").sizeof(__import__("ctypes").c_void_p) == 8, "x64 layout")
+    @unittest.skipUnless(
+        __import__("ctypes").sizeof(__import__("ctypes").c_void_p) == 8, "x64 layout"
+    )
     def test_structures_match_the_documented_x64_sdk_layout(self):
         import ctypes
 
         S = win.win32_structures(ctypes)
         basic = S.JOBOBJECT_BASIC_LIMIT_INFORMATION
-        self.assertEqual((basic.LimitFlags.offset, basic.ActiveProcessLimit.offset, ctypes.sizeof(basic)), (16, 40, 64))
+        self.assertEqual(
+            (
+                basic.LimitFlags.offset,
+                basic.ActiveProcessLimit.offset,
+                ctypes.sizeof(basic),
+            ),
+            (16, 40, 64),
+        )
         self.assertEqual(ctypes.sizeof(S.JOBOBJECT_EXTENDED_LIMIT_INFORMATION), 144)
-        self.assertEqual((ctypes.sizeof(S.STARTUPINFOW), ctypes.sizeof(S.STARTUPINFOEXW)), (104, 112))
-        self.assertEqual((S.STARTUPINFOW.dwFlags.offset, S.STARTUPINFOW.hStdInput.offset), (60, 80))
+        self.assertEqual(
+            (ctypes.sizeof(S.STARTUPINFOW), ctypes.sizeof(S.STARTUPINFOEXW)), (104, 112)
+        )
+        self.assertEqual(
+            (S.STARTUPINFOW.dwFlags.offset, S.STARTUPINFOW.hStdInput.offset), (60, 80)
+        )
         self.assertEqual(S.STARTUPINFOEXW.lpAttributeList.offset, 104)
-        for name, size in (("SECURITY_ATTRIBUTES", 24), ("PROCESS_INFORMATION", 24), ("FILE_ID_INFO", 24),
-                           ("JOBOBJECT_ASSOCIATE_COMPLETION_PORT", 16), ("TOKEN_MANDATORY_LABEL", 16),
-                           ("JOBOBJECT_BASIC_ACCOUNTING_INFORMATION", 48)):
+        for name, size in (
+            ("SECURITY_ATTRIBUTES", 24),
+            ("PROCESS_INFORMATION", 24),
+            ("FILE_ID_INFO", 24),
+            ("JOBOBJECT_ASSOCIATE_COMPLETION_PORT", 16),
+            ("TOKEN_MANDATORY_LABEL", 16),
+            ("JOBOBJECT_BASIC_ACCOUNTING_INFORMATION", 48),
+        ):
             self.assertEqual(ctypes.sizeof(getattr(S, name)), size, name)
 
     def test_create_job_writes_the_active_process_limit_into_its_field(self):
@@ -1161,14 +1519,36 @@ class Win32PortsRepairTests(unittest.TestCase):
 
         def capture(job, kind, pointer, size):
             if kind == ports.JOB_EXTENDED_LIMITS:
-                info = ctypes.cast(pointer, ctypes.POINTER(ports.S.JOBOBJECT_EXTENDED_LIMIT_INFORMATION)).contents
-                captured.append((info.BasicLimitInformation.LimitFlags, info.BasicLimitInformation.ActiveProcessLimit,
-                                 info.BasicLimitInformation.MinimumWorkingSetSize, size))
+                info = ctypes.cast(
+                    pointer,
+                    ctypes.POINTER(ports.S.JOBOBJECT_EXTENDED_LIMIT_INFORMATION),
+                ).contents
+                captured.append(
+                    (
+                        info.BasicLimitInformation.LimitFlags,
+                        info.BasicLimitInformation.ActiveProcessLimit,
+                        info.BasicLimitInformation.MinimumWorkingSetSize,
+                        size,
+                    )
+                )
             return real(job, kind, pointer, size)
 
         ports.SetInformationJobObject = capture
-        self.assertEqual(ports.create_job(win.JOB_LIMITS, win.JOB_OBJECT_UILIMIT_ALL, 1), (0x10, 0x20))
-        self.assertEqual(captured, [(win.JOB_LIMITS, 1, 0, ctypes.sizeof(ports.S.JOBOBJECT_EXTENDED_LIMIT_INFORMATION))])
+        self.assertEqual(
+            ports.create_job(win.JOB_LIMITS, win.JOB_OBJECT_UILIMIT_ALL, 1),
+            (0x10, 0x20),
+        )
+        self.assertEqual(
+            captured,
+            [
+                (
+                    win.JOB_LIMITS,
+                    1,
+                    0,
+                    ctypes.sizeof(ports.S.JOBOBJECT_EXTENDED_LIMIT_INFORMATION),
+                )
+            ],
+        )
 
     def test_every_api_declares_argtypes_and_a_pointer_sized_handle_restype(self):
         ports, ctypes = self.ports()
@@ -1176,20 +1556,46 @@ class Win32PortsRepairTests(unittest.TestCase):
         for name, function in ports.declared.items():
             self.assertNotEqual(function.restype, "UNSET", name)
             self.assertIsInstance(function.argtypes, list, name)
-        for name in ("CreateFileW", "CreateJobObjectW", "CreateIoCompletionPort", "GetCurrentProcess"):
+        for name in (
+            "CreateFileW",
+            "CreateJobObjectW",
+            "CreateIoCompletionPort",
+            "GetCurrentProcess",
+        ):
             self.assertIs(ports.declared[name].restype, ctypes.c_void_p, name)
         self.assertEqual(ports.INVALID_HANDLE_VALUE, ctypes.c_void_p(-1).value)
-        self.assertGreater(ports.INVALID_HANDLE_VALUE, 0xFFFFFFFF if ctypes.sizeof(ctypes.c_void_p) == 8 else 0)
+        self.assertGreater(
+            ports.INVALID_HANDLE_VALUE,
+            0xFFFFFFFF if ctypes.sizeof(ctypes.c_void_p) == 8 else 0,
+        )
 
     def test_inheritance_is_granted_to_exactly_the_allowlist_only_around_creation(self):
         ports, _ctypes = self.ports()
-        plan = win.WindowsLaunchPlan(("node",), (), win.JOB_LIMITS, 0xFF, 1, {}, "O:S-1D:P", "O:S-1D:P", (11, 12, 13, 21))
+        plan = win.WindowsLaunchPlan(
+            ("node",),
+            (),
+            win.JOB_LIMITS,
+            0xFF,
+            1,
+            {},
+            "O:S-1D:P",
+            "O:S-1D:P",
+            (11, 12, 13, 21),
+        )
         ports.create_suspended(plan, 99)
-        calls = [(n, a) for n, a in self.log if n in ("SetHandleInformation", "CreateProcessAsUserW")]
-        created = [i for i, (n, _a) in enumerate(calls) if n == "CreateProcessAsUserW"][0]
+        calls = [
+            (n, a)
+            for n, a in self.log
+            if n in ("SetHandleInformation", "CreateProcessAsUserW")
+        ]
+        created = [i for i, (n, _a) in enumerate(calls) if n == "CreateProcessAsUserW"][
+            0
+        ]
         before = [(a[0], a[2]) for n, a in calls[:created]]
-        after = [(a[0], a[2]) for n, a in calls[created + 1:]]
-        self.assertEqual(before, [(h, ports.HANDLE_FLAG_INHERIT) for h in (11, 12, 13, 21)])
+        after = [(a[0], a[2]) for n, a in calls[created + 1 :]]
+        self.assertEqual(
+            before, [(h, ports.HANDLE_FLAG_INHERIT) for h in (11, 12, 13, 21)]
+        )
         self.assertEqual(after, [(h, 0) for h in (11, 12, 13, 21)])
         self.assertIn("DeleteProcThreadAttributeList", self.names())
 
@@ -1198,30 +1604,48 @@ class Win32PortsRepairTests(unittest.TestCase):
         with self.assertRaises(OSError):
             ports.open_held("C:/run/a.py", win.FILE_SHARE_READ)
         create = [a for n, a in self.log if n == "CreateFileW"][0]
-        self.assertIsNone(create[3])  # no SECURITY_ATTRIBUTES: never inheritable at open
+        self.assertIsNone(
+            create[3]
+        )  # no SECURITY_ATTRIBUTES: never inheritable at open
         self.assertIn(("CloseHandle", (0x30,)), self.log)
         ports, _ctypes = self.ports(CreateFileW=ports.INVALID_HANDLE_VALUE)
         with self.assertRaises(OSError):
             ports.open_held("C:/run/a.py", win.FILE_SHARE_READ)
 
     def test_create_job_unwinds_every_partial_acquisition(self):
-        ports, _ctypes = self.ports(CreateJobObjectW=0x10, SetInformationJobObject=[1, 0])
+        ports, _ctypes = self.ports(
+            CreateJobObjectW=0x10, SetInformationJobObject=[1, 0]
+        )
         with self.assertRaises(OSError):
             ports.create_job(win.JOB_LIMITS, 0xFF, 1)
         self.assertEqual([a for n, a in self.log if n == "CloseHandle"], [(0x10,)])
-        ports, _ctypes = self.ports(CreateJobObjectW=0x10, CreateIoCompletionPort=0x20, SetInformationJobObject=[1, 1, 0])
+        ports, _ctypes = self.ports(
+            CreateJobObjectW=0x10,
+            CreateIoCompletionPort=0x20,
+            SetInformationJobObject=[1, 1, 0],
+        )
         with self.assertRaises(OSError):
             ports.create_job(win.JOB_LIMITS, 0xFF, 1)
-        self.assertEqual(sorted(a for n, a in self.log if n == "CloseHandle"), [(0x10,), (0x20,)])
+        self.assertEqual(
+            sorted(a for n, a in self.log if n == "CloseHandle"), [(0x10,), (0x20,)]
+        )
 
     def test_restricted_token_frees_sids_and_closes_tokens_on_failure(self):
         ports, _ctypes = self.ports(SetTokenInformation=0)
         with self.assertRaises(OSError):
-            ports.restricted_token({"flags": 1, "deny_only": ["S-1-5-32-544"], "integrity": "S-1-16-4096",
-                                    "restricting": list(win.restricting_sids("S-1-5-5-0-7"))})
+            ports.restricted_token(
+                {
+                    "flags": 1,
+                    "deny_only": ["S-1-5-32-544"],
+                    "integrity": "S-1-16-4096",
+                    "restricting": list(win.restricting_sids("S-1-5-5-0-7")),
+                }
+            )
         # the deny-only SID, the three restricting SIDs and the integrity SID
         self.assertEqual(self.names().count("LocalFree"), 5)
-        self.assertEqual(self.names().count("CloseHandle"), 1)  # own token (the restricted one is None here)
+        self.assertEqual(
+            self.names().count("CloseHandle"), 1
+        )  # own token (the restricted one is None here)
 
     def test_a_failed_assignment_terminates_and_witnesses_the_unassigned_child(self):
         ports = _WinPorts(assign_fails=True)
@@ -1246,30 +1670,45 @@ class WindowsRestrictedSidTests(unittest.TestCase):
     root = os.path.abspath(os.sep + "run")
 
     def inputs(self):
-        return {"/proj/a.py": os.path.join(self.root, "a.py"), "/proj/b.py": os.path.join(self.root, "b.py")}
+        return {
+            "/proj/a.py": os.path.join(self.root, "a.py"),
+            "/proj/b.py": os.path.join(self.root, "b.py"),
+        }
 
     def test_the_token_restricts_to_the_exact_set(self):
         ports = _WinPorts()
         plan = win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3))
-        self.assertEqual(plan.token["restricting"], ["S-1-5-12", "S-1-5-32-545", "S-1-5-5-0-424242"])
+        self.assertEqual(
+            plan.token["restricting"], ["S-1-5-12", "S-1-5-32-545", "S-1-5-5-0-424242"]
+        )
         self.assertEqual(plan.token["deny_only"], [win.ADMINISTRATORS_SID])
 
     def test_every_held_input_gets_the_restricted_ace_bound_to_its_held_id(self):
         ports = _WinPorts()
         plan = win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3))
         grants = [e for e in ports.events if e[0] == "grant"]
-        self.assertEqual(grants, [("grant", item.path, item.file_id) for item in plan.inputs])
+        self.assertEqual(
+            grants, [("grant", item.path, item.file_id) for item in plan.inputs]
+        )
         names = [e[0] for e in ports.events]
-        self.assertLess(max(i for i, n in enumerate(names) if n == "open_held"), names.index("grant"))
+        self.assertLess(
+            max(i for i, n in enumerate(names) if n == "open_held"),
+            names.index("grant"),
+        )
 
     def test_a_bundle_grant_refuses_typed_before_anything_is_opened(self):
         """Codex counter codex-c2-win32-private-bundle-redirection-counter: a
         path-named bundle cannot exclude ancestor redirection; until
         broker-held directory custody exists the grant refuses."""
-        for bundle in (os.path.join(self.root, "stage", "bundle"), os.path.join(self.root, "installed")):
+        for bundle in (
+            os.path.join(self.root, "stage", "bundle"),
+            os.path.join(self.root, "installed"),
+        ):
             ports = _WinPorts()
             with self.assertRaises(ProjectSourceIntelligenceError) as raised:
-                win.plan_launch(ports, ["node"], {}, self.inputs(), (1, 2, 3), bundle=bundle)
+                win.plan_launch(
+                    ports, ["node"], {}, self.inputs(), (1, 2, 3), bundle=bundle
+                )
             self.assertIn("directory custody", raised.exception.message)
             self.assertEqual(ports.events, [])
             self.assertEqual(ports.closed, [])
@@ -1300,8 +1739,13 @@ class WindowsRestrictedSidTests(unittest.TestCase):
     def test_the_broker_refuses_a_plan_without_the_exact_restricting_set(self):
         from dataclasses import replace
 
-        for restricting in ([], ["S-1-5-12", "S-1-5-32-545"], ["S-1-5-12", "S-1-5-11", "S-1-5-5-0-1"],
-                            ["S-1-5-32-545", "S-1-5-12", "S-1-5-5-0-1"], ["S-1-5-12", "S-1-5-32-545", "S-1-5-21-1"]):
+        for restricting in (
+            [],
+            ["S-1-5-12", "S-1-5-32-545"],
+            ["S-1-5-12", "S-1-5-11", "S-1-5-5-0-1"],
+            ["S-1-5-32-545", "S-1-5-12", "S-1-5-5-0-1"],
+            ["S-1-5-12", "S-1-5-32-545", "S-1-5-21-1"],
+        ):
             ports = _WinPorts()
             plan = win.plan_launch(ports, ["node"], {}, {}, (1, 2, 3))
             plan = replace(plan, token=dict(plan.token, restricting=restricting))
@@ -1311,12 +1755,23 @@ class WindowsRestrictedSidTests(unittest.TestCase):
 
     def test_win32_restricted_token_passes_the_restricting_sids(self):
         ports, _ctypes = Win32PortsRepairTests.ports(self)
-        ports.restricted_token({"flags": 1, "deny_only": ["S-1-5-32-544"], "integrity": "S-1-16-4096",
-                                "restricting": list(win.restricting_sids("S-1-5-5-0-7"))})
+        ports.restricted_token(
+            {
+                "flags": 1,
+                "deny_only": ["S-1-5-32-544"],
+                "integrity": "S-1-16-4096",
+                "restricting": list(win.restricting_sids("S-1-5-5-0-7")),
+            }
+        )
         (call,) = [a for n, a in self.log if n == "CreateRestrictedToken"]
-        self.assertEqual((call[2], call[6]), (1, 3))  # DisableSidCount 1, RestrictedSidCount 3
+        self.assertEqual(
+            (call[2], call[6]), (1, 3)
+        )  # DisableSidCount 1, RestrictedSidCount 3
         converted = [a[0] for n, a in self.log if n == "ConvertStringSidToSidW"]
-        self.assertEqual(converted, ["S-1-5-32-544", "S-1-5-12", "S-1-5-32-545", "S-1-5-5-0-7", "S-1-16-4096"])
+        self.assertEqual(
+            converted,
+            ["S-1-5-32-544", "S-1-5-12", "S-1-5-32-545", "S-1-5-5-0-7", "S-1-16-4096"],
+        )
 
     def test_win32_grant_refuses_a_node_that_is_not_the_held_input(self):
         ports, _ctypes = Win32PortsRepairTests.ports(self, CreateFileW=0x30)
@@ -1328,16 +1783,27 @@ class WindowsRestrictedSidTests(unittest.TestCase):
 
     def test_win32_grant_sets_one_non_inherited_ace_by_handle_only(self):
         ports, _ctypes = Win32PortsRepairTests.ports(
-            self, CreateFileW=0x30, GetSecurityInfo=0, SetEntriesInAclW=0, SetSecurityInfo=0)
+            self,
+            CreateFileW=0x30,
+            GetSecurityInfo=0,
+            SetEntriesInAclW=0,
+            SetSecurityInfo=0,
+        )
         ports.grant_restricted(r"C:\\run\\x", (0, "00" * 16))
         names = [n for n, _a in self.log]
-        self.assertNotIn("SetNamedSecurityInfoW", names)  # never a by-name, propagating grant
+        self.assertNotIn(
+            "SetNamedSecurityInfoW", names
+        )  # never a by-name, propagating grant
         self.assertFalse(hasattr(ports, "SetNamedSecurityInfoW"))
         self.assertEqual(names.count("SetSecurityInfo"), 1)
         (opened,) = [a for n, a in self.log if n == "CreateFileW"]
-        self.assertEqual(opened[1], ports.READ_CONTROL | ports.WRITE_DAC)  # no data access
+        self.assertEqual(
+            opened[1], ports.READ_CONTROL | ports.WRITE_DAC
+        )  # no data access
         self.assertEqual(opened[2], win.FILE_SHARE_READ)
-        self.assertEqual([a[0] for n, a in self.log if n == "ConvertStringSidToSidW"], ["S-1-5-12"])
+        self.assertEqual(
+            [a[0] for n, a in self.log if n == "ConvertStringSidToSidW"], ["S-1-5-12"]
+        )
         self.assertEqual([a for n, a in self.log if n == "CloseHandle"], [(0x30,)])
 
 
@@ -1350,13 +1816,24 @@ class DarwinStatusTests(unittest.TestCase):
         self.assertEqual(lines[:2], ["(version 1)", "(deny default)"])
         self.assertIn('(allow file-read* (subpath "/run/cg"))', lines)
         self.assertIn('(allow file-read* file-write* (subpath "/run/out"))', lines)
-        for rule in ("(deny process-fork)", "(deny process-exec)", "(deny network*)", "(deny mach-lookup)"):
+        for rule in (
+            "(deny process-fork)",
+            "(deny process-exec)",
+            "(deny network*)",
+            "(deny mach-lookup)",
+        ):
             self.assertIn(rule, lines)
         self.assertEqual(sum("file-write" in line for line in lines), 1)
-        self.assertEqual(profile, darwin.seatbelt_profile(["/run/cg", "/run/snap"], "/run/out"))
+        self.assertEqual(
+            profile, darwin.seatbelt_profile(["/run/cg", "/run/snap"], "/run/out")
+        )
 
     def test_the_seatbelt_profile_refuses_unsafe_paths(self):
-        for roots, out in ((["relative"], "/o"), (["/a\n(allow default)"], "/o"), (["/o"], "/o")):
+        for roots, out in (
+            (["relative"], "/o"),
+            (["/a\n(allow default)"], "/o"),
+            (["/o"], "/o"),
+        ):
             with self.assertRaises(ValueError):
                 darwin.seatbelt_profile(roots, out)
         self.assertIn('\\"', darwin.seatbelt_profile(['/a"b'], "/o"))
@@ -1375,7 +1852,9 @@ class DarwinStatusTests(unittest.TestCase):
     def test_no_darwin_bundle_profile_binds(self):
         for machine in ("arm64", "x86_64-darwin"):
             with self.assertRaises(ProjectSourceIntelligenceError) as raised:
-                binding.derive_case_c("codegraph", machine=machine, deadline=sb.Deadline(30))
+                binding.derive_case_c(
+                    "codegraph", machine=machine, deadline=sb.Deadline(30)
+                )
             self.assertEqual(raised.exception.code, binding.SHAPE)
 
 
@@ -1388,7 +1867,6 @@ class Win32UserSidTests(unittest.TestCase):
     name; driven here through fake DLLs."""
 
     def test_user_sid_reads_the_token_user_and_frees_the_string(self):
-        import ctypes
 
         log = []
 
@@ -1431,8 +1909,22 @@ class Win32HandleListTests(unittest.TestCase):
             return real(attributes, flags, kind, value, size, previous, returned)
 
         ports.UpdateProcThreadAttribute = update
-        plan = win.WindowsLaunchPlan(("node",), (), win.JOB_LIMITS, 0xFF, 1, {}, "O:S-1D:P", "O:S-1D:P", (11, 12, 12, 21))
+        plan = win.WindowsLaunchPlan(
+            ("node",),
+            (),
+            win.JOB_LIMITS,
+            0xFF,
+            1,
+            {},
+            "O:S-1D:P",
+            "O:S-1D:P",
+            (11, 12, 12, 21),
+        )
         ports.create_suspended(plan, 99)
         self.assertEqual(seen, [3])
-        inherit = [a[0] for n, a in log if n == "SetHandleInformation" and a[2] == ports.HANDLE_FLAG_INHERIT]
+        inherit = [
+            a[0]
+            for n, a in log
+            if n == "SetHandleInformation" and a[2] == ports.HANDLE_FLAG_INHERIT
+        ]
         self.assertEqual(inherit, [11, 12, 21])

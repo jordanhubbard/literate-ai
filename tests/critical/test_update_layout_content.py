@@ -994,9 +994,7 @@ def _registered(step):
     from literate_ai.adapters import project_layout_update as composer
 
     registered = composer.default_steps()
-    return tuple(
-        step if item.name == "content" else item for item in registered
-    )
+    return tuple(step if item.name == "content" else item for item in registered)
 
 
 class _LocalEdit(_Journey):
@@ -3149,7 +3147,9 @@ class SourceIntelligenceGateTests(_Parent):
             ["test receipt", "documentation authority"],
         )
         self.assertEqual(rows[2:], [_CONTENT_PENDING])
-        self.assertEqual(_content_row(plan)["pending_qualification"], [_CONTENT_PENDING])
+        self.assertEqual(
+            _content_row(plan)["pending_qualification"], [_CONTENT_PENDING]
+        )
 
 
 _STAMP = "2026-11-30T12:00:00+00:00"

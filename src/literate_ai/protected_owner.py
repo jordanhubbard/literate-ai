@@ -75,7 +75,7 @@ _ENTRY_FAILURE: str | None = None
 _ENTRY_SEEN = False  # a marker was present: never re-exec again (no loop)
 # Registry by object identity: a copied, constructed or foreign witness is
 # never one of these (Codex counter codex-c2-protected-owner-entry-lifetime).
-_ISSUED: "weakref.WeakKeyDictionary[ProtectedOwner, tuple]" = weakref.WeakKeyDictionary()
+_ISSUED: weakref.WeakKeyDictionary[ProtectedOwner, tuple] = weakref.WeakKeyDictionary()
 _FIRST_PLAN: dict[int, str] = {}
 
 
@@ -101,7 +101,13 @@ def _libc():
         library = ctypes.CDLL(None, use_errno=True)
         library.syscall.restype = ctypes.c_long
         library.prctl.restype = ctypes.c_int
-        library.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+        library.prctl.argtypes = [
+            ctypes.c_int,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+        ]
         _LIBRARY = library
     return _LIBRARY
 
@@ -127,12 +133,14 @@ def _seal(label: str, data: bytes, mode: int) -> tuple[int, str]:
     import fcntl
 
     try:
-        fd = os.memfd_create("litai-c2:" + label, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | 0x0010)
+        fd = os.memfd_create(
+            "litai-c2:" + label, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | 0x0010
+        )
     except OSError:
         fd = os.memfd_create("litai-c2:" + label, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
     view = memoryview(data)
     while view:
-        view = view[os.write(fd, view):]
+        view = view[os.write(fd, view) :]
     os.fchmod(fd, mode)
     fcntl.fcntl(fd, _F_ADD_SEALS, _INPUT_SEALS)
     back = _read_exact(fd, os.fstat(fd).st_size)
@@ -151,7 +159,12 @@ def interpreter_of(path: str, machine: str | None = None) -> str | None:
     replay)."""
     with open(path, "rb") as stream:
         header = stream.read(64)
-        if len(header) < 64 or header[:4] != b"\x7fELF" or header[4] != 2 or header[5] != 1:
+        if (
+            len(header) < 64
+            or header[:4] != b"\x7fELF"
+            or header[4] != 2
+            or header[5] != 1
+        ):
             return None
         (e_machine,) = struct.unpack_from("<H", header, 18)
         if machine is not None and e_machine != _ELF_MACHINE.get(machine):
@@ -163,7 +176,9 @@ def interpreter_of(path: str, machine: str | None = None) -> str | None:
         stream.seek(program_offset)
         table = stream.read(entry_size * count)
         for index in range(count):
-            kind, _flags, offset, _a, _p, size, _m, _al = struct.unpack_from("<IIQQQQQQ", table, index * entry_size)
+            kind, _flags, offset, _a, _p, size, _m, _al = struct.unpack_from(
+                "<IIQQQQQQ", table, index * entry_size
+            )
             if kind == 3:
                 if not 0 < size <= 4096:
                     return None
@@ -244,17 +259,27 @@ def reexec_protected(arguments, *, qualification_grant: object = None) -> None:
     if qualification_grant is not None:
         from literate_ai.source_intelligence_arch import admits, profile_for
 
-        granted = platform.machine() in IMPLEMENTED_ARCHITECTURES and admits(profile_for(), qualification_grant)
-    if sys.platform.startswith("linux") and platform.machine() in IMPLEMENTED_ARCHITECTURES and (
-        platform.machine() not in SUPPORTED_ARCHITECTURES
-    ) and not granted:
+        granted = platform.machine() in IMPLEMENTED_ARCHITECTURES and admits(
+            profile_for(), qualification_grant
+        )
+    if (
+        sys.platform.startswith("linux")
+        and platform.machine() in IMPLEMENTED_ARCHITECTURES
+        and (platform.machine() not in SUPPORTED_ARCHITECTURES)
+        and not granted
+    ):
         _ENTRY_FAILURE = (
-            f"{UNAVAILABLE}: the {platform.machine()} protected owner entry is implemented "
+            f"{UNAVAILABLE}: the {platform.machine()} protected owner entry "
+            "is implemented "
             "but unqualified (never executed natively; an open release blocker)"
         )
         return
-    if not sys.platform.startswith("linux") or not (platform.machine() in SUPPORTED_ARCHITECTURES or granted):
-        _ENTRY_FAILURE = f"no protected owner entry on {sys.platform}/{platform.machine()}"
+    if not sys.platform.startswith("linux") or not (
+        platform.machine() in SUPPORTED_ARCHITECTURES or granted
+    ):
+        _ENTRY_FAILURE = (
+            f"no protected owner entry on {sys.platform}/{platform.machine()}"
+        )
         return
     try:
         import ctypes
@@ -263,7 +288,10 @@ def reexec_protected(arguments, *, qualification_grant: object = None) -> None:
         executable = os.path.realpath(sys.executable)
         interpreter = interpreter_of(executable, platform.machine())
         if not interpreter or not interpreter.startswith("/"):
-            _ENTRY_FAILURE = f"{UNAVAILABLE}: the interpreter {executable} has no absolute PT_INTERP loader"
+            _ENTRY_FAILURE = (
+                f"{UNAVAILABLE}: the interpreter {executable} "
+                "has no absolute PT_INTERP loader"
+            )
             return
         with open(os.path.realpath(interpreter), "rb") as stream:
             loader_bytes = stream.read()
@@ -282,21 +310,42 @@ def reexec_protected(arguments, *, qualification_grant: object = None) -> None:
         sys.stderr.flush()
         # Every descriptor above stdio becomes close-on-exec; only the sealed
         # inputs survive the exec (the loader is executed, never inherited).
-        if library.syscall(numbers["close_range"], ctypes.c_uint(3), ctypes.c_uint(0xFFFFFFFF), ctypes.c_uint(4)) != 0:
+        if (
+            library.syscall(
+                numbers["close_range"],
+                ctypes.c_uint(3),
+                ctypes.c_uint(0xFFFFFFFF),
+                ctypes.c_uint(4),
+            )
+            != 0
+        ):
             _ENTRY_FAILURE = "close_range(CLOEXEC) is unavailable"
             return
         os.set_inheritable(inputs_fd, True)
         environment = dict(os.environ)
         environment[ENVIRONMENT] = f"{inputs_fd}:{inputs_digest}"
-        argv = [interpreter.encode(), sys.executable.encode()] + [item.encode() for item in sys.orig_argv[1:]]
+        argv = [interpreter.encode(), sys.executable.encode()] + [
+            item.encode() for item in sys.orig_argv[1:]
+        ]
         envp = [f"{key}={value}".encode() for key, value in environment.items()]
         c_argv = (ctypes.c_char_p * (len(argv) + 1))(*argv, None)
         c_envp = (ctypes.c_char_p * (len(envp) + 1))(*envp, None)
-        library.syscall(numbers["execveat"], loader_fd, ctypes.c_char_p(b""), c_argv, c_envp, _AT_EMPTY_PATH)
-        _ENTRY_FAILURE = f"{UNAVAILABLE}: the protected re-exec failed (errno {ctypes.get_errno()})"
+        library.syscall(
+            numbers["execveat"],
+            loader_fd,
+            ctypes.c_char_p(b""),
+            c_argv,
+            c_envp,
+            _AT_EMPTY_PATH,
+        )
+        _ENTRY_FAILURE = (
+            f"{UNAVAILABLE}: the protected re-exec failed (errno {ctypes.get_errno()})"
+        )
     except Exception as exc:  # noqa: BLE001 - the owner step refuses typed later
         cause = getattr(exc, "code", None) or type(exc).__name__
-        _ENTRY_FAILURE = f"{UNAVAILABLE}: the protected re-exec is unavailable ({cause}: {exc})"
+        _ENTRY_FAILURE = (
+            f"{UNAVAILABLE}: the protected re-exec is unavailable ({cause}: {exc})"
+        )
 
 
 def consume_entry() -> None:
@@ -315,10 +364,15 @@ def consume_entry() -> None:
         try:
             descriptors = sorted(int(name) for name in os.listdir("/proc/self/fd"))
             listing = [item for item in descriptors if item not in (0, 1, 2, fd)]
-            if [item for item in descriptors if item in (0, 1, 2, fd)] != sorted({0, 1, 2, fd}) or len(listing) != 1:
+            if [item for item in descriptors if item in (0, 1, 2, fd)] != sorted(
+                {0, 1, 2, fd}
+            ) or len(listing) != 1:
                 raise ValueError(f"unexpected descriptors at entry: {descriptors}")
             size = os.fstat(fd).st_size
-            if fcntl.fcntl(fd, _F_GET_SEALS) != _INPUT_SEALS or not 0 < size <= _MAXIMUM_INPUTS:
+            if (
+                fcntl.fcntl(fd, _F_GET_SEALS) != _INPUT_SEALS
+                or not 0 < size <= _MAXIMUM_INPUTS
+            ):
                 raise ValueError("the sealed inputs are not the owner's sealed memfd")
             blob = _read_exact(fd, size)
         finally:
@@ -338,17 +392,26 @@ def consume_entry() -> None:
             or inputs["gid"] != os.getgid()
             or os.getcwd() != inputs["cwd"]
             or [node.st_dev, node.st_ino] != inputs["cwd_node"]
-            or _sha(os.path.realpath(inputs["executable"])) != inputs["executable_digest"]
+            or _sha(os.path.realpath(inputs["executable"]))
+            != inputs["executable_digest"]
         ):
             raise ValueError("the original immutable inputs differ after the re-exec")
         if _dumpable() == 1:
             raise ValueError("the re-executed owner is still dumpable")
         image = _executed_image()
         if list(image) != list(inputs.get("loader_node") or ()) or image[2] != 0o100:
-            raise ValueError("this process did not exec the entry's sealed execute-only loader")
+            raise ValueError(
+                "this process did not exec the entry's sealed execute-only loader"
+            )
         if inputs.get("start_time") != _start_time():
             raise ValueError("the entry inputs belong to another process lifetime")
-        facts = (digest, os.getpid(), threading.get_native_id(), _start_time(), tuple(image))
+        facts = (
+            digest,
+            os.getpid(),
+            threading.get_native_id(),
+            _start_time(),
+            tuple(image),
+        )
         witness = ProtectedOwner(bytes(blob), *facts)
         _ISSUED[witness] = facts
         _WITNESS = witness
@@ -373,8 +436,15 @@ def _alive(witness) -> bool:
             type(witness) is ProtectedOwner
             and witness in _ISSUED
             and _ISSUED[witness]
-            == (witness.digest, witness.pid, witness.thread, witness.start_time, tuple(witness.loader_node))
-            and "sha256:" + hashlib.sha256(witness.snapshot).hexdigest() == witness.digest
+            == (
+                witness.digest,
+                witness.pid,
+                witness.thread,
+                witness.start_time,
+                tuple(witness.loader_node),
+            )
+            and "sha256:" + hashlib.sha256(witness.snapshot).hexdigest()
+            == witness.digest
             and witness.pid == os.getpid()
             and witness.thread == threading.get_native_id()
             and witness.start_time == _start_time()
@@ -398,7 +468,8 @@ def require_protected_owner(expected_plan: str | None = None) -> ProtectedOwner:
     if witness is not None and not _alive(witness):
         raise ProjectSourceIntelligenceError(
             UNAVAILABLE,
-            "the protected owner witness is not this original process, thread and lifetime",
+            "the protected owner witness is not this original process, thre"
+            "ad and lifetime",
         )
     if witness is None:
         raise ProjectSourceIntelligenceError(
@@ -407,7 +478,9 @@ def require_protected_owner(expected_plan: str | None = None) -> ProtectedOwner:
             + (f": {_ENTRY_FAILURE}" if _ENTRY_FAILURE else ""),
         )
     if _dumpable() == 1:
-        raise ProjectSourceIntelligenceError(UNAVAILABLE, "the protected owner became dumpable")
+        raise ProjectSourceIntelligenceError(
+            UNAVAILABLE, "the protected owner became dumpable"
+        )
     original_plan = witness.inputs.get("expected_plan")
     if expected_plan is not None and original_plan is None:
         # An entry WITHOUT ``--expect-plan`` (a non-CLI harness entry) binds
@@ -420,7 +493,9 @@ def require_protected_owner(expected_plan: str | None = None) -> ProtectedOwner:
             )
     elif expected_plan is not None and original_plan != expected_plan:
         raise ProjectSourceIntelligenceError(
-            UNAVAILABLE, "the protected owner's original plan identity differs from the applied plan"
+            UNAVAILABLE,
+            "the protected owner's original plan identity differs from the "
+            "applied plan",
         )
     return witness
 

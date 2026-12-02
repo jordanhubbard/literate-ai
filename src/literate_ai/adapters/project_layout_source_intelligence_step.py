@@ -59,9 +59,10 @@ import os
 import re
 import stat
 import weakref
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from literate_ai._filesystem import stat_is_link_or_reparse
 from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
@@ -124,7 +125,8 @@ def _journal_in(literate: Path, identity: str) -> Path:
         names = [
             name
             for name in os.listdir(literate)
-            if name.startswith(prefix) and re.fullmatch(r"[0-9a-f]{32}", name[len(prefix):])
+            if name.startswith(prefix)
+            and re.fullmatch(r"[0-9a-f]{32}", name[len(prefix) :])
         ]
     except FileNotFoundError:
         names = []
@@ -183,7 +185,9 @@ def _read_file(
     except psi.ProjectSourceIntelligenceError as exc:
         if exc.code == DEADLINE_EXPIRED:
             raise
-        raise ProjectLayoutPlanError(failure, f"{exc.code}: {exc.message}: {path}") from exc
+        raise ProjectLayoutPlanError(
+            failure, f"{exc.code}: {exc.message}: {path}"
+        ) from exc
 
 
 def _recovery_budget():
@@ -222,7 +226,9 @@ def _write_record(path: Path, value: dict, *, journal_node=None) -> None:
     try:
         opened = os.fstat(directory)
         if [opened.st_dev, opened.st_ino] != list(journal_node[:2]):
-            _fail("foreign_state", f"the source-index journal was replaced: {path.parent}")
+            _fail(
+                "foreign_state", f"the source-index journal was replaced: {path.parent}"
+            )
         descriptor = os.open(
             path.name,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
@@ -399,11 +405,7 @@ def _sidecars_present(root: Path, planned=()) -> list[str]:
         for effect in item.effects
         if type(effect) is dict and effect.get("kind") == "move"
     }
-    return [
-        name
-        for name in SIDECARS
-        if name in moved or os.path.lexists(root / name)
-    ]
+    return [name for name in SIDECARS if name in moved or os.path.lexists(root / name)]
 
 
 def plan_source_intelligence(root: Path, planned, StepPlan):
@@ -425,7 +427,10 @@ def plan_source_intelligence(root: Path, planned, StepPlan):
         provider = _provider(policy)
         # Case A is identity-only: the reviewed case C binding (no execution),
         # bounded by the PLANNING operation's own budget.
-        from literate_ai.source_intelligence_broker import Deadline, require_qualified_profile
+        from literate_ai.source_intelligence_broker import (
+            Deadline,
+            require_qualified_profile,
+        )
 
         # An implemented but UNQUALIFIED architecture profile blocks the plan
         # typed (no binding, no execution).
@@ -463,7 +468,7 @@ def source_intelligence_requirements(delegation, selected, planned) -> list[dict
         return []
     owners = [
         item
-        for step, item in zip(selected, planned)
+        for step, item in zip(selected, planned, strict=False)
         if _registered_owner(step)
     ]
     if any(not item.applicable for item in owners):
@@ -491,7 +496,7 @@ def source_intelligence_requirements(delegation, selected, planned) -> list[dict
     ]
 
 
-_ISSUED_STEPS: "weakref.WeakSet" = weakref.WeakSet()
+_ISSUED_STEPS: weakref.WeakSet = weakref.WeakSet()
 
 
 def _registered_owner(step) -> bool:
@@ -593,7 +598,9 @@ def bind_source_intelligence_delegation(issued, expected: str):
     try:
         verify_delegation_custody(issued, carriers[0])
     except ProjectLayoutPlanError as exc:
-        raise ProjectLayoutPlanError("source_intelligence_unbound", exc.message) from exc
+        raise ProjectLayoutPlanError(
+            "source_intelligence_unbound", exc.message
+        ) from exc
     return issue_source_intelligence_delegation(issued, carriers[0])
 
 
@@ -601,7 +608,9 @@ def bind_source_intelligence_delegation(issued, expected: str):
 # Apply
 
 
-def _move(source: Path, destination: Path, node, source_parent, destination_parent) -> None:
+def _move(
+    source: Path, destination: Path, node, source_parent, destination_parent
+) -> None:
     """No-replace move pinned to the RECORDED parent nodes (never parents
     recaptured by path at the move)."""
     from literate_ai.adapters.exclusive_directory import (
@@ -629,10 +638,14 @@ def _held_journal(root: Path, identity: str, effect: dict, litai_node):
 
     literate = Path(root) / "litai" / ".literate"
     if os.path.lexists(journal_path(root, identity)):
-        _fail("recovery_conflict", "a source-index journal for this plan already exists")
-    with hold_witnessed_staging(
-        literate, journal_name(identity) + "-", _AREAS
-    ) as (journal, _parent, witnesses):
+        _fail(
+            "recovery_conflict", "a source-index journal for this plan already exists"
+        )
+    with hold_witnessed_staging(literate, journal_name(identity) + "-", _AREAS) as (
+        journal,
+        _parent,
+        witnesses,
+    ):
         journal = Path(journal)
         areas = {area: list(witnesses[area][0][:2]) for area in _AREAS}
         _write_record(
@@ -736,9 +749,7 @@ def _apply(root: Path, bound: dict, after_publication) -> dict[str, Any]:
     snapshot = store.read()
     policy = snapshot.definition.source_intelligence
     if not bound["effects"]:
-        live_identity = (
-            _noop(_Plan).plan_identity if not _required(policy) else None
-        )
+        live_identity = _noop(_Plan).plan_identity if not _required(policy) else None
         if live_identity != bound["plan_identity"]:
             _fail(
                 "closure_changed",
@@ -757,7 +768,9 @@ def _apply(root: Path, bound: dict, after_publication) -> dict[str, Any]:
 
     require_qualified_profile()  # before the applied re-binding (no probe)
     deadline = Deadline(provider.engine.timeout_seconds)
-    effect = _live_effect(root, policy, deadline, provider) if _required(policy) else None
+    effect = (
+        _live_effect(root, policy, deadline, provider) if _required(policy) else None
+    )
     (expected,) = bound["effects"]
     if effect != expected or _identity(effect) != bound["plan_identity"]:
         _fail(
@@ -793,14 +806,34 @@ def _apply(root: Path, bound: dict, after_publication) -> dict[str, Any]:
     litai_node = directory_node(litai)
     with _held_journal(root, identity, effect, litai_node) as (journal, witnesses):
         return _apply_held(
-            root, journal, witnesses, identity, effect, litai_node, provider,
-            store, snapshot, require_live, after_publication, deadline,
+            root,
+            journal,
+            witnesses,
+            identity,
+            effect,
+            litai_node,
+            provider,
+            store,
+            snapshot,
+            require_live,
+            after_publication,
+            deadline,
         )
 
 
 def _apply_held(
-    root, journal, witnesses, identity, effect, litai_node, provider,
-    store, snapshot, require_live, after_publication, deadline,
+    root,
+    journal,
+    witnesses,
+    identity,
+    effect,
+    litai_node,
+    provider,
+    store,
+    snapshot,
+    require_live,
+    after_publication,
+    deadline,
 ) -> dict[str, Any]:
     from literate_ai._lock_order import acquiring
     from literate_ai.project_source_index import (
@@ -871,8 +904,13 @@ def _apply_held(
         if before is not None:
             pre_node = _file_node(target)
             _write_record(journal / "retire-intent.json", {"node": list(pre_node)})
-            _move(target, journal / "pre-image" / _DATABASE, pre_node,
-                  litai_node, area["pre-image"])
+            _move(
+                target,
+                journal / "pre-image" / _DATABASE,
+                pre_node,
+                litai_node,
+                area["pre-image"],
+            )
             _write_record(journal / "retired.json", {"node": list(pre_node)})
         _write_record(
             journal / "publish-intent.json",
@@ -891,9 +929,15 @@ def _apply_held(
             if store.read().content != snapshot.content:
                 _fail("plan_stale", "the project manifest changed during the check")
             published = _file_node(target)
-            if published != staged_node or _sha(
-                _read_file(target, deadline, expected=(*staged_node[:2], sealed_size))
-            ) != staged.identity:
+            if (
+                published != staged_node
+                or _sha(
+                    _read_file(
+                        target, deadline, expected=(*staged_node[:2], sealed_size)
+                    )
+                )
+                != staged.identity
+            ):
                 _fail("foreign_state", "the published CodeGraph database changed")
             for name in SIDECARS:
                 if os.path.lexists(root / name):
@@ -961,7 +1005,9 @@ def _linearized(target: Path, held_fd: int, node, identity: str, *, deadline) ->
     except OSError:
         return False
     if (named.st_dev, named.st_ino) != (status.st_dev, status.st_ino) or (
-        status.st_dev, status.st_ino) != tuple(node[:2]):
+        status.st_dev,
+        status.st_ino,
+    ) != tuple(node[:2]):
         return False
     digest, offset, size = hashlib.sha256(), 0, status.st_size
     while offset < size:
@@ -976,7 +1022,9 @@ def _linearized(target: Path, held_fd: int, node, identity: str, *, deadline) ->
         return False  # grew beyond the observed size
     closing = os.fstat(held_fd)
     if (closing.st_size, closing.st_mtime_ns, closing.st_ino) != (
-        status.st_size, status.st_mtime_ns, status.st_ino
+        status.st_size,
+        status.st_mtime_ns,
+        status.st_ino,
     ):
         return False
     return "sha256:" + digest.hexdigest() == identity
@@ -1022,7 +1070,9 @@ def recover_source_intelligence(root: Path, identity: str) -> dict[str, Any]:
         """The directory's node, required equal to the RECORDED one."""
         node = directory_node(path)
         if list(node[:2]) != list(expected[:2]):
-            _fail("recovery_conflict", f"a recorded source-index parent changed: {path}")
+            _fail(
+                "recovery_conflict", f"a recorded source-index parent changed: {path}"
+            )
         return node
 
     litai_node = recorded(root / "litai", intent["litai"])
@@ -1033,8 +1083,13 @@ def recover_source_intelligence(root: Path, identity: str) -> dict[str, Any]:
     gate = record("gate.json")
     lock = root / "litai" / "codegraph.lock"
     if gate is not None and node_at(lock) == gate["node"]:
-        _move(lock, journal / "gates-retired" / f"codegraph-gate-{gate['node'][1]}.lock",
-              gate["node"], litai_node, areas["gates-retired"])
+        _move(
+            lock,
+            journal / "gates-retired" / f"codegraph-gate-{gate['node'][1]}.lock",
+            gate["node"],
+            litai_node,
+            areas["gates-retired"],
+        )
     # An unpublished sealed database is PRESERVED in this journal (never
     # removed; reported as residue). There are no shadows (retired).
     stage = journal / "stage"

@@ -21,19 +21,21 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from literate_ai import project_source_index as psi
 from literate_ai.adapters.evidence_staging import (
     EvidenceStageRewriteRefused,
     EvidenceStagingError,
     evidence_staging,
 )
-from literate_ai import project_source_index as psi
 
 
 def _rollback_database(path: Path) -> bytes:
     connection = sqlite3.connect(path)
     try:
         connection.execute("create table t(a, b)")
-        connection.executemany("insert into t values(?, ?)", [(i, "x" * 40) for i in range(200)])
+        connection.executemany(
+            "insert into t values(?, ?)", [(i, "x" * 40) for i in range(200)]
+        )
         connection.commit()
         assert connection.execute("pragma journal_mode").fetchone() == ("delete",)
     finally:
@@ -72,12 +74,17 @@ class SqliteTransitionRuleTests(unittest.TestCase):
             tampered = bytearray(after)
             tampered[offset] ^= 0x5A
             self.assertFalse(
-                psi._sqlite_journal_mode_transition(self.before, bytes(tampered)), offset
+                psi._sqlite_journal_mode_transition(self.before, bytes(tampered)),
+                offset,
             )
-        self.assertFalse(psi._sqlite_journal_mode_transition(self.before, bytes(after) + b"\0"))
+        self.assertFalse(
+            psi._sqlite_journal_mode_transition(self.before, bytes(after) + b"\0")
+        )
         unequal = bytearray(after)
         unequal[95] ^= 1  # version-valid-for no longer equals the change counter
-        self.assertFalse(psi._sqlite_journal_mode_transition(self.before, bytes(unequal)))
+        self.assertFalse(
+            psi._sqlite_journal_mode_transition(self.before, bytes(unequal))
+        )
 
 
 class StageRewriteCustodyTests(unittest.TestCase):
@@ -127,7 +134,9 @@ class StageRewriteCustodyTests(unittest.TestCase):
         self.assertIn(b"FOREIGN-PEER-MARKER", database.read_bytes())
 
     def test_unknown_extra_entry_is_still_refused(self):
-        with self.assertRaisesRegex(EvidenceStagingError, "unknown or missing stage entry"):
+        with self.assertRaisesRegex(
+            EvidenceStagingError, "unknown or missing stage entry"
+        ):
             with evidence_staging(self.parent, prefix=".cg-") as stage:
                 database = self.stage_database(stage)
                 with self.rewritten(stage):
@@ -155,7 +164,9 @@ class StageRewriteCustodyTests(unittest.TestCase):
         self.assertFalse(stage.retired)
 
     def test_transient_present_before_the_writer_is_refused(self):
-        with self.assertRaisesRegex(EvidenceStagingError, "exists before the writer|unknown"):
+        with self.assertRaisesRegex(
+            EvidenceStagingError, "exists before the writer|unknown"
+        ):
             with evidence_staging(self.parent, prefix=".cg-") as stage:
                 database = self.stage_database(stage)
                 (database.parent / "codegraph.db-shm").write_bytes(b"")
@@ -226,7 +237,8 @@ class ContainedCheckRealProviderTests(unittest.TestCase):
         ProjectConfigurationStore(self.root).create(definition)
         (self.root / "src").mkdir()
         (self.root / "src" / "c2_app.py").write_text(
-            "def alpha(x):\n    return beta(x) + 1\n\n\ndef beta(y):\n    return y * 2\n"
+            "def alpha(x):\n    return beta(x) + 1\n\n\ndef beta(y):\n    r"
+            "eturn y * 2\n"
         )
         self.provider = psi.CodeGraphProjectSourceIntelligence(self.policy)
         self.provider.sync(self.root)
@@ -271,11 +283,14 @@ class ContainedCheckRealProviderTests(unittest.TestCase):
                 handle.seek(4096 + 64)
                 handle.write(b"FOREIGN-PEER-MARKER")
 
-        with self.observe_stage(tamper), self.assertRaises(
-            psi.ProjectSourceIntelligenceError
-        ) as caught:
+        with (
+            self.observe_stage(tamper),
+            self.assertRaises(psi.ProjectSourceIntelligenceError) as caught,
+        ):
             self.provider.check(self.root)
-        self.assertEqual(caught.exception.code, "project.source_intelligence_database_changed")
+        self.assertEqual(
+            caught.exception.code, "project.source_intelligence_database_changed"
+        )
         self.assertIsInstance(caught.exception.__cause__, EvidenceStageRewriteRefused)
         self.assertTrue(self.staged[0].exists())  # retained, not cleaned
 
@@ -283,16 +298,21 @@ class ContainedCheckRealProviderTests(unittest.TestCase):
         def extra(index):
             (index / "codegraph.lock").write_bytes(b"")
 
-        with self.observe_stage(extra), self.assertRaises(
-            psi.ProjectSourceIntelligenceError
-        ) as caught:
+        with (
+            self.observe_stage(extra),
+            self.assertRaises(psi.ProjectSourceIntelligenceError) as caught,
+        ):
             self.provider.check(self.root)
-        self.assertEqual(caught.exception.code, "project.source_intelligence_snapshot_unsafe")
+        self.assertEqual(
+            caught.exception.code, "project.source_intelligence_snapshot_unsafe"
+        )
         chain, cause = [], caught.exception
         while cause is not None:
             chain.append(str(cause))
             cause = cause.__cause__ or cause.__context__
-        self.assertTrue(any("unknown or missing stage entry" in text for text in chain), chain)
+        self.assertTrue(
+            any("unknown or missing stage entry" in text for text in chain), chain
+        )
         self.assertTrue((self.staged[0] / "litai" / "codegraph.lock").exists())
 
 

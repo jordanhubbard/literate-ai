@@ -1765,7 +1765,7 @@ class PlanningCustody:
     selected: tuple
 
 
-_LIVE_PLANNING: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_LIVE_PLANNING: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 # The ROOT each issued update plan was planned for (composer-recorded at
 # issue, keyed by the issued object's identity; removes only its own entry).
 _ISSUED_ROOTS: dict[int, tuple] = {}
@@ -1900,9 +1900,7 @@ def _plan_update_layout(
             _LIVE_PLANNING.pop(planning, None)
         plan["steps"] = [item.to_dict() for item in planned]
         blockers = [row for item in planned for row in item.blockers]
-        blockers.extend(
-            source_intelligence_requirements(delegation, selected, planned)
-        )
+        blockers.extend(source_intelligence_requirements(delegation, selected, planned))
         local_blockers, plan["local_edit_dispositions"] = _local_edit_requirements(
             selected, planned
         )
