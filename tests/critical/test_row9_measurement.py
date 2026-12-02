@@ -11,7 +11,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from literate_ai.evidence_ledger import EVIDENCE_RUN_ENVIRONMENT, open_run
+from literate_ai.evidence_ledger import (
+    EVIDENCE_PARENT_ENVIRONMENT,
+    EVIDENCE_RUN_ENVIRONMENT,
+    open_run,
+)
 from literate_ai.project_releases import load_release_policy
 from literate_ai.release_qualification import plan_qualification
 from literate_ai.row9_measurement import (
@@ -47,6 +51,9 @@ def _recorded_ledger(*programs: str) -> dict:
                 with mock.patch.dict(
                     os.environ, {EVIDENCE_RUN_ENVIRONMENT: str(run.root)}
                 ):
+                    # This is a fresh isolated run, so a parent from the outer
+                    # maintained test workflow cannot name one of its nodes.
+                    os.environ.pop(EVIDENCE_PARENT_ENVIRONMENT, None)
                     for number, program in enumerate(programs):
                         run_step([sys.executable, "-c", program], name=f"slot-{number}")
             finally:
@@ -65,6 +72,20 @@ class RecordedIntervalTests(unittest.TestCase):
         cls.ledger = _recorded_ledger(
             "import time; time.sleep(0.05)", "import time; time.sleep(0.05)"
         )
+
+    def test_fresh_fixture_does_not_inherit_another_runs_parent(self):
+        for parent in ("n0001", "n9999"):
+            with (
+                self.subTest(parent=parent),
+                mock.patch.dict(os.environ, {EVIDENCE_PARENT_ENVIRONMENT: parent}),
+            ):
+                ledger = _recorded_ledger("pass")
+                self.assertTrue(ledger["nodes"])
+                self.assertTrue(
+                    all(node["parent_id"] is None for node in ledger["nodes"])
+                )
+                self.assertEqual(measure_run("cold", ledger)["timing_issues"], [])
+                self.assertEqual(os.environ[EVIDENCE_PARENT_ENVIRONMENT], parent)
 
     def test_slot_seconds_come_from_the_recorded_ledger_nodes(self):
         slots = _slots(self.ledger)

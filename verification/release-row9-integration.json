@@ -1,0 +1,44 @@
+{
+  "schema": "literate-ai/scoped-source-verification@1",
+  "owner": "RELEASE-CLOSURE-001",
+  "base_commit": "9a6f95c3410d1203b07fc9e8734f8e3b59701c12",
+  "classification": "Linux ARM64 source/fixture integration; actual baseline/cold/warm/fresh-release measurement acceptance remains open",
+  "production_measurement_unchanged": true,
+  "source_sha256": "bb00c2b455280bd4161c60c557a7f811af74e817953de689d3c676c5a1712013",
+  "test_path": "tests/critical/test_row9_measurement.py",
+  "test_sha256": "d6fadb32bd0121d1c87dbba8ce64170c4d5167c1d15beaa00e3772cb7bcf01e3",
+  "diagnosis": {
+    "initial_result": "Compatible-pair positive refused both malformed timing inputs; assertions retained.",
+    "actual_recorded_parent": "n0001",
+    "actual_recorded_node": "n0001",
+    "issue": "parent_cycle",
+    "fresh_fixture_parent": null,
+    "fresh_fixture_issues": [],
+    "diagnosis_sha256": "0d60c27f409f1cac731ef67e7bfee31becf21883e6398966e96accaec63f89b0"
+  },
+  "checks": [
+    {
+      "command": [
+        "make",
+        "python-check",
+        "PYTHON_TEST_START_DIRECTORY=tests/critical",
+        "PYTHON_TEST_PATTERN=test_row9_measurement.py",
+        "PYTHON_TEST_WORKERS=1"
+      ],
+      "summary": {
+        "executed": 26,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 26,
+        "selected": 26,
+        "skipped": 0
+      },
+      "report_sha256": "4260f0ec8f16096320179efcbdb2eaef0ce4f4db74701e624c4214dc8e82fd5f"
+    }
+  ],
+  "remaining": [
+    "Final coherent source and owner records",
+    "Real fixed-candidate comparable baseline, cold, warm and fresh-release measurement",
+    "Broader integrated/native/release qualification"
+  ]
+}
