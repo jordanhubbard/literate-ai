@@ -814,6 +814,57 @@ def _framework_classification(
     return _classification(baseline, local, upstream)
 
 
+def _durable_producer_record(path: Path) -> bool:
+    """Whether ``path`` IS one record of the original Component producer's
+    persisted lock/audit pair, proved only by that producer's OWN records
+    (never a basename, baseline or import rewrite):
+
+    - the lock: ``path`` is the Component's ``ComponentLockStore`` endpoint and
+      ``current_component_lock_binding`` reads it as the producer's verified
+      selection (canonical lock bound to the Component's authorings, its
+      pinned input closure and the store unchanged during the read);
+    - the audit: ``path`` is the ``ComponentResolutionAuditStore`` endpoint for
+      the lock's OWN ``target_name`` and its canonical audit binds exactly that
+      lock's identity.
+
+    Anything else (no Component, no readable or verified lock, another
+    target, a foreign or stale audit) is not producer authority: False, so the
+    ordinary catalog retirement rule applies unchanged."""
+    from .component_lock_application import (
+        ProjectComponentLockSetError,
+        current_component_lock_binding,
+    )
+    from .component_locks import ComponentLockStore, ComponentLockStoreError
+    from .component_resolution_audits import (
+        ComponentResolutionAuditStore,
+        ComponentResolutionAuditStoreError,
+    )
+
+    path = Path(path)
+    component = path.parent
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        if not (component / "component.md").is_file():
+            return False
+        lock, _catalog = current_component_lock_binding(component)
+        target = path.resolve(strict=True)
+        if target == ComponentLockStore(component).path:
+            return True
+        audits = ComponentResolutionAuditStore(component, lock.target_name)
+        if target != audits.path:
+            return False
+        return audits.read().component_lock_identity == lock.identity
+    except (
+        ProjectComponentLockSetError,
+        ComponentLockStoreError,
+        ComponentResolutionAuditStoreError,
+        OSError,
+        ValueError,
+    ):
+        return False
+
+
 def _protect_dangling_roadmap_queue_owners(
     root: Path,
     files: tuple[ProjectUpdateFile, ...],
@@ -1121,10 +1172,44 @@ class FilesystemProjectUpdateAdapter:
                 f"{relative} is not the renewal owner's recorded producer record",
             )
 
+        catalog_roots = tuple(
+            {
+                *project.definition.component_roots,
+                *project.definition.flavor_roots,
+                *project.definition.skill_roots,
+                *project.definition.workflow_roots,
+                *project.definition.routing_roots,
+                *project.definition.mcp_roots,
+            }
+        )
+
+        def classify(relative, baseline, local, current):
+            classification = _framework_classification(
+                relative,
+                baseline,
+                local,
+                current,
+                catalog_roots=catalog_roots,
+                renewed=relative in renewals,
+            )
+            # DURABLE producer authority (every native plan, ordinary or
+            # layout): a would-be catalog retirement that IS the original
+            # Component producer's persisted lock/audit pair is kept. Only
+            # the candidate retirement is examined, so every other file
+            # (and every root without such a pair) is classified unchanged.
+            if (
+                classification is ProjectUpdateClassification.UPSTREAM_ONLY
+                and current is None
+                and observation is None
+                and _durable_producer_record(_project_path(root, relative))
+            ):
+                return ProjectUpdateClassification.PRESERVED_DYNAMIC
+            return classification
+
         files = tuple(
             ProjectUpdateFile(
                 relative,
-                _framework_classification(
+                classify(
                     relative,
                     baseline_by_path.get(relative),
                     local := local_identity(relative),
@@ -1133,17 +1218,6 @@ class FilesystemProjectUpdateAdapter:
                         if relative in upstream_content
                         else None
                     ),
-                    catalog_roots=tuple(
-                        {
-                            *project.definition.component_roots,
-                            *project.definition.flavor_roots,
-                            *project.definition.skill_roots,
-                            *project.definition.workflow_roots,
-                            *project.definition.routing_roots,
-                            *project.definition.mcp_roots,
-                        }
-                    ),
-                    renewed=relative in renewals,
                 ),
                 baseline_by_path.get(relative),
                 local,

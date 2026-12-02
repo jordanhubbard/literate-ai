@@ -597,6 +597,7 @@ class FrameworkLadderMixin(LadderMixin):
             ],
         )
         content = _origin(self.root)
+        self.content_origin = content
         steps = (*registered[:-1], content_step(origin_provider=lambda: content))
         decisions = {"rewrite_reference": self._references()}
 
@@ -1199,6 +1200,39 @@ class CurrentGenuinePairContinuationTests(
             row for row in self.update_plan["steps"] if row["owner"] == "content"
         ]
         self.assertTrue(content["applicable"], content)
+
+    def test_later_ordinary_update_keeps_the_current_pair(self):
+        """Codex #12b-1: after the layout continuation, a later ORDINARY
+        contained update (the original content owner's plan and apply, no
+        renewal chain) still classifies the producer pair from the producer's
+        OWN durable records (lock store binding, audit bound to that lock):
+        preserved-dynamic, never retired; both records stay exact and the
+        original checker reports them current."""
+        from literate_ai.adapters.project_update_apply import apply_project_update
+        from literate_ai.adapters.project_updates import (
+            FilesystemProjectUpdateAdapter,
+        )
+
+        self.fresh_update()
+        self.assert_producer_pair_kept("current")
+        origin = self.content_origin
+        with self._modeled():
+            plan = FilesystemProjectUpdateAdapter(
+                origin_provider=lambda: origin
+            ).plan(self.root)
+        pair = {
+            item.path: item.classification.value
+            for item in plan.files
+            if item.path.endswith("samples/hello-component/component.lock.json")
+            or item.path.endswith(
+                "samples/hello-component/component.resolution-audit.host.json"
+            )
+        }
+        self.assertEqual(len(pair), 2, pair)
+        self.assertEqual(set(pair.values()), {"preserved-dynamic"}, pair)
+        with self._modeled():
+            apply_project_update(plan, self.root)
+        self.assert_producer_pair_kept("current")
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX ladder fixture")
