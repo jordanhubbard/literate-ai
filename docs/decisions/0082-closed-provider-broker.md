@@ -2041,6 +2041,49 @@ ran on Windows. Darwin C6 stays on HOLD. Everything below is mock- or model-test
       | NT tests | `ce5d60eb…` |
 
     - **Union.** The re-pin stays deferred.
+15. **Addendum: the per-open byte-range-lock Key** (design fixed here, then implemented in the mediator;
+    UNQUALIFIED, MOCK only, NOT WIRED; production still refuses typed). Items 2 and 10 listed it as design only.
+    - **Why the kernel `Key` alone is not enough.** These are premises, owed natively as W13-lock-semantics:
+      - Every served open of an output is a duplicate of ONE held file object.
+      - An NT byte-range lock is owned by (file object, process, `Key`). The Win32 lock calls pass `Key` 0.
+        So in P, every open of the db is ONE owner, and an unlock through one open releases another open's lock.
+      - Locks are dropped at cleanup, when the LAST handle to the file object closes. B's held handle keeps the
+        object open, so P closing an open never drops that open's locks.
+      - Only P's process can unlock P's locks, so B cannot release them for P.
+      - Rewriting `Key` on its way to the kernel would therefore leave a closed open's locks held for the run.
+    - **The semantics.**
+      - **Owner.** Each served OUTPUT open (served by `_open_output`) gets its own lock `Key` when it is served.
+        The keys come from one per-run counter, start at 1, and are NEVER reused, even after a close or when a
+        handle value is reused. Input and directory opens get no key: each is a fresh file object, closed with
+        P's handle, so the kernel lock semantics already hold per open.
+      - **Mediation.** `NtLockFile` and `NtUnlockFile` become mediated stubs. On a live served output handle
+        they are ANSWERED from B's lock table and never reach the kernel. The owner is the open's key, and the
+        caller's `Key` argument is never honored: the reviewed caller (kernel32) passes 0. A non-zero caller
+        `Key`, including another open's key, is a sticky refusal.
+      - **Conflicts** (per output object, by file id). An exclusive request conflicts with any overlapping lock.
+        A shared request conflicts only with an overlapping exclusive lock of ANOTHER owner. A conflict with
+        `FailImmediately` is answered `STATUS_LOCK_NOT_GRANTED`. A conflict that would block is a sticky
+        refusal, because a broker-side wait is unreviewed (SQLite always fails immediately).
+      - **Unlock.** An unlock removes one lock of the SAME owner with the exact offset and length; an exclusive
+        lock goes first. Anything else (an unlock without a lock, or another open's range) is
+        `STATUS_RANGE_NOT_LOCKED`.
+      - **Close.** NtClose of a served output open drops that open's locks (the per-open cleanup). So does every
+        path that forgets a served entry: a census or use-time liveness failure, or a handle value served again.
+        Locks on a retired object stay with their open until it closes.
+      - **Refusals and denials.** On a delete-intent served handle (no read or write data access) the call is
+        answered `STATUS_ACCESS_DENIED`. A zero length, an `Event` or an `ApcRoutine` is a sticky refusal
+        (unreviewed). A range past 2^64 is answered `STATUS_INVALID_LOCK_RANGE`.
+      - **Foreign handles.** A lock call on a handle that is not a live served entry is identified at the
+        moment of the call. If it names a present or retired output object, it is a FOREIGN handle (for
+        example P's own duplicate of a served handle) and a sticky refusal: its kernel lock would be invisible
+        to the table. Any other handle continues to the kernel.
+    - **Residual (stated, not claimed).** The emulated locks are ADVISORY. The kernel does not check
+      `NtReadFile`/`NtWriteFile` against them. SQLite never reads or writes the db's lock-byte page and maps
+      `-shm`, so the provider does not depend on mandatory enforcement; W13-lock-semantics must witness that.
+      A lock issued by a direct `syscall` reaches the kernel with key 0. That is P's own self-confusion, not an
+      authenticity gap: the held share-READ object still refuses every foreign write.
+    - **Native qualification owed.** W13-lock-semantics, which now also requires a closed connection's locks
+      to be released. The census of key-bearing calls (W13-census) must show only the reviewed kernel32 forms.
 
 **Unmet (release-blocking; the platform batch adds implementation, not qualification):**
 
