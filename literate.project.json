@@ -54,7 +54,7 @@
     "implementation_identity": {
       "schema": "urn:literate-ai:schema:v1:content-identity",
       "algorithm": "sha256",
-      "digest": "5289afc8cab910721f90f46151fa32813816b16329ee7619bc8bc461e9795d97"
+      "digest": "30f4a26996d91b14df33a07aabf3e468c8a03f385ee61ccde7ee7fbc0c3a4c72"
     },
     "argv": [
       "{python}",
@@ -134,7 +134,7 @@
     "runner_identity": {
       "schema": "urn:literate-ai:schema:v1:content-identity",
       "algorithm": "sha256",
-      "digest": "03969b5d902305a6d4ebe7e0bf5fae0d732b5948707079ad6e84804b12c46fbf"
+      "digest": "a715508b30a85909fa3e89d82f206c5f4c49adef8d27f411aca97999edbafa77"
     },
     "required_evidence_kinds": [
       "acceptance-result",

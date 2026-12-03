@@ -24143,3 +24143,18 @@ PAGES-DEPLOY-001 retains failed website run `46994622286`: attempt 1 finalized a
   - [x] Record the sample-to-feature inventory
 - **Evidence:**
   - [x] Conformance acceptance and host-recipe tests pass for the rewired samples. `tests.conformance.test_sample_acceptance_interfaces`, `NeutralSampleLadderTests.test_all_host_recipes_compose_from_specs_and_real_flavors`, `test_freebsd_recipes_keep_native_flavor_and_exclude_foreign_samples`, and `test_derived_starter_oracle_matches_the_repository_greeting_card` passed on the make-managed interpreter. `make format-check` and `make lint` passed.
+
+### [x] SAMPLE-COVERAGE-002 — Restore base-sample contracts beside closed interfaces
+
+- **Priority:** P1
+- **Owner:** framework conformance samples
+- **Direction:** Restore the HTTP/MCP request-isolation and JavaScript lock-rejection contracts that the new base-sample oracles replaced, and keep the new closed interfaces beside them.
+- **Conclusion:** A scalar mapping must not stand in for an existing feature. The local-id status mapping and landmark rendering stay as closed interfaces. Request isolation stays open until a generated HTTP or MCP service is exercised. Language rejection is bound to the real lock path when that path rejects a non-JavaScript selection; otherwise that item stays explicitly open. WebMCP keeps its tool-registration and page-usability requirement and adds the title field contract beside it.
+- **Depends on:** SAMPLE-COVERAGE-001
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [x] Restore backend, frontend, and WebMCP requirements and add closed interfaces alongside them
+  - [x] Stop claiming request isolation or language rejection from a scalar result field
+  - [x] Re-pin the lifecycle driver, sample test runner, and documentation authority after review
+- **Evidence:**
+  - [x] Acceptance and host-recipe tests pass, and driver, runner, and documentation reviews are current. `tests.conformance.test_sample_acceptance_interfaces` and `test_all_host_recipes_compose_from_specs_and_real_flavors` passed. `make lint`, `make driver-review`, `make runner-review`, and `make documentation-review` are current. Driver `sha256:30f4a26996d91b14df33a07aabf3e468c8a03f385ee61ccde7ee7fbc0c3a4c72`, runner `sha256:a715508b30a85909fa3e89d82f206c5f4c49adef8d27f411aca97999edbafa77`, documentation `sha256:8c70f5a040f86c4b76b9afb79798a793e9e4f59b93e57ddfbf4637b5196acc95`.
