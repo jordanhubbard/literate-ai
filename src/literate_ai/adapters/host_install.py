@@ -1335,7 +1335,7 @@ def _extract_tar(
 ) -> None:
     count = 0
     total = 0
-    deferred: list[tuple[Path, Path]] = []
+    deferred: list[tuple[Path, Path, bool]] = []
     try:
         with tarfile.open(archive, mode) as bundle:
             for member in bundle:
@@ -1351,7 +1351,9 @@ def _extract_tar(
                     continue
                 if member.issym() or member.islnk():
                     link = _tar_link_target(member, strip_prefix)
-                    deferred.append((target, destination.joinpath(*link.parts)))
+                    deferred.append(
+                        (target, destination.joinpath(*link.parts), member.issym())
+                    )
                     continue
                 if not member.isfile():
                     raise HostInstallError(
@@ -1379,28 +1381,46 @@ def _extract_tar(
 
 
 def _tar_link_target(member: tarfile.TarInfo, strip_prefix: str) -> PurePosixPath:
-    raw = (
-        str(PurePosixPath(member.name).parent / member.linkname)
-        if member.issym()
-        else member.linkname
-    )
-    relative = _stripped_archive_path(raw, strip_prefix)
-    if relative is None:
+    relative = _stripped_archive_path(member.name, strip_prefix)
+    link = PurePosixPath(member.linkname.replace("\\", "/"))
+    if relative is None or link.is_absolute():
         raise HostInstallError(
             "host-install.archive-link-invalid",
             f"archive link {member.name!r} escapes the declared strip prefix",
         )
-    return relative
+    if member.issym():
+        parts = list(relative.parent.parts)
+    else:
+        try:
+            # Tar hard links name another archive member, rather than a sibling.
+            link = link if strip_prefix == "." else link.relative_to(strip_prefix)
+        except ValueError as exc:
+            raise HostInstallError(
+                "host-install.archive-link-invalid",
+                f"archive link {member.name!r} escapes the declared strip prefix",
+            ) from exc
+        parts = []
+    for part in link.parts:
+        if part == "..":
+            if not parts:
+                raise HostInstallError(
+                    "host-install.archive-link-invalid",
+                    f"archive link {member.name!r} escapes the declared strip prefix",
+                )
+            parts.pop()
+        else:
+            parts.append(part)
+    return PurePosixPath(*parts)
 
 
 def _materialize_archive_links(
-    pending: Sequence[tuple[Path, Path]], destination: Path
+    pending: Sequence[tuple[Path, Path, bool]], destination: Path
 ) -> None:
     unresolved = list(pending)
     while unresolved:
-        remaining: list[tuple[Path, Path]] = []
+        remaining: list[tuple[Path, Path, bool]] = []
         progressed = False
-        for target, source in unresolved:
+        for target, source, symbolic in unresolved:
             try:
                 source.relative_to(destination)
             except ValueError as exc:
@@ -1410,10 +1430,15 @@ def _materialize_archive_links(
                 ) from exc
             if source.is_file():
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target)
+                if symbolic:
+                    # Executables such as npm locate modules from their real path.
+                    # Only file links are admitted, after ordinary extraction ends.
+                    target.symlink_to(os.path.relpath(source, target.parent))
+                else:
+                    shutil.copy2(source, target)
                 progressed = True
             else:
-                remaining.append((target, source))
+                remaining.append((target, source, symbolic))
         if not progressed:
             raise HostInstallError(
                 "host-install.archive-link-invalid",

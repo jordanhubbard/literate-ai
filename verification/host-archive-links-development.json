@@ -1,0 +1,61 @@
+{
+  "status": "Source regressions and actual native tool installation pass; independent review and release qualification remain open",
+  "issue": "https://github.com/jordanhubbard/literate-ai/issues/529",
+  "work_id": "HOST-ARCHIVE-LINKS-001",
+  "pre_repair_source": "cce38bbefec479d78104fd218a33b141321da707",
+  "files": {
+    "src/literate_ai/adapters/host_install.py": "91bf0fa49de59d518325920606aa426a19c18e1e5277f46d8ad0123c1a23d367",
+    "tests/critical/test_host_install_archive_links.py": "c615ed5d4ff241057fe69ebbfc3517beb2fea9aa9dd74504026f2e23617d892b",
+    "tests/critical/test_host_install.py": "5bf795b6e753e357ed724dbdb40d9a59e162df941af88140fb8983128e3e32bf",
+    "src/literate_ai/adapters/development_evidence.py": "ecf33c261e94223c98428c7b692cda583ce59f325917416333be6994c21c4b56"
+  },
+  "counterexample": {
+    "summary": {
+      "executed": 1,
+      "failed": 1,
+      "known_failed": 0,
+      "passed": 0,
+      "selected": 8,
+      "skipped": 0
+    },
+    "report_sha256": "bcad8e207dfaea69f45b27f74cdd0199b50f14ef67c439bdce008c1e43a9f5eb",
+    "limit": "The maintained runner failed fast after the executable-link copy regression; seven selected cases did not execute."
+  },
+  "maintained_tests": {
+    "summary": {
+      "executed": 17,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 17,
+      "selected": 17,
+      "skipped": 0
+    },
+    "report_sha256": "a51fce748ecc085269b4dca9a646607cf9d573b23a84210a5fba3bc3ee1257b5",
+    "scope": "Host-install source and filesystem controls on Linux; not an installed application or platform matrix"
+  },
+  "native_installation": {
+    "platform": "Linux",
+    "machine": "aarch64",
+    "owner_sha256": "91bf0fa49de59d518325920606aa426a19c18e1e5277f46d8ad0123c1a23d367",
+    "artifact_version": "24.19.0",
+    "artifact_digest": "01443c1e1a29e531ccad5a46fefa6df490d2189c49f7955904aecdbb0fe86fdc",
+    "artifact_url": "https://nodejs.org/dist/v24.19.0/node-v24.19.0-linux-arm64.tar.xz",
+    "manifest_current": true,
+    "npm_is_symlink": true,
+    "npm_target_within_install": true,
+    "results": {
+      "node": "v24.19.0",
+      "architecture": "arm64",
+      "npm": "11.17.0"
+    },
+    "scope": "First-use native host tool installation only; no generation, application or release qualification"
+  },
+  "unchanged_owners": [
+    "_stripped_archive_path",
+    "_extract_zip"
+  ],
+  "original_host_install_test_bytes_unchanged": true,
+  "driver_review_renewed": false,
+  "application_qualification": false,
+  "release_qualification": false
+}

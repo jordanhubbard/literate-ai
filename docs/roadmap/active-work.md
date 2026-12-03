@@ -33690,3 +33690,21 @@ preserved. No feature, authority review or release receipt is repinned by cleanu
   - [x] Full repository formatting, lint and public-export checks pass; the production development-evidence guard stays byte-identical.
 
 - **Validation:** At `a7886349f`, all eight maintained controls pass without skips; the original three test method ASTs are unchanged. Full repository format, lint and public-export checks pass. The real plan falls from 116 findings to seven, removing 96 supported-command, 12 global-option and one version-label false diagnostics while retaining the original contextual candidates and stale-review warning. See [source validation](../../verification/documentation-command-inventory-repair.json). Native and complete-release acceptance remain separate.
+
+### [ ] HOST-ARCHIVE-LINKS-001 — Preserve contained relative links in pinned host-tool archives
+
+- **GitHub issue:** [#529](https://github.com/jordanhubbard/literate-ai/issues/529)
+- **Release target:** 1.4.0
+- **Priority:** P1
+- **Owner:** framework host-install archive extraction and native toolchain bootstrap
+- **Direction:** Keep first-use host tool provisioning functional on supported native workers without relaxing archive containment.
+- **Conclusion:** The real Linux ARM64 bootstrap at `cce38bbef` verified the pinned Node 24.19.0 archive but refused its contained parent-relative npm link. The extractor now normalizes link targets within the stripped root, without admitting parent components in member names or permitting links to leave and reenter the root. Deferred symbolic file links retain executable module location; hard-link content behavior remains unchanged. Native packages supplied the operational worker while this managed-archive defect was repaired.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [x] Separate contained link-target normalization from unchanged strict member-path validation; preserve executable symbolic file links after regular extraction.
+- **Evidence:**
+  - [x] The original extractor fails the maintained executable-link regression. All 17 host-install and new link controls pass on Linux without skips, including absolute, prefix escape/reentry, missing and cyclic link refusals and unchanged member traversal.
+  - [x] An actual first-use Linux ARM64 installation through the repaired owner verifies the unchanged pinned archive digest and runs Node 24.19.0 and npm 11.17.0; npm remains a contained symbolic link.
+  - [ ] Independent TCB review and supported driver-pin renewal; final combined source, installed and release qualification.
+- **Development evidence:** [Host archive link repair](../../verification/host-archive-links-development.json) binds the owner and pinned artifact. The original host-install tests, ZIP extractor, strict member-path owner and protected development-evidence guard remain unchanged. Tool-installation success does not establish generation, application or release acceptance.

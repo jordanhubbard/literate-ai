@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Host tool bootstrap preserves contained relative executable links in managed
+  tar archives, allowing fresh Node.js and npm installation while retaining
+  strict archive-member and strip-prefix traversal checks.
+
 - Documentation drift plans recognize the complete current command catalog and
   distinguish global-option and version examples from obsolete commands.
 
