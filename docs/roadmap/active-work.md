@@ -7790,6 +7790,35 @@ the reported failure.
 <a id="test-cache-001-checkpointgate-skip-logic-is-not-dependency-aware-it-only-detects-a-changed-test-file-not-a-changed-dependency"></a>
 ### [~] TEST-CACHE-001 — Complete dependency-bound qualification reuse
 
+- **Composition custody portability repair checkpoint:** The frozen
+  `84c60bfda` Windows module passes all six Make-purpose cases, then stops at
+  an unconditional `os.fork()` call: 18 passed, one failed, four skipped and
+  23 unexecuted out of 46 selected. Three custody tests combine portable
+  thread/context checks with inherited-process checks. Split their fork-only
+  operations into three explicitly guarded cases while retaining every
+  original custody assertion and Windows' portable coverage. The repaired
+  Windows run then passes 29 and stops at the real held-directory case: the
+  production owner explicitly requires no-follow descriptor-relative opens,
+  which Windows lacks. Give that positive case its documented prerequisite
+  and add a portable refusal control that retains already-held file custody
+  when directory primitives are absent. Preserve both original failed runs.
+  This agent owns
+  the composition test module, this queue record and bounded verification.
+  The Mac installed-wheel run remains on its original clean `84c60bfda`
+  worktree; collect that result unchanged. Validate the repaired module on
+  Linux, macOS and Windows before freezing the next candidate. No production
+  guard, review pin, profile, grant, release goal or milestone changes.
+  The repaired 50-case module passes on Linux (50 passed, zero skipped),
+  macOS (42 passed, eight Linux-only skips), and Windows (38 passed, twelve
+  explicit capability skips). All 173 original assertion calls are retained;
+  Windows executes every portable thread/context and owner-unwind check. See
+  [`composition-custody-portability-development.json`](../../verification/composition-custody-portability-development.json).
+  The original Mac whole-wheel run separately failed: four readmission checks
+  passed and two installed `readmit --apply` calls exceeded their unchanged
+  120-second deadlines. Preserve that failed gate; investigate the public
+  apply path before the next broad qualification. This fixture repair does
+  not establish current whole-wheel or release qualification.
+
 - **Make-purpose portability repair checkpoint:** The exact `b3b9c0013`
   macOS worker cannot parse any repository Make target: GNU Make 3.81 rejects
   the combined target-specific `override export` declaration. The declared
@@ -7814,8 +7843,8 @@ the reported failure.
   unsupported counts on other hosts.
   Completed development proof: Linux GNU Make 4.3 passes all 46 module cases;
   native macOS GNU Make 3.81 passes 38 and explicitly skips the eight Linux-only
-  cases. All six Make-purpose cases pass on each host; all 44 original test
-  bodies remain unchanged. See
+  cases. All six Make-purpose cases pass on each host; that repair kept all
+  44 original test bodies unchanged. See
   [`make381-portability-development.json`](../../verification/make381-portability-development.json).
   Next freeze the repaired source and run its full qualification; this focused
   proof does not qualify the new source or replace any original failed result.

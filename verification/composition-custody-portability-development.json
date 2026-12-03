@@ -1,0 +1,82 @@
+{
+  "schema": "literate-ai/composition-custody-portability-development@1",
+  "roadmap_item": "TEST-CACHE-001",
+  "source_base": "84c60bfda0137e32bf186fcf5f893a2709e1f687",
+  "source_test_sha256": "d16c4bce141e565e332e154c57072e2d1306022b61a7c415876bf929b2608436",
+  "original_assertion_calls_preserved": 173,
+  "repaired_assertion_calls": 181,
+  "changes": [
+    "Separate inherited-fork checks from portable thread/context custody checks.",
+    "Keep original process-refusal assertions on hosts with fork.",
+    "Declare the real held-directory test no-follow/dir-fd prerequisites.",
+    "Verify missing directory primitives fail closed without losing an already held file."
+  ],
+  "results": {
+    "linux": {
+      "summary": {
+        "executed": 50,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 50,
+        "selected": 50,
+        "skipped": 0
+      },
+      "report_sha256": "269902731457bb9a35e1560190833062e373b1efac4256b86247963e827e391f"
+    },
+    "macos": {
+      "summary": {
+        "executed": 42,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 42,
+        "selected": 50,
+        "skipped": 8
+      },
+      "report_sha256": "0706dccb445c485a1da42f4dbafd61e06c1e0104a4800f71ca4424e6c5affb92"
+    },
+    "windows": {
+      "summary": {
+        "executed": 38,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 38,
+        "selected": 50,
+        "skipped": 12
+      },
+      "report_sha256": "d83a15680764b411108102d118697c5d3a7a1ee464fd60d131b2055fd5d85c22"
+    }
+  },
+  "preserved_windows_failures": [
+    {
+      "selected": 46,
+      "passed": 18,
+      "errors": 1,
+      "skipped": 4,
+      "unexecuted": 23,
+      "reason": "os.fork unavailable"
+    },
+    {
+      "selected": 49,
+      "passed": 29,
+      "errors": 1,
+      "skipped": 7,
+      "unexecuted": 12,
+      "reason": "descriptor-relative no-follow directory opens unavailable"
+    }
+  ],
+  "unsupported_cases": {
+    "macos": [
+      "eight Linux-only stamp/catalog controls"
+    ],
+    "windows": [
+      "eight Linux-only stamp/catalog controls",
+      "three inherited-fork controls",
+      "one real no-follow directory-listing control"
+    ]
+  },
+  "portable_windows_custody_checks_passed": true,
+  "all_six_make_purpose_controls_passed_on_each_platform": true,
+  "production_source_unchanged": true,
+  "release_scope_unchanged": true,
+  "full_release_qualified": false
+}

@@ -669,6 +669,12 @@ class ResourceScopeTests(unittest.TestCase):
                     with self.assertRaises(TypeError):
                         operation(value)
 
+    @unittest.skipUnless(
+        getattr(os, "O_NOFOLLOW", None) is not None
+        and hasattr(os, "fstat")
+        and os.open in os.supports_dir_fd,
+        "requires no-follow directory descriptors",
+    )
     def test_real_held_closure_is_rechecked_through_the_same_object(self):
         from literate_ai.projects import PinnedInputClosure, PinnedInputClosureError
 
@@ -687,6 +693,21 @@ class ResourceScopeTests(unittest.TestCase):
             )
         with self.assertRaises(PinnedInputClosureError):
             closure.require_unchanged()  # released by the scope
+
+    def test_missing_directory_primitives_refuse_without_losing_held_files(self):
+        from literate_ai.projects import PinnedInputClosure, PinnedInputClosureError
+
+        root = _fixture(self)
+        closure = PinnedInputClosure()
+        self.addCleanup(closure.release)
+        closure.pin(root / "SKILL.md", boundary=root, label="skill")
+        with mock.patch.object(os, "supports_dir_fd", set()):
+            with self.assertRaises(PinnedInputClosureError) as caught:
+                closure.pin_listing(
+                    root / "docs", boundary=root, label="docs", maximum_entries=100
+                )
+        self.assertEqual(caught.exception.code, "inputs.closure_listing_unsupported")
+        closure.require_unchanged()
 
     def test_outcomes_are_issued_once_for_derived_pins(self):
         scope, *_ = self.held_scope()
@@ -806,7 +827,7 @@ class ResourceScopeTests(unittest.TestCase):
             ),
         )
 
-    def test_other_thread_or_process_is_refused(self):
+    def test_other_thread_is_refused(self):
         scope, *_ = self.held_scope()
         outcomes = self.outcomes(scope)
         self.assertEqual(
@@ -820,6 +841,15 @@ class ResourceScopeTests(unittest.TestCase):
             ),
             ["documentation_composition.scope_not_live"],
         )
+        # The owner, in its own thread and process, still admits the original.
+        self.assertIs(
+            composition.prepublication_boundary(scope, result).composition, result
+        )
+
+    @unittest.skipUnless(hasattr(os, "fork"), "requires an inherited forked scope")
+    def test_forked_process_cannot_use_the_owner_scope(self):
+        scope, *_ = self.held_scope()
+        result = self.compose(scope, self.outcomes(scope))
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
             self.assertEqual(
@@ -828,7 +858,6 @@ class ResourceScopeTests(unittest.TestCase):
                 ),
                 0,
             )
-        # The owner, in its own thread and process, still admits the original.
         self.assertIs(
             composition.prepublication_boundary(scope, result).composition, result
         )
@@ -842,10 +871,6 @@ class ResourceScopeTests(unittest.TestCase):
 
         # Another thread of the same process.
         self.assertEqual(_in_other_thread(scope.release), [foreign])
-        # A forked child: refused there, and nothing released in the child.
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)
-            self.assertEqual(_refused_in_child(scope.release, foreign, untouched), 0)
         # Another (empty) context and a COPY of the owner's context.
         for context in (contextvars.Context(), contextvars.copy_context()):
             with self.assertRaises(composition.CompositionUnknown) as caught:
@@ -865,6 +890,26 @@ class ResourceScopeTests(unittest.TestCase):
         self.assertEqual([item.released for item in capabilities], [1, 1, 1])
         self.assertUnknown("scope_not_live", scope._require_live)
 
+    @unittest.skipUnless(hasattr(os, "fork"), "requires an inherited forked scope")
+    def test_forked_process_cannot_release_the_owner_scope(self):
+        scope, *capabilities = self.held_scope()
+        foreign = "documentation_composition.scope_release_foreign"
+
+        def untouched():
+            return all(item.released == 0 for item in capabilities)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            self.assertEqual(_refused_in_child(scope.release, foreign, untouched), 0)
+        self.assertTrue(untouched())
+        scope._require_live()
+        result = self.compose(scope)
+        self.assertIs(
+            composition.prepublication_boundary(scope, result).composition, result
+        )
+        scope.release()
+        self.assertEqual([item.released for item in capabilities], [1, 1, 1])
+
     def test_a_foreign_release_of_a_held_participant_capability_is_refused(self):
         from literate_ai.adapters import documentation_authority_run as run_module
 
@@ -877,16 +922,33 @@ class ResourceScopeTests(unittest.TestCase):
             + contract.DOCUMENTATION_COORDINATE
         )
         self.assertEqual(_in_other_thread(held.release), [foreign])
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)
-            self.assertEqual(
-                _refused_in_child(held.release, foreign, lambda: not released), 0
-            )
         # The owner's custody is intact: still current, nothing released.
         self.assertEqual(released, [])
         held.require_unchanged()
         held.release()
         self.assertEqual(released, ["stack"])
+        held.release()
+        self.assertEqual(released, ["stack"])
+
+    @unittest.skipUnless(hasattr(os, "fork"), "requires an inherited forked capability")
+    def test_forked_process_cannot_release_a_held_participant_capability(self):
+        from literate_ai.adapters import documentation_authority_run as run_module
+
+        released: list[str] = []
+        held = run_module._Held(contract.DOCUMENTATION_COORDINATE)
+        held.own(lambda: released.append("stack"))
+        held.attach(lambda: None)
+        foreign = (
+            "documentation_composition.capability_release_foreign:"
+            + contract.DOCUMENTATION_COORDINATE
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            self.assertEqual(
+                _refused_in_child(held.release, foreign, lambda: not released), 0
+            )
+        self.assertEqual(released, [])
+        held.require_unchanged()
         held.release()
         self.assertEqual(released, ["stack"])
 
