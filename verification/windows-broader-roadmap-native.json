@@ -1,0 +1,164 @@
+{
+  "schema": "literate-ai/scoped-source-verification@1",
+  "owner": "RELEASE-INTEGRATION-005",
+  "source_commit": "93c79d5e42db34c255255472d8b5c83d21aa6277",
+  "classification": "Supplied native Windows source-export controls for both process helpers and roadmap writers; not noneditable installed, complete platform or release qualification",
+  "files": [
+    {
+      "path": "src/literate_ai/adapters/_processes.py",
+      "sha256": "26ecb3c53bec50fb967f586628a7f75739f8eefb258c557620626e196c0dd67c"
+    },
+    {
+      "path": "src/literate_ai/project_template/scripts/_bootstrap_processes.py",
+      "sha256": "26ecb3c53bec50fb967f586628a7f75739f8eefb258c557620626e196c0dd67c"
+    },
+    {
+      "path": "src/literate_ai/cli/work.py",
+      "sha256": "b68e8bdde517db292bcd0bfde8c640cb00f2c71de5b28351ef28fd3cad8bff92"
+    },
+    {
+      "path": "scripts/windows_release_gate.py",
+      "sha256": "e6c8221e78bd7e76deae58649810bdf6bde6035091224da24889697336a5cd33"
+    },
+    {
+      "path": "tests/critical/test_windows_exit_cache.py",
+      "sha256": "dde5d6ac97bdde4593f8dbef008b55e73a092dd850d9f83ff990114bc1e544dd"
+    },
+    {
+      "path": "tests/critical/test_windows_gate_isolation.py",
+      "sha256": "b54db54f06c6fec8f8886b2033700c92ed4c569740c33172c0ccc50d2c3d2842"
+    },
+    {
+      "path": "tests/critical/test_windows_job_fallback.py",
+      "sha256": "e95322e970fa3e098cb1474b62706823d4181387eeb2df86f16ebf8090c4ff60"
+    },
+    {
+      "path": "tests/e2e/test_work_queue_scope.py",
+      "sha256": "78fec30646911371b6c8af99f76bfebd32b3956310ee32afa62d9f42f4376391"
+    },
+    {
+      "path": "tests/support/native_repository.py",
+      "sha256": "549228a7ec11c731818deac7456c4851465148a7e0064b005aeb160053673aec"
+    },
+    {
+      "path": "tests/support/windows_lock_observation.py",
+      "sha256": "0b5840593011d83cf9fa7404926c9b5ac0679a2fbdb6f5b6ad55510487d2710f"
+    }
+  ],
+  "native": {
+    "source_commit": "93c79d5e42db34c255255472d8b5c83d21aa6277",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python_version": "3.12.10",
+    "python_sha256": "0b471133e110cfb53a061cad528ce8e517d7b9ac41a0a396c39ad795a487fc14",
+    "modules": [
+      "tests.critical.test_windows_gate_isolation",
+      "tests.critical.test_windows_exit_cache",
+      "tests.critical.test_windows_job_fallback",
+      "tests.e2e.test_work_queue_scope"
+    ],
+    "tests_run": 38,
+    "successful": true,
+    "failures": 0,
+    "errors": 0,
+    "skipped": [],
+    "outcomes": {
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_failed_check_terminates_its_owned_competing_process": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_failed_live_control_never_starts_either_ladder": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_independent_checks_overlap_and_retain_separate_complete_streams": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_isolated_failure_prevents_parallel_execution": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_live_case_runs_serially_before_remaining_parallel_roots": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_main_keeps_live_control_before_both_independent_ladders": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_native_run_directories_preserve_failed_and_legacy_evidence": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_parallel_failure_is_not_reported_as_success": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_parent_closes_each_log_before_the_next_check_starts": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_real_script_entrypoint_reaches_help_once": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_run_specific_reports_and_pytest_base_preserve_test_inventory": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_second_log_open_failure_closes_first_stream_and_releases_owner": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_single_worker_request_keeps_the_remaining_suite_serial": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_whole_script_watchdog_cancels_its_real_child": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_whole_script_watchdog_preserves_success_and_original_arguments": "passed",
+      "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests.test_whole_script_watchdog_refuses_a_larger_or_unbounded_grant": "passed",
+      "tests.critical.test_windows_exit_cache.NativeWindowsExitCacheTests.test_caller_wait_returns_only_after_the_owned_kernel_object_signals": "passed",
+      "tests.critical.test_windows_exit_cache.WindowsExitCacheTests.test_confirmed_job_preserves_the_callers_actual_kernel_wait": "passed",
+      "tests.critical.test_windows_exit_cache.WindowsExitCacheTests.test_exit_cache_without_kernel_completion_is_a_model_counterexample": "passed",
+      "tests.critical.test_windows_exit_cache.WindowsExitCacheTests.test_unconfirmed_job_preserves_root_fallback_and_caller_wait": "passed",
+      "tests.critical.test_windows_job_fallback.NativeWindowsJobCleanupTests.test_output_overflow_retires_descendant": "passed",
+      "tests.critical.test_windows_job_fallback.NativeWindowsJobCleanupTests.test_success_retires_descendant_after_root_exit": "passed",
+      "tests.critical.test_windows_job_fallback.NativeWindowsJobCleanupTests.test_timeout_retires_descendant": "passed",
+      "tests.critical.test_windows_job_fallback.WindowsJobFallbackTests.test_missing_failed_or_released_job_retains_fallback_and_root_kill": "passed",
+      "tests.critical.test_windows_job_fallback.WindowsJobFallbackTests.test_pending_job_claim_is_not_reported_as_success": "passed",
+      "tests.critical.test_windows_job_fallback.WindowsJobFallbackTests.test_successful_job_does_not_repeat_termination_of_a_running_root": "passed",
+      "tests.critical.test_windows_job_fallback.WindowsJobFallbackTests.test_successful_job_retirement_never_starts_fallback_in_repeated_cleanup": "passed",
+      "tests.e2e.test_work_queue_scope.CanonicalWorkQueueTests.test_canonical_project_keeps_its_conventional_queue": "passed",
+      "tests.e2e.test_work_queue_scope.CanonicalWorkQueueTests.test_concurrent_close_refuses_without_losing_work_and_releases_lock": "passed",
+      "tests.e2e.test_work_queue_scope.CanonicalWorkQueueTests.test_concurrent_record_refuses_without_losing_work_and_releases_lock": "passed",
+      "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_absent_framework_queue_refuses_and_creates_nothing": "passed",
+      "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_concurrent_close_refuses_without_losing_work_and_releases_lock": "passed",
+      "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_concurrent_record_refuses_without_losing_work_and_releases_lock": "passed",
+      "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_mcp_record_uses_the_same_framework_queue": "passed",
+      "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_nested_git_created_during_publication_preserves_its_tracked_stage": "passed",
+      "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_nested_git_refuses_to_edit_the_selected_queue": "passed",
+      "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_redirected_framework_queue_refuses_without_taking_the_target": "passed",
+      "tests.e2e.test_work_queue_scope.ContainedWorkQueueTests.test_two_committed_queues_close_only_the_selected_framework_item": "passed"
+    },
+    "source_unchanged": true,
+    "seconds": 550.2349999998696
+  },
+  "source_archive": {
+    "source_commit": "93c79d5e42db34c255255472d8b5c83d21aa6277",
+    "archive_sha256": "1db81ba5b17ceccfea150941107320e38af843b7f32340e6f6ea2d76c5003610",
+    "archive_size": 7973576,
+    "files": 2222,
+    "maximum_relative_path_length": 121,
+    "canonical_origin": {
+      "git_revision": "93c79d5e42db34c255255472d8b5c83d21aa6277",
+      "repository_url": "https://github.com/jordanhubbard/literate-ai",
+      "schema": "literate-ai/distribution-origin@1"
+    },
+    "origin_producer": "tools/build_backend/literate_ai_build_backend.py:_embedded_distribution_origin",
+    "origin_producer_sha256": "c13106d7397f9ccdcb4a3d8780c779daa1ab3461b52978ec74142ecabc23e7d7",
+    "scope": "Source export with canonical distribution provenance; not installed-wheel qualification"
+  },
+  "artifact_hashes": {
+    "native-test-evidence.tar.gz": "ff193c9823d716b1e5cb75a9f36e023d25ac46ad3813c121c3031e486c74a905",
+    "result-native-result.json": "012518059372e8977e49189350c0295dfdf1bf31a648565214ad92314affb7d0",
+    "result-native.stderr.log": "7d3b3388cd58eb2da2a42099ab3411b395250cd58e829bd1dfbf12934ce0a08c",
+    "result-native.stdout.log": "c39c8c1a93b28cf6669359b40ecc5275a8ba38458552e28883432a15ccfc76fb",
+    "result-dependencies.txt": "c8d2e75435be758bbcbf390726d9a42af568b14643215e2d99a039d85a7fe177"
+  },
+  "scope_notes": [
+    "The original watchdog and actual Windows process-handle signal controls pass with original deadlines and no added cleanup retries.",
+    "Runtime and bootstrap process helpers are both exercised by the unchanged exit-cache controls.",
+    "All eleven roadmap cases pass, including independent record/close contention and later publication in conventional and contained layouts.",
+    "The source export embeds provenance through the canonical PEP 517 backend from the actual clean Git revision; this is not an installed distribution observation.",
+    "All exported tracked source bytes match the clean source revision before transfer and after native execution."
+  ],
+  "prior_attempts": [
+    {
+      "classification": "Incomplete source export and launcher infrastructure, retained without production changes",
+      "indexed_executions": 23,
+      "passed": 14,
+      "failures": 8,
+      "errors": 1,
+      "skipped": [],
+      "source_unchanged": true,
+      "test_coverage_limit": "The missing watchdog support module produced one loader placeholder; its sixteen real tests did not execute. Eight contained cases refused in setup before exercising their work operation.",
+      "causes": [
+        "Initial PowerShell exit-status observation refused after dependencies installed; no tests ran in that launch. The controller now obtains the native child wait status.",
+        "The first test export omitted tests.support.windows_lock_observation and the canonical source-origin resource. The completed export includes tracked test support and provenance from the existing build backend.",
+        "Individual evidence downloads were refused by the transport path guard; results were collected through the supported evidence bundle. No path guard was bypassed."
+      ],
+      "artifact_hashes": {
+        "remote-evidence.tar.gz": "196cf18e3ee8891b3d0ed06fb1c449c9619a1809bc4f31c89784dfd180556871",
+        "native-test-evidence.tar.gz": "f37abb1ce591d870832da754ac26009dd46fa2c5c4929568a3e78d5d61d7bd00",
+        "result-native-result.json": "7a6a0b3a33a5db4a17d838ff2474a2369d2734894e38e62e62a6408640246f17",
+        "result-native.stderr.log": "1bb7b88c779788b8a9a39536a90ded88e1666c98fcf3fa3f1d8d79aaf736c5f3"
+      }
+    }
+  ],
+  "remaining": [
+    "Independent review and canonical authority records for the combined release source",
+    "Fresh noneditable-installed and complete supported-platform qualification",
+    "Exact-head and resulting-main release gates and contribution closure"
+  ]
+}

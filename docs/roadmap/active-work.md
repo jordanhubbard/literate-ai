@@ -5863,6 +5863,20 @@ invalid. Ordinary queue items do not gain separate files merely to satisfy this 
 
 ## Open pull-request landing queue
 
+### Arrivals observed during final qualification (2026-12-03 UTC)
+
+The recovered read-only contribution sweep observed 114 open issues, 56 open
+reviews, 370 branch references and 290 registered worktrees. It reports 25
+included open tracker items and 263 unclassified contribution records; these
+counts include branch and worktree bookkeeping. Readiness remains false, and
+the original provider-502 attempt is retained separately. The existing
+RELEASE-INTEGRATION-005 owner retains contribution reconciliation and landing.
+
+| Review | Observed head | Next action and evidence boundary |
+| --- | --- | --- |
+| [#528 — Close the Windows gate handle before temp-directory teardown](https://github.com/jordanhubbard/literate-ai/pull/528) | `c133c6d12f5228f3b66ee405a6c9ac6dfed2bb50` | Review a possible residual cleanup issue before collection. Its cited failing revision precedes #527. Its proposed deletion retry uses `poll()` as death proof, while the retained exit-cache model demonstrates that cached status can precede kernel completion. The current source passes the original native watchdog without that retry. Require a current reproducer and independent completion evidence before treating this as another product blocker; preserve the original assertions and deadlines. |
+| [#526 — Propose first-class roadmap-backed project task management](https://github.com/jordanhubbard/literate-ai/pull/526) | `4dbe4dbe183c6fc9b5b1766a1511b050c7b3808e` | ADR 0083 remains Proposed and awaits explicit acceptance before implementation. |
+
 ### Current 1.4 forge inventory (2026-11-22)
 
 The full current-repository inventory has 50 open reviews. Exact Git
@@ -24730,6 +24744,10 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
     The dependency module passes all 38 cases without skips. The
     [source receipt](../../verification/roadmap-concurrent-writer-repair.json)
     retains the original double-success/lost-update result and exact tested bytes.
+    On the aligned supplied Windows 11 worker, all eleven queue cases also pass
+    under Python 3.12.10, including both layouts' independent-process contention,
+    subsequent publication and existing path/staging controls; see the
+    [native source receipt](../../verification/windows-broader-roadmap-native.json).
   - [ ] Renew installed/native and integrated qualification on the consolidated release candidate.
 
 - **Windows wait repair (landed; combined qualification open):** PR
@@ -24746,6 +24764,15 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
   [Hosted artifact evidence](../../verification/windows-kernel-wait-hosted-controls.json)
   records the exact source, artifact identities and per-case controls. Skips
   remain uncovered, and this does not qualify the release.
+  The broader candidate at `93c79d5e4` now passes all 38 selected native Windows
+  cases without skips: 16 watchdog/isolation controls, four runtime/bootstrap
+  exit-cache controls, seven fallback controls and eleven roadmap queue cases.
+  The original watchdog and independent kernel-signal checks pass with unchanged
+  deadlines and no added directory-removal retry. Source bytes remain unchanged
+  across execution. The [broader native source receipt](../../verification/windows-broader-roadmap-native.json)
+  retains the initial export/launcher failures and completed corrected-closure
+  census. Provenance comes from the canonical build backend; this source export
+  does not establish a noneditable installation or full platform qualification.
   The portable source cohort passes 27 cases with four existing platform skips.
   On the aligned supplied Windows 11 worker, Python 3.12.10 passes all 19
   watchdog and exit-cache controls without skips, including the original cleanup
