@@ -1214,7 +1214,7 @@ if __name__ == "__main__":
 class ComponentCatalogPrefixTests(unittest.TestCase):
     """int11 item 6: a COMPONENT-placing completed catalog prefix under the
     FULL ``composer.default_steps()`` order (metadata, catalog, framework,
-    renewal, finalization, output/config, content).
+    renewal, finalization, output/config, content, source intelligence).
 
     Fixture: ``_initialize_component_catalog_project`` (the REAL initializer
     with an inherited imported Flavor AND an inherited imported Component
@@ -1233,6 +1233,7 @@ class ComponentCatalogPrefixTests(unittest.TestCase):
         "finalization",
         "output/config",
         "content",
+        "source intelligence",
     ]
 
     def setUp(self):
@@ -1246,7 +1247,12 @@ class ComponentCatalogPrefixTests(unittest.TestCase):
         registered = composer.default_steps()
         self.assertEqual([step.name for step in registered], self.OWNERS)
         origin = _origin(self.root)
-        self.steps = (*registered[:-1], content_step(origin_provider=lambda: origin))
+        self.steps = tuple(
+            content_step(origin_provider=lambda: origin)
+            if step.name == "content"
+            else step
+            for step in registered
+        )
 
     _catalog_prefix = CompletedCatalogPrefixTests._catalog_prefix
 

@@ -495,10 +495,17 @@ class NamespaceAndSecurityOwnerTests(_OwnerCase):
             root=root, framework_root=root / "litai", directory_binding=None
         )
         issued = types.SimpleNamespace(root_node=(7, 1, _DIR))
+
+        def planned_token(predecessor, name, *, retained):
+            self.assertIs(predecessor, issued)
+            self.assertEqual(name, "litai")
+            self.assertIs(retained, True)
+            return {}
+
         with (
             mock.patch.object(t, "require_safe_directory", lambda p: M.lstat(p)),
             mock.patch.object(predecessors, "predecessor_for", lambda s, c: issued),
-            mock.patch.object(predecessors, "planned_directory_token", lambda p, n: {}),
+            mock.patch.object(predecessors, "planned_directory_token", planned_token),
             mock.patch.object(
                 t,
                 "os",

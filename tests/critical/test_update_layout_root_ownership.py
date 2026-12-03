@@ -171,9 +171,11 @@ class RetainedRootOwnershipTests(LegacyFixture):
 
         with modeled_origin():
             origin = _origin(self.root)
-            steps = (
-                *composer.default_steps()[:-1],
-                content_step(origin_provider=lambda: origin),
+            steps = tuple(
+                content_step(origin_provider=lambda: origin)
+                if step.name == "content"
+                else step
+                for step in composer.default_steps()
             )
             plan = composer.plan_update_layout(
                 self.root, {"rewrite_reference": (_REFERENCE,)}, steps=steps

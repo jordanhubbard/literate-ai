@@ -30239,11 +30239,15 @@ implementation, policy weakening, qualification or issue closure is recorded her
 
 ### [ ] PROJECT-LAYOUT-001 — Contain derived-project Literate AI files under litai/
 
-- **Frozen compatibility census and next repair batch (open):** The unchanged
-  588-case development run at `989d3b3ca` has completed 38 of 39 modules; the
-  81-case owner-recovery module remains active under its original 36,400-second
-  module deadline. Retain every pending outcome before applying one consolidated
-  repair wave. This is development evidence, not final-candidate qualification.
+- **Frozen compatibility census and consolidated repair (source partial):** The
+  unchanged development run at `989d3b3ca` completed all 39 modules under its
+  original 36,400-second module deadline: 574 passed, eight failed, six skipped,
+  none unexecuted, all 588 counted exactly once. The separate owner-control
+  substitution counter passed both refusal checks and the final source-integrity
+  checks passed. The separate authentic-history gate remains unexecuted, never a
+  pass. See the [terminal census](../../verification/layout-compatibility-dev-census.json).
+  One consolidated source repair follows that complete census; it is not
+  final-candidate qualification.
   - [ ] Reconcile the five catalog historical-transition failures as one causal
     investigation. The modeled historical transition uses a real initialized
     imported catalog; its positive commit case compensates after metadata with
@@ -30261,18 +30265,30 @@ implementation, policy weakening, qualification or issue closure is recorded her
     topology omits it. Reusing the unchanged directory producer on the filtered
     rows makes those modeled inputs agree. This control assumes the existing
     owner has already proved exclusions; it creates no historical tree or grant
-    and does not establish native causality or qualification. The proposed repair
-    remains unapplied until the full census; retain raw opening/closing checks,
-    shared root/framework mode facts, foreign entries and historical resume rules.
-  - [ ] Adapt historical fixture owner injection to the declared owner names.
-    Its positional replacement assumes content is last; the current composer
-    appends source intelligence, so slicing the final element and appending
-    content would duplicate content and omit maintenance. Preserve every
-    registered owner and the original behavioral assertions. This source finding
-    does not change the frozen run or authorize denied source-intelligence work.
-  - [ ] Complete the existing no-op protection-reason and planned-directory mock
-    repairs with the full census. Retain the original metadata failure and
-    missing `retained` keyword failure as distinct findings.
+    and does not establish native causality or qualification. The source repair
+    recomputes topology after exact retained-member filtering with the same
+    directory producer. Raw opening/closing checks, shared root/framework modes,
+    foreign entries and historical resume rules remain; native validation is open.
+  - [ ] Validate renewed-prefix continuation through a fresh full update. The
+    original owner-recovery case fails at the content owner's producer binding:
+    renewal derives native producer rows, but an already-applied framework step
+    exposes no prospective placement effects. The repair binds original producer
+    placements and consumer exclusions inside its single already-applied marker,
+    re-proves them through the canonical framework decoder before prefix apply,
+    and uses the same bound evidence in content planning and both apply paths.
+    Exact-one-producer, consumer exclusion, duplicate and identity refusals stay.
+    Added model controls do not replace the original recovery journey or native,
+    installed and complete-candidate qualification.
+  - [ ] Validate fixture owner injection against the complete registered chain.
+    Seven positional replacements across five fixture files assume content is
+    last; source intelligence now follows it. The corrections select content by
+    name and preserve every other owner and position, updating the two stale
+    exact-registry expectations. Original test methods and assertion/skip calls
+    remain. This does not authorize denied source-intelligence execution.
+  - [ ] Validate the no-op protection-reason and planned-directory mock repairs.
+    Later contained updates retain their historical-protection reason; the
+    namespace mock accepts and asserts the required `retained` keyword. The
+    original metadata and mock failures remain distinct from the product paths.
   - [ ] Preserve diagnostic state in the next changed fixture where needed.
     Although the worker retains failed scratch directories, the catalog
     fixture's own cleanup removed its inner project and compensation journals;

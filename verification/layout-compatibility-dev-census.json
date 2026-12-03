@@ -1,0 +1,485 @@
+{
+  "scope": "Frozen PROJECT-LAYOUT-001 compatibility development run; not final candidate or release qualification",
+  "source_revision": "989d3b3ca2a35ee57c7e2894c7154c81caab44eb",
+  "python": "3.12.3",
+  "workers": 8,
+  "per_module_timeout_seconds": 36400,
+  "retry_count": 0,
+  "fail_fast": false,
+  "manifest_sha256": "31469a3070eea2f19dd8d072d32836bf3f3fe45b90524231eceb48c85737e097",
+  "gate_log_sha256": "32b80900b5751b1babfb7ec6691f12160e82adc83c802c976f6034c685d929f5",
+  "terminal_modules": 39,
+  "expected_cases": 588,
+  "outcomes": {
+    "FAIL": 8,
+    "OK": 574,
+    "SKIP": 6
+  },
+  "unexecuted_cases": 0,
+  "exactly_once": true,
+  "fixture_errors": 0,
+  "modules": [
+    {
+      "module": "00-tests.critical.test_layout_historical_catalog_commit",
+      "cases": 1,
+      "counts": {
+        "FAIL": 1
+      },
+      "events_sha256": "65ea1300ec37a34b87f7d047e64fdd78fae299dbd19f5d64f28c1f8bafaacbeb",
+      "failures": [
+        "tests.critical.test_layout_historical_catalog_commit.ProtectedCatalogCommitTests.test_successors_carry_real_effects_and_v_commits_clean"
+      ],
+      "skips": []
+    },
+    {
+      "module": "01-tests.critical.test_layout_historical_catalog_early_compensation",
+      "cases": 1,
+      "counts": {
+        "FAIL": 1
+      },
+      "events_sha256": "e464a8193715ec71ff6624db052e9eddd28fab157bca66fc30e1f9fdf134a8db",
+      "failures": [
+        "tests.critical.test_layout_historical_catalog_early_compensation.ProtectedCatalogEarlyCompensationTests.test_failure_after_catalog_compensates"
+      ],
+      "skips": []
+    },
+    {
+      "module": "02-tests.critical.test_layout_historical_catalog_finalization_compensation",
+      "cases": 1,
+      "counts": {
+        "FAIL": 1
+      },
+      "events_sha256": "b3a1e112add1663e30fa8c16620a888236f27edfd254b16ddc89631c959b1b9d",
+      "failures": [
+        "tests.critical.test_layout_historical_catalog_finalization_compensation.ProtectedCatalogLateCompensationTests.test_failure_after_finalization_compensates"
+      ],
+      "skips": []
+    },
+    {
+      "module": "03-tests.critical.test_layout_historical_catalog_framework_compensation",
+      "cases": 1,
+      "counts": {
+        "FAIL": 1
+      },
+      "events_sha256": "a2a89186f8142becd8b0167ed620f5c020b97f64e57fc116b8840eb75778b5cf",
+      "failures": [
+        "tests.critical.test_layout_historical_catalog_framework_compensation.ProtectedCatalogEarlyCompensationTests.test_failure_after_framework_compensates"
+      ],
+      "skips": []
+    },
+    {
+      "module": "04-tests.critical.test_layout_historical_catalog_late_compensation",
+      "cases": 1,
+      "counts": {
+        "FAIL": 1
+      },
+      "events_sha256": "5f9998122c2e2b6267c40752736564558c35b45a0b6bec7887305fdc6a95d81f",
+      "failures": [
+        "tests.critical.test_layout_historical_catalog_late_compensation.ProtectedCatalogLateCompensationTests.test_failure_after_renewal_compensates"
+      ],
+      "skips": []
+    },
+    {
+      "module": "05-tests.critical.test_layout_historical_compensation",
+      "cases": 3,
+      "counts": {
+        "OK": 3
+      },
+      "events_sha256": "e11c326f5b6b9583d3cbc7aef61fbae4cd4c5b70668aebec2da06fef8c4e3527",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "06-tests.critical.test_layout_historical_contained",
+      "cases": 10,
+      "counts": {
+        "OK": 10
+      },
+      "events_sha256": "80cc114a7341cff83fbf5e1344591fa09ed737ad8328fa036a4381632aa80d93",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "07-tests.critical.test_layout_historical_protected_e2e",
+      "cases": 4,
+      "counts": {
+        "FAIL": 1,
+        "OK": 3
+      },
+      "events_sha256": "f3a17e4c974f774a605d197c90c4dd7b222399731d110bca114099b1f9dabc6f",
+      "failures": [
+        "tests.critical.test_layout_historical_protected_e2e.EndToEndProtectedUpdateTests.test_a_later_v_stays_clean"
+      ],
+      "skips": []
+    },
+    {
+      "module": "08-tests.critical.test_layout_historical_protected_plan",
+      "cases": 3,
+      "counts": {
+        "OK": 3
+      },
+      "events_sha256": "61682ffde755733770b2931f333987b76b86529df8980295c4c43608f8ba4089",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "09-tests.critical.test_layout_historical_residue_drift",
+      "cases": 4,
+      "counts": {
+        "OK": 3,
+        "SKIP": 1
+      },
+      "events_sha256": "19d33354f0f345676c8dfe85742b1f493ba2273615e984787975255a550fe3c5",
+      "failures": [],
+      "skips": [
+        {
+          "id": "tests.critical.test_layout_historical_residue_drift.ResidueDriftTests.test_in_place_owner_drift_refuses_with_no_move",
+          "reason": "skip: owner drift needs a second uid (root only)"
+        }
+      ]
+    },
+    {
+      "module": "10-tests.critical.test_layout_historical_windows_update",
+      "cases": 2,
+      "counts": {
+        "OK": 2
+      },
+      "events_sha256": "78c1ee4b607a0e874cecee8ec563fa2ac59d961b1a520447a3f9fe7c7a95b66f",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "11-tests.critical.test_catalog_native_identity",
+      "cases": 12,
+      "counts": {
+        "OK": 12
+      },
+      "events_sha256": "28f593c073a60c5f4b7e329c16c1a8f6c1298fa18b929f1d09810c1931642efe",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "12-tests.critical.test_catalog_successor_membership",
+      "cases": 12,
+      "counts": {
+        "OK": 12
+      },
+      "events_sha256": "66bcf1c957f972e425b4bdbccdf81a006c1f8439c997e6144c7c780ecf659dc5",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "13-tests.critical.test_component_namespace_closing",
+      "cases": 41,
+      "counts": {
+        "OK": 41
+      },
+      "events_sha256": "d5f5cc161e10d2ab7adc148f08a9d52d92924d08541c1b856a7ff51b1871a628",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "14-tests.critical.test_layout_historical_recovery",
+      "cases": 130,
+      "counts": {
+        "OK": 129,
+        "SKIP": 1
+      },
+      "events_sha256": "cabc89bb171056424d736870765bcc1d37562d22db8e2e3b26ca4d847da74706",
+      "failures": [],
+      "skips": [
+        {
+          "id": "tests.critical.test_layout_historical_recovery.AuthenticAcceptanceTests.test_recover_then_full_update",
+          "reason": "skip: HELD: authentic historical fixtures required; unexecuted, never a pass"
+        }
+      ]
+    },
+    {
+      "module": "15-tests.critical.test_layout_recovery_history_admission",
+      "cases": 20,
+      "counts": {
+        "OK": 20
+      },
+      "events_sha256": "469ccc7cbc11568623e01ca4ecadc35c3a0fc904ae62ee58f96a1f23fcaabfcd",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "16-tests.critical.test_project_layout_catalog_read_owners",
+      "cases": 34,
+      "counts": {
+        "OK": 33,
+        "FAIL": 1
+      },
+      "events_sha256": "d9803d9ba2365d7b71f9ebbec64ad9aa9367af81d7d430c16283ca3edb28a019",
+      "failures": [
+        "tests.critical.test_project_layout_catalog_read_owners.NamespaceAndSecurityOwnerTests.test_source_namespace_predecessor_negative_search"
+      ],
+      "skips": []
+    },
+    {
+      "module": "17-tests.critical.test_project_layout_catalog_renewal",
+      "cases": 5,
+      "counts": {
+        "OK": 5
+      },
+      "events_sha256": "e973c002d7b52b551da4dcbf20ae8afb69b9c7703b4e7bcab651ab0ce3b3f5f3",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "18-tests.critical.test_project_layout_catalog_renewal_controls",
+      "cases": 4,
+      "counts": {
+        "OK": 4
+      },
+      "events_sha256": "d224e88851378981e92e5e0fa2b24d3f11add91e238dcd93c7acaede60b562a9",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "19-tests.critical.test_project_layout_catalog_renewal_terminal",
+      "cases": 1,
+      "counts": {
+        "OK": 1
+      },
+      "events_sha256": "1faeaff0cf271ec6224df9d9e44165b33142222e4d03cd614af6fd36d98293c4",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "20-tests.critical.test_project_layout_catalog_successor_controls",
+      "cases": 5,
+      "counts": {
+        "OK": 5
+      },
+      "events_sha256": "ac95c3cd462fc7c98920227bd8d3c5d0ad405a68c7d511bfb15ec005d179365a",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "21-tests.critical.test_project_layout_framework_source_finalization",
+      "cases": 4,
+      "counts": {
+        "OK": 4
+      },
+      "events_sha256": "062f2a3335519558aa5d39aa3e769dc0551df3451195a6f7e5b3d4e5e2964bcb",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "22-tests.critical.test_project_layout_mixed_producer_epochs",
+      "cases": 1,
+      "counts": {
+        "OK": 1
+      },
+      "events_sha256": "baab71a9d8c3b3a324e3109cb14b9db551b974937e43b5a648d173002dfc082d",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "23-tests.critical.test_project_layout_observation_ledger",
+      "cases": 37,
+      "counts": {
+        "OK": 37
+      },
+      "events_sha256": "0f70c4433ec431de333d47e3535de552119e74500889fc70c477aacf54e002b9",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "24-tests.critical.test_project_layout_observe_derive",
+      "cases": 16,
+      "counts": {
+        "OK": 16
+      },
+      "events_sha256": "282ed66e96e1516485c7747f2cf14c4c85a02e203fe6d51206d8eed7e2d94a9e",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "25-tests.critical.test_project_layout_recorded_source_controls",
+      "cases": 3,
+      "counts": {
+        "OK": 3
+      },
+      "events_sha256": "0a6d66fd2e14ba2c120708099636f1fcc185e10fcb09baafddbae085a84826f1",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "26-tests.critical.test_update_bases_observed_custody",
+      "cases": 21,
+      "counts": {
+        "OK": 21
+      },
+      "events_sha256": "269627d278c715c2e330006ddc9aeb289b83164a3ba14ee020a71d859fd5341e",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "27-tests.critical.test_update_durable_producer_authority",
+      "cases": 4,
+      "counts": {
+        "OK": 4
+      },
+      "events_sha256": "b5e4c6928a20d6c1eae7dcf27e3b999e731d44dfa4ca99c11c6c94b60793b45c",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "28-tests.critical.test_update_layout_catalog_pcat",
+      "cases": 3,
+      "counts": {
+        "OK": 3
+      },
+      "events_sha256": "0d5c782d21c2d2f3f22db4bfc2bcb77dc83f1a0d1a31bfaf68f743cbb0b7aad1",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "29-tests.critical.test_update_layout_cli",
+      "cases": 17,
+      "counts": {
+        "OK": 17
+      },
+      "events_sha256": "b63d59ac43826f2461fdac61b40889be2b23c2a1e5ba25b609989b5e86e12162",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "30-tests.critical.test_update_layout_composer",
+      "cases": 26,
+      "counts": {
+        "OK": 26
+      },
+      "events_sha256": "3807d6b31354c852806342318731b1e8138daf3b8f50a4a7b7d34ff2e87e1956",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "31-tests.critical.test_update_layout_content",
+      "cases": 56,
+      "counts": {
+        "OK": 56
+      },
+      "events_sha256": "6b791b41e0cf3c49adc8201125bc384fa081501f209151fbf778afbf784d8230",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "32-tests.critical.test_update_layout_finalization_step",
+      "cases": 3,
+      "counts": {
+        "OK": 3
+      },
+      "events_sha256": "33096c0f43654ca005c0f3f72d9bc3f404eb9046aff3984d0366a24e8cfa7ed5",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "33-tests.critical.test_update_layout_framework_step",
+      "cases": 1,
+      "counts": {
+        "OK": 1
+      },
+      "events_sha256": "52b59452fa3b1d6fc4794bfe9fd43ddcac6431bc1f36ca8931154a14b2cbe907",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "34-tests.critical.test_update_layout_owner_recovery",
+      "cases": 81,
+      "counts": {
+        "OK": 79,
+        "SKIP": 1,
+        "FAIL": 1
+      },
+      "events_sha256": "feb419fd70af201bcc437d15dccab919c0028b65b49b046af23b47fc9cb622b7",
+      "failures": [
+        "tests.critical.test_update_layout_owner_recovery.RecordedOwnerRecoveryTests.test_row16_renewed_prefix_is_the_renewal_owners_projection"
+      ],
+      "skips": [
+        {
+          "id": "tests.critical.test_update_layout_owner_recovery.HistoricalPlacingFixtureGateTests.test_each_authentic_historical_tree_refuses_before_compensation",
+          "reason": "skip: HELD: authentic historical fixtures required (LITAI_LEGACY_LADDER_FIXTURES unset); this historical gate is UNEXECUTED, never a pass"
+        }
+      ]
+    },
+    {
+      "module": "35-tests.critical.test_update_layout_renewal_step",
+      "cases": 12,
+      "counts": {
+        "OK": 9,
+        "SKIP": 3
+      },
+      "events_sha256": "1c6bb4761596eee9b47536cdf08454371a0a0a4fda0d24249999a45d9559c80c",
+      "failures": [],
+      "skips": [
+        {
+          "id": "tests.critical.test_update_layout_renewal_step.StaleCatalogRenewalStepTests.test_catalog_input_drift_refuses_closure_changed_before_renewal",
+          "reason": "skip: drift is covered on the base class's fixture"
+        },
+        {
+          "id": "tests.critical.test_update_layout_renewal_step.StaleCatalogRenewalStepTests.test_current_catalog_pair_is_bound_and_writes_no_journal",
+          "reason": "skip: the current case is the base class's fixture"
+        },
+        {
+          "id": "tests.critical.test_update_layout_renewal_step.StaleCatalogRenewalStepTests.test_withdrawn_catalog_drift_compensates_after_the_refusal",
+          "reason": "skip: drift is covered on the base class's fixture"
+        }
+      ]
+    },
+    {
+      "module": "36-tests.critical.test_update_lock_order",
+      "cases": 1,
+      "counts": {
+        "OK": 1
+      },
+      "events_sha256": "40e2fb97818019d57e51aefa734ebdf2b98195fcdf569f5d9814f67d517408f1",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "37-tests.e2e.test_legacy_131_metadata_observe",
+      "cases": 6,
+      "counts": {
+        "OK": 6
+      },
+      "events_sha256": "2a0b913a1d309a0339276583f92d3b12ae7c6e9574ec01ae6882763d96781a60",
+      "failures": [],
+      "skips": []
+    },
+    {
+      "module": "38-tests.e2e.test_parented_composite_producer_pair",
+      "cases": 1,
+      "counts": {
+        "OK": 1
+      },
+      "events_sha256": "5fa2b16f311cf4f488922ac0d79918fe354d0b3f8980644a69e7bcf3bb4d6313",
+      "failures": [],
+      "skips": []
+    }
+  ],
+  "companion_counter": {
+    "intent_inode_changed": true,
+    "framework_decode": "REFUSED source control intent is not the owner-anchored record",
+    "admit_restored_controls": "REFUSED source control intent is not the owner-anchored record",
+    "source_sha256": "7b18f357aba2beb3b775c90d017688e4065e4aed3efa93de1b0b32149ea2c70b",
+    "probe_sha256": "e51886cc3d3ebe11e7ac0297b75fdd65a9d28b90d132ff8385889d4cc1c25902"
+  },
+  "source_integrity": {
+    "head": "PASS",
+    "branch": "PASS",
+    "original_diff_sha256": "4a1a7cfcd4967846eca589943a2e8041ff3edaabe70f4dbd57d01885449c9142",
+    "clean_tree": "PASS",
+    "no_pycache": "PASS"
+  },
+  "historical_gate": "UNEXECUTED; authentic fixtures absent, never a pass",
+  "limits": [
+    "Eight failed cases are not eight independently established product defects; five share early catalog refusal",
+    "Original modeled fixtures do not prove current unmodeled or installed historical acceptance",
+    "Three skips are held historical or second-UID coverage; three are intentional inherited-fixture exclusions",
+    "Subsequent combined-source repairs require their own qualification; no denied route, signing purpose or trust profile is authorized by this record"
+  ]
+}

@@ -566,7 +566,8 @@ class FrameworkLadderMixin(LadderMixin):
     def fresh_update(self, expected_state=composer.LEGACY):
         """A fresh FULL UPDATE over the recovered project through the actual
         registered route: ``composer.default_steps()`` (metadata, catalog,
-        framework, renewal, finalization, output/config, content) with the
+        framework, renewal, finalization, output/config, content, source
+        intelligence) with the
         content owner's real initializing origin, planned and APPLIED. The
         only seams are the modeled framework-resource origin and the modeled
         parent source (this fixture has no parent: an empty lineage and no
@@ -594,11 +595,17 @@ class FrameworkLadderMixin(LadderMixin):
                 "finalization",
                 "output/config",
                 "content",
+                "source intelligence",
             ],
         )
         content = _origin(self.root)
         self.content_origin = content
-        steps = (*registered[:-1], content_step(origin_provider=lambda: content))
+        steps = tuple(
+            content_step(origin_provider=lambda: content)
+            if step.name == "content"
+            else step
+            for step in registered
+        )
         decisions = {"rewrite_reference": self._references()}
 
         def modeled():
@@ -838,7 +845,7 @@ class RecordedOwnerRecoveryTests(
                     },
                 )
         # The SAME renewed PARTIAL continues through a user's plain UPDATE
-        # (Codex int21 scope): the registered 7 owners in order, the reviewed
+        # (Codex int21 scope): all registered owners in order, the reviewed
         # rewrite decision and ONE provenance instant for plan and apply
         # (``fresh_update``), applied with full containment and exit 0.
         # Source-DEV evidence only (modeled origins), never installed proof.
@@ -1483,7 +1490,12 @@ class CatalogLadderMixin(LadderMixin):
         _initialize_component_catalog_project(self, stale=self.STALE)
         registered = composer.default_steps()
         content = _origin(self.root)
-        self.steps = (*registered[:-1], content_step(origin_provider=lambda: content))
+        self.steps = tuple(
+            content_step(origin_provider=lambda: content)
+            if step.name == "content"
+            else step
+            for step in registered
+        )
         self.origin = origin()
 
     def modeled(self):

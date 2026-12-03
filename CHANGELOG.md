@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Layout update continuation retains completed framework producer bindings and
+  their consumer exclusions. Catalog consistency checks use the same protected
+  historical scope as member inventories, and later contained updates preserve
+  their historical-protection status.
+
 - Roadmap record and close commands refuse competing project writers, preventing
   concurrent agents from silently overwriting each other's roadmap changes.
 

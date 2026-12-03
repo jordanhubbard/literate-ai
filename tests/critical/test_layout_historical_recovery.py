@@ -32,6 +32,16 @@ def _census(root: Path) -> dict:
     return result
 
 
+def _replace_content_owner(registered, replacement):
+    """Override fixture origin without dropping or reordering other owners."""
+    registered = tuple(registered)
+    names = tuple(step.name for step in registered)
+    assert names.count("content") == 1, "one registered content owner is required"
+    assert len(names) == len(set(names)), "registered owners must be unique"
+    assert replacement.name == "content", "only the content owner may be replaced"
+    return tuple(replacement if step.name == "content" else step for step in registered)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -2427,8 +2437,7 @@ class _ProtectedRootFixture(Base):
         from tests.support.fixtures_test_repository_initialization_e2e import origin
 
         registered = composer.default_steps()
-        assert registered[-1].name == "content"
-        return (*registered[:-1], content_step(origin_provider=origin))
+        return _replace_content_owner(registered, content_step(origin_provider=origin))
 
     def plan_only(self, steps=None):
         from literate_ai.adapters import project_layout_update as composer
@@ -3283,7 +3292,9 @@ class _CatalogProtectedRootFixture(_ProtectedRootFixture):
 
         registered = composer.default_steps()
         origin = _origin(self.root)
-        return (*registered[:-1], content_step(origin_provider=lambda: origin))
+        return _replace_content_owner(
+            registered, content_step(origin_provider=lambda: origin)
+        )
 
     def plan_only(self, steps=None):
         from literate_ai.adapters import project_layout_update as composer

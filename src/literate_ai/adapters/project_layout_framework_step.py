@@ -210,6 +210,26 @@ def already_applied_link(owner, root: Path, previous, custody, decoder):
     )
 
 
+def _completed_producer_effects(owner, custody):
+    """Read-only producer bindings from the canonical completed owner plan.
+
+    A completed framework step still owns its original producer placements.
+    Keep their consumer exclusions alongside them; these facts never request
+    another placement and remain inside the single already-applied effect.
+    """
+    if owner != OWNER:
+        return ()
+    return tuple(
+        effect
+        for effect in _effects(custody["public_plan"])
+        if effect["kind"] == SUCCESSOR_CONSUMER
+        or (
+            effect["kind"] in ("placements", "owned_placements")
+            and effect["row"].get("owner") == "original-component-producer"
+        )
+    )
+
+
 def already_applied_plan(owner, root: Path, previous, decoder, proof):
     """The owner's typed already-applied ``StepPlan`` (or ``None``): only
     after an APPLIED chain, only for its own decoded completed journal."""
@@ -226,6 +246,9 @@ def already_applied_plan(owner, root: Path, previous, decoder, proof):
         "journal": custody["journal_identity"],
         "proof": proof,
     }
+    producer_effects = _completed_producer_effects(owner, custody)
+    if producer_effects:
+        effect["producer_effects"] = list(producer_effects)
     return StepPlan(
         owner,
         custody["plan_identity"],
@@ -257,6 +280,12 @@ def require_already_applied(owner, root: Path, bound: dict, decoder) -> dict:
     ):
         raise ProjectLayoutPlanError(
             "closure_changed", f"the completed {owner} journal changed"
+        )
+    if bound["effects"][0].get("producer_effects", []) != list(
+        _completed_producer_effects(owner, custody)
+    ):
+        raise ProjectLayoutPlanError(
+            "closure_changed", f"the completed {owner} producer bindings changed"
         )
     return {"owner": owner, "status": "already-applied"}
 

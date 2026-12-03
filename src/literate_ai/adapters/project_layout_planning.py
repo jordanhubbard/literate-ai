@@ -792,6 +792,26 @@ def _prospective_framework_git_state(root: Path, git_state):
     return dict(git_state, index="sha256:" + hashlib.sha256(b"").hexdigest())
 
 
+def _observed_directory_topology(root, context, prefix, modes, observed):
+    topology = [{"path": ".", "kind": "directory", "mode": modes[0]}]
+    if context.framework_root != root:
+        topology.append(
+            {
+                "path": prefix.rstrip("/"),
+                "kind": "directory",
+                "mode": modes[1],
+            }
+        )
+    topology.extend(
+        [
+            {"path": path, "mode": value["mode"], "kind": "directory"}
+            for path, value in sorted(observed.items())
+            if value["kind"] == "directory"
+        ]
+    )
+    return topology
+
+
 def observe_project_layout(
     start: Path, *, predecessor=None, lock_custody: Path | None = None
 ) -> ProjectLayoutObservation:
@@ -1002,22 +1022,7 @@ def observe_project_layout(
             stat.S_IMODE(binding[0][2]),
             stat.S_IMODE(binding[1][2]) if context.framework_root != root else None,
         )
-    topology = [{"path": ".", "kind": "directory", "mode": modes[0]}]
-    if context.framework_root != root:
-        topology.append(
-            {
-                "path": prefix.rstrip("/"),
-                "kind": "directory",
-                "mode": modes[1],
-            }
-        )
-    topology.extend(
-        [
-            {"path": path, "mode": value["mode"], "kind": "directory"}
-            for path, value in sorted(observed.items())
-            if value["kind"] == "directory"
-        ]
-    )
+    topology = _observed_directory_topology(root, context, prefix, modes, observed)
     if context.framework_root != root and baseline.profile == "native":
         closing, _ = capture()
         if (
@@ -1200,6 +1205,9 @@ def observe_project_layout(
         # visible only to the I3 change detector that A3 already ran.
         observed = {k: v for k, v in observed.items() if k not in retained}
         contents = {k: v for k, v in contents.items() if k not in retained}
+        # Topology describes the same logical owner inputs as members. Keep
+        # the raw opening capture above for the unchanged closing check.
+        topology = _observed_directory_topology(root, context, prefix, modes, observed)
     if contained and not native:
         block(
             manifest,

@@ -687,7 +687,12 @@ class GenuineRecoveryHistoryTests(unittest.TestCase):
         self.addCleanup(modeled.__exit__, None, None, None)
         registered = composer.default_steps()
         origin = _origin(self.root)
-        steps = (*registered[:-1], content_step(origin_provider=lambda: origin))
+        steps = tuple(
+            content_step(origin_provider=lambda: origin)
+            if step.name == "content"
+            else step
+            for step in registered
+        )
         plan = composer.plan_update_layout(self.root, _DECISIONS, steps=steps)
         self.assertTrue(plan["applicable"], plan["blockers"])
 

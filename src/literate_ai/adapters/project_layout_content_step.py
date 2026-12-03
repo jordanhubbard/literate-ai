@@ -335,13 +335,28 @@ def renewed_producer_records(steps) -> dict[str, tuple[str, str]]:
     and never retires it even when local equals the baseline and upstream
     lacks it. ``steps`` are the planned StepPlans (``plan_after``) or the
     bound update plan's step dicts (``apply_bound``; the composer re-planned
-    and identity-checked them). A malformed or ambiguous row refuses typed."""
+    and identity-checked them). A completed framework prefix carries the same
+    original placement and consumer facts inside its single already-applied
+    effect, bound in the closure and re-proved by the framework decoder before
+    prefix apply. A malformed or ambiguous row refuses typed."""
     producer: dict[str, int] = {}
     consumers: set[str] = set()
     rows = []
     for item in steps or ():
         owner, effects = _owner_effects(item)
         if owner == "framework":
+            if (
+                len(effects) == 1
+                and type(effects[0]) is dict
+                and effects[0].get("kind") == "already-applied"
+            ):
+                producer_effects = effects[0].get("producer_effects", [])
+                if type(producer_effects) is not list:
+                    raise ProjectLayoutPlanError(
+                        "producer_renewal_binding_invalid",
+                        "malformed completed framework producer bindings",
+                    )
+                effects = tuple(producer_effects)
             for effect in effects:
                 if type(effect) is not dict:
                     continue

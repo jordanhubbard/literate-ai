@@ -1191,7 +1191,9 @@ def detect_layout_state(start: Path, *, declared: Sequence[str] = ()) -> LayoutS
             PARTIAL, root, ("framework members remain at the root",), findings
         )
     return LayoutState(
-        NATIVE if baseline.get("profile") == "native" else CONTAINED, root
+        NATIVE if baseline.get("profile") == "native" else CONTAINED,
+        root,
+        (HISTORICAL_RETENTION_PROTECTED,) if protected else (),
     )
 
 
