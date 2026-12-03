@@ -272,6 +272,13 @@ development (2026-09-10):
 
 ## Current work
 
+The original documentation dependency repair and Windows wait repair have landed
+on main with successful resulting-main CI. The combined release retains its
+separate documentation toolchain and broader native controls; their final
+qualification remains open. PAGES-DEPLOY-001 records the landed website repair
+and successful deployment at `fb26382c4`. Preserve that source-bound proof while
+renewing the combined workflow's CI and publication readback.
+
 ADR 0070 command renewal now has internal read-only planning and bounded current
 read-back under
 RELEASE-INTEGRATION-005 / issue #366. The existing readmission owner now checks

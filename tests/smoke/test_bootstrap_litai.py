@@ -385,13 +385,17 @@ class GeneratedBootstrapTests(GeneratedBootstrapFixture):
             (environment / "foreign.py").write_text("print('tooling')\n")
             (root / "app.py").write_text("print('application')\n")
 
-            scope = capture_retained_source_scope(root)
-            self.assertEqual(scope["policy"], "filesystem-pruned@1")
-            self.assertEqual(scope["paths"], ["app.py"])
-            self.assertEqual(scope["excluded_roots"], [".litai-venv"])
-            self.assertEqual(
-                [entry.path for entry in inventory_source(root).entries], ["app.py"]
-            )
+            # The host's temporary directory may live under a Git checkout.
+            with mock.patch.dict(
+                os.environ, {"GIT_CEILING_DIRECTORIES": str(root.parent)}
+            ):
+                scope = capture_retained_source_scope(root)
+                self.assertEqual(scope["policy"], "filesystem-pruned@1")
+                self.assertEqual(scope["paths"], ["app.py"])
+                self.assertEqual(scope["excluded_roots"], [".litai-venv"])
+                self.assertEqual(
+                    [entry.path for entry in inventory_source(root).entries], ["app.py"]
+                )
 
     def test_incompatible_and_ready_runtime_checks_preserve_custom_rules(self) -> None:
         module = self.module()

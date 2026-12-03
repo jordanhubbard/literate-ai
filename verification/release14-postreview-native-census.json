@@ -1,0 +1,246 @@
+{
+  "schema": "literate-ai/scoped-postreview-native-census@1",
+  "release": "1.4.0",
+  "source_revision": "28f9c0a8c7b23e65e2381c7b6f29155600185258",
+  "source_tree": "f86ff0f991ea9a9bd7eb45972cc243defc78d71d",
+  "records": {
+    "linux": {
+      "source_revision": "28f9c0a8c7b23e65e2381c7b6f29155600185258",
+      "gate": [
+        "make",
+        "wheel-check"
+      ],
+      "exit_code": 0,
+      "maintained_controls": {
+        "bootstrap": {
+          "status": "passed",
+          "selected": 14,
+          "passed": 14,
+          "skipped": 0
+        },
+        "bootstrap-posix": {
+          "status": "passed",
+          "selected": 3,
+          "passed": 3,
+          "skipped": 0
+        },
+        "coding-cli-posix": {
+          "status": "passed",
+          "selected": 27,
+          "passed": 27,
+          "skipped": 0
+        },
+        "cuda-inventory": {
+          "status": "passed",
+          "selected": 16,
+          "passed": 16,
+          "skipped": 0
+        },
+        "diagnostics": {
+          "status": "passed",
+          "selected": 32,
+          "passed": 32,
+          "skipped": 0
+        },
+        "retained-layout": {
+          "status": "passed",
+          "selected": 23,
+          "passed": 23,
+          "skipped": 0
+        },
+        "retained-package-frontend": {
+          "status": "passed",
+          "selected": 8,
+          "passed": 8,
+          "skipped": 0
+        },
+        "retained-package-public": {
+          "status": "passed",
+          "selected": 1,
+          "passed": 1,
+          "skipped": 0
+        },
+        "runtime-capabilities": {
+          "status": "passed",
+          "selected": 11,
+          "passed": 11,
+          "skipped": 0
+        },
+        "telemetry-controller": {
+          "status": "passed",
+          "selected": 89,
+          "passed": 89,
+          "skipped": 0
+        },
+        "telemetry-linux-processes": {
+          "status": "passed",
+          "selected": 11,
+          "passed": 11,
+          "skipped": 0
+        }
+      },
+      "wheel": {
+        "name": "literate_ai-1.4.0-py3-none-any.whl",
+        "identity": "sha256:2de7b167a453ef554a7f2105b647e42e3ef7fa31d5d684aaa2dc8cffc8994c1f",
+        "size": 7231904
+      },
+      "standard_binding": {
+        "distribution": "sha256:19d1137801f4347d7957ed4daedbbb993c03a81760a117ba3364c453bf51f7ac",
+        "members": 1924,
+        "policy": "sha256:a5ca0d6d13daff0199f218c5e4af723a2cec87b927e75dd3a731c511b5d85ac7"
+      },
+      "log_sha256": "95681447a55430e72965738854f02274d78c67eb745b0382d41e32414c063fe6",
+      "source_clean_after": true,
+      "release_qualified": false
+    },
+    "macos": {
+      "source_revision": "28f9c0a8c7b23e65e2381c7b6f29155600185258",
+      "gate": [
+        "make",
+        "wheel-check"
+      ],
+      "exit_code": 0,
+      "maintained_controls": {
+        "bootstrap": {
+          "status": "passed",
+          "selected": 14,
+          "passed": 14,
+          "skipped": 0
+        },
+        "bootstrap-posix": {
+          "status": "passed",
+          "selected": 3,
+          "passed": 3,
+          "skipped": 0
+        },
+        "coding-cli-posix": {
+          "status": "passed",
+          "selected": 27,
+          "passed": 27,
+          "skipped": 0
+        },
+        "cuda-inventory": {
+          "status": "passed",
+          "selected": 16,
+          "passed": 16,
+          "skipped": 0
+        },
+        "diagnostics": {
+          "status": "passed",
+          "selected": 32,
+          "passed": 32,
+          "skipped": 0
+        },
+        "retained-layout": {
+          "status": "passed",
+          "selected": 23,
+          "passed": 23,
+          "skipped": 0
+        },
+        "retained-package-frontend": {
+          "status": "passed",
+          "selected": 8,
+          "passed": 8,
+          "skipped": 0
+        },
+        "retained-package-public": {
+          "status": "passed",
+          "selected": 1,
+          "passed": 1,
+          "skipped": 0
+        },
+        "runtime-capabilities": {
+          "status": "passed",
+          "selected": 11,
+          "passed": 11,
+          "skipped": 0
+        },
+        "telemetry-controller": {
+          "status": "passed",
+          "selected": 89,
+          "passed": 89,
+          "skipped": 0
+        },
+        "telemetry-linux-processes": {
+          "status": "skipped",
+          "reason": "requires actual Linux pidfd and proc descriptor ownership"
+        }
+      },
+      "wheel": {
+        "name": "literate_ai-1.4.0-py3-none-any.whl",
+        "identity": "sha256:427f29642e81c8acf2d2213e1aa94c4a37177f39d4ade77c5e66266679c0865c",
+        "size": 7259745
+      },
+      "standard_binding": {
+        "distribution": "sha256:19d1137801f4347d7957ed4daedbbb993c03a81760a117ba3364c453bf51f7ac",
+        "members": 1924,
+        "policy": "sha256:a5ca0d6d13daff0199f218c5e4af723a2cec87b927e75dd3a731c511b5d85ac7"
+      },
+      "log_sha256": "5e80bc0667c14ce6af0ad589c72b6b121940eaae27c8c90e19f238994c4c7579",
+      "source_clean_after": true,
+      "release_qualified": false
+    },
+    "linux_install": {
+      "source_revision": "28f9c0a8c7b23e65e2381c7b6f29155600185258",
+      "gate": [
+        "make",
+        "install-check"
+      ],
+      "exit_code": 0,
+      "qualified_wheel_identity": "sha256:2de7b167a453ef554a7f2105b647e42e3ef7fa31d5d684aaa2dc8cffc8994c1f",
+      "qualified_manifest_identity": "sha256:c04b7d393b5b4ca2057724937b2820df8b5c34b09284f6dcdd80e3253e54c835",
+      "log_sha256": "2cc356a49ef9cd3a8a068105ca4825460619019281694256a576881ca3719c5a",
+      "live_generation": false,
+      "command_worker": {
+        "command_worker_built": true,
+        "command_worker_tested": true,
+        "command_worker_ran": true
+      },
+      "starter": {
+        "starter_scaffold_verified": true,
+        "starter_lock_current": true,
+        "starter_planned": true,
+        "starter_rebuilt": false,
+        "starter_output_verified": false
+      },
+      "repository_dag": {
+        "inherited_items": 151,
+        "lineage_nodes": 3,
+        "planned": true
+      },
+      "release_publication_scope": "Disposable local Git fixture only; no framework release or provider publication",
+      "initial_attempt": "A retained manifest was passed where a source-bound manifest was required. Validation refused before installation. That caller error remains retained; the corrected attempt used export_qualified_wheel with unchanged wheel bytes.",
+      "source_clean_after": true
+    },
+    "windows": {
+      "source_revision": "28f9c0a8c7b23e65e2381c7b6f29155600185258",
+      "gate": [
+        "make",
+        "wheel-check"
+      ],
+      "exit_code": 2,
+      "scope": "bootstrap installed maintained controls",
+      "selected": 14,
+      "passed": 13,
+      "failed": 1,
+      "skipped": 0,
+      "failure": "tests.smoke.test_bootstrap_litai.GeneratedBootstrapTests.test_bootstrap_environment_is_not_source_without_git",
+      "expected": "filesystem-pruned@1",
+      "observed": "git-visible@1",
+      "cause": "The worker temporary directory has an enclosing Git repository. The fixture assumed otherwise; production correctly detected that repository.",
+      "log_sha256": "af35e3e94380959e315e0359a48709d99e4808ec9f62d46dd1521fd4cf1d7d27",
+      "later_scopes": "Not executed after original fail-fast",
+      "correction": "Set GIT_CEILING_DIRECTORIES to the resolved fixture parent around both original public calls. Keep all four assertions and the actual Git detector.",
+      "correction_native_acceptance": "Pending on the repaired combined candidate"
+    }
+  },
+  "all_planned_reports_terminal": true,
+  "qualification": false,
+  "boundaries": [
+    "Linux and macOS wheel checks passed at the exact recorded source only. Windows did not complete its wheel check.",
+    "The install check performed installation, initialization, validation, locking, planning and real command-worker build/test/run. It selected no live starter generation.",
+    "No assertions, skips, deadlines, profiles, signing keys or trust registrations changed during these runs.",
+    "These receipts do not qualify later merge, fixture or collateral changes, final authored graphs, the supported release matrix or a prepared release.",
+    "Preserve earlier failed results and renew all required source, native, installed and integration gates on the final candidate."
+  ]
+}

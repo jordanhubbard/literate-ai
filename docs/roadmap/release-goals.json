@@ -469,6 +469,9 @@
       },
       {
         "id": "HOST-ARCHIVE-LINKS-001"
+      },
+      {
+        "id": "PAGES-DEPLOY-001"
       }
     ],
     "1.5.0": [

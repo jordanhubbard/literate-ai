@@ -1,5 +1,24 @@
 # QA ledger
 
+## 2026-12-03 existing Google status edition inspected
+
+- Read both exact policy-declared stable IDs through the connected Google Drive
+  metadata and text readers. Both resources contain a 1.4 status edition reporting
+  progress as of 2026-11-29 and were last modified on 2026-11-30. The text explicitly
+  withholds release completion; its older CI and worker observations are dated
+  history, not current qualification.
+- Corrected this package's README and current-deliverables labels, which still
+  described the live resources as the 1.3.0 edition. Retained that edition's earlier
+  publication and export-back records below.
+- [Provider-state evidence](../../../verification/document-pair-google-state-20261203.json)
+  binds resource IDs, modification times and fetched text hashes. This was a
+  read-only inspection: no publication, account selection, sharing change or
+  current native export-back verification occurred. The connector's normalized
+  metadata did not return the requested editing/download capabilities.
+- Regenerate both members from final release authority, inspect them, then run the
+  canonical pair-wide preflight with the explicitly intended account. Final
+  publication and its release-bound export-back receipt remain separate work.
+
 ## 1.4.0 candidate source update
 
 Slide 23 and the corresponding narrative section follow the retained Cargo operator

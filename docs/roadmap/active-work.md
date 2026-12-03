@@ -5874,7 +5874,7 @@ RELEASE-INTEGRATION-005 owner retains contribution reconciliation and landing.
 
 | Review | Observed head | Next action and evidence boundary |
 | --- | --- | --- |
-| [#528 — Close the Windows gate handle before temp-directory teardown](https://github.com/jordanhubbard/literate-ai/pull/528) | `c133c6d12f5228f3b66ee405a6c9ac6dfed2bb50` | Review a possible residual cleanup issue before collection. Its cited failing revision precedes #527. Its proposed deletion retry uses `poll()` as death proof, while the retained exit-cache model demonstrates that cached status can precede kernel completion. The current source passes the original native watchdog without that retry. Require a current reproducer and independent completion evidence before treating this as another product blocker; preserve the original assertions and deadlines. |
+| [#528 — Close the Windows gate handle before temp-directory teardown](https://github.com/jordanhubbard/literate-ai/pull/528) | `c133c6d12f5228f3b66ee405a6c9ac6dfed2bb50` | Closed on 2026-12-03; the original proposal and branch disposition remain preserved. Its cited failing revision precedes landed #527, and the current source passes the original native watchdog without its deletion retry. No current reproducer establishes another product blocker. Preserve the original assertions and deadlines; `poll()` alone is not independent kernel-completion proof. |
 | [#526 — Propose first-class roadmap-backed project task management](https://github.com/jordanhubbard/literate-ai/pull/526) | `4dbe4dbe183c6fc9b5b1766a1511b050c7b3808e` | ADR 0083 remains Proposed and awaits explicit acceptance before implementation. |
 
 ### Current 1.4 forge inventory (2026-11-22)
@@ -24820,6 +24820,27 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
 
 ### [ ] RELEASE-INTEGRATION-005 — Resolve the outstanding tracker backlog and publish 1.4.0
 
+- **Post-review native census and fixture correction:** The frozen candidate
+  `28f9c0a8c` completes its original Linux and macOS wheel checks. All 235 Linux
+  and 224 applicable macOS maintained controls pass; the Linux process-descriptor
+  scope is not applicable on macOS. The same Linux wheel also passes the
+  independent installation gate, including real command-worker build/test/run;
+  live starter generation was not selected. These are exact-source results, not
+  final combined-source or release qualification. The Windows wheel check stops
+  at the original bootstrap module with 13 passes and one fixture failure: its
+  temporary directory is inside an existing Git repository, so the real detector
+  correctly reports `git-visible@1`. The fixture now sets its own parent as the
+  Git discovery ceiling around both original public calls. It keeps the actual
+  detector, all four assertions and every existing method ID. No production
+  detector, deadline or skip changed. The
+  [native census](../../verification/release14-postreview-native-census.json)
+  retains source, artifact and failed-run identities, including the separate
+  pre-installation caller error corrected through the qualified-wheel exporter.
+  - [x] Collect every planned independent original result before source repairs.
+  - [x] Make the no-Git fixture explicit without weakening its original oracles.
+  - [ ] Renew the original Windows module, full installed/native checks and final
+    integrated qualification on the repaired combined candidate.
+
 - **Concurrent roadmap publication (source repair passes; combined qualification open):**
   Two public `work close` processes closing different items both return success
   when they reach publication together, but the second replacement loses the
@@ -24895,9 +24916,9 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
   [46994622286](https://github.com/jordanhubbard/literate-ai/actions/runs/46994622286)
   built and verified the site but failed publication: upload finalized artifact
   `15666127130`, then deployment reported no matching artifact less than a second
-  later. The same artifact is now visible for that exact run/head. Investigate
-  bounded artifact-visibility handling before republishing; preserve the failed
-  result and do not count the successful build as publication.
+  later. The same artifact is visible for that exact run/head. Preserve the
+  failed result; the later landed repair and actual publication are recorded
+  separately under PAGES-DEPLOY-001 below.
   Upstream [deploy-pages #451](https://github.com/actions/deploy-pages/issues/451)
   and [#458](https://github.com/actions/deploy-pages/issues/458) report matching
   same-job visibility failures with the current action versions. The candidate
@@ -24909,6 +24930,14 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
   [correlation record](../../verification/pages-artifact-visibility-correlation.json)
   binds the observed source and upstream reports; no workflow rerun, permission
   change or deployment supplies this observation.
+  PR #530 subsequently landed at `fb26382c4057d4b3789d7670b141c62fd3c8aae8`.
+  Its resulting-main software workflow passes all 25 jobs, and the fresh split
+  Pages workflow builds and publishes successfully. Deployment `8265596188`
+  succeeds for that exact revision; the public home page returns HTTP 200.
+  [Source-bound acceptance](../../verification/release14-pages-deployment-acceptance.json)
+  preserves that result separately from the older failure. The combined workflow
+  keeps its broader PR validation and documentation audit and still requires
+  fresh CI and deployment/readback after integration.
 
 - **Contained release eligibility (release-blocker fix; installed E2E passes locally):** After new projects became contained by default (`04d77d04c`), the installed-project smoke's fresh `litai init` project was refused with `release.native_profile_unsupported`. Release also required conversion authority, which only converted or natively adopted projects record. This failed `make installed-e2e` in CI run 46291490993. ADR 0071 requires init to produce the contained layout and qualifies release-policy discovery there. A contained generated project is now eligible with conversion authority naming it, or when its origin-bound initialization baseline records the contained manifest and origin coordinates and no conversion output. Missing conversion authority alone admits nothing: a project moved under `litai/`, whose baseline keeps root coordinates, and a converted project whose authority was deleted are still refused as `release.contained_profile_unavailable`. The native profile still refuses first. The baseline and origin records must agree; this checks internal consistency, not which framework source was used. Source regressions use real initializer and conversion output, including the public `release state` command. Release support for moved projects without conversion authority remains with [PROJECT-LAYOUT-001](#project-layout-001-contain-derived-project-literate-ai-files-under-litai). This is not supported-platform qualification.
 
@@ -26238,7 +26267,7 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
   All 1.4.0 readiness goals, issue/review closure, native qualification and release
   checks remain prerequisites through the release policy. Its own publication
   outcome is recorded after synchronization rather than required before publication.
-- **Next action in progress:** Observe exact resulting-main CI 42975999062 at `25bf15477` after PR411, while qualifying the reviewed policy CLI successor in PR415. Reconcile newly arrived native repair PR414 with accepted repair authority and the proposed ADR before acceptance; continue every remaining included 1.4 goal.
+- **Next action in progress:** Finish the combined repair wave, then renew source, native, installed and exact-head integration checks and the combined Pages deployment. Preserve every included 1.4 goal, the 28 effective approved deferrals, the complete 1.5 projection and the November 30 PROJECT-LAYOUT-001 amendment. ADR 0083 remains Proposed; source or diagnostic review does not accept it.
 
 - **Priority:** P0
 - **Owner:** framework integration and release engineering; PROJECT Goals 1, 3, 4, 5 and 6
@@ -33749,6 +33778,10 @@ preserved. No feature, authority review or release receipt is repinned by cleanu
 - **Evidence:**
   - [x] Fresh staged npm ci and audit report zero vulnerabilities; maintained documentation checks pass, rendering 181 diagrams across 1957 Markdown files, and all four strict OpenSpec items pass. Source identities and portable results: `verification/documentation-dependencies-december.json`.
   - [x] The original repair landed through green exact-head PR #525 CI at `4afcdd1bb`; both PR histories remain reachable on main.
+  - [x] Resulting-main CI `46994622289` passes all 25 jobs at `2ced372af`;
+    [the immutable main reconciliation](../../verification/release14-current-main-reconciliation.json)
+    retains the original dependency hashes and terminal job inventory. This does
+    not replace the split-toolchain candidate's remaining integration acceptance.
   - [x] Both split dependency graphs audit with zero vulnerabilities; their unchanged gates pass 23 Node cases, 181 rendered diagrams and all five strict OpenSpec items on the integrated source.
   - [ ] Obtain current integration CI and final-candidate source/authority acceptance before landing the complete source batch.
 
@@ -33835,3 +33868,29 @@ preserved. No feature, authority review or release receipt is repinned by cleanu
   Node 24.19.0 and npm 11.17.0 with npm retained as a contained symlink.
   See [normalization evidence](../../verification/host-archive-normalization-development.json)
   and [the independent review](../../verification/implementation-review-20261203.json).
+
+### [ ] PAGES-DEPLOY-001 — Separate website build and deployment to preserve uploaded artifacts on retry
+
+- **Release target:** 1.4.0
+
+- **Priority:** P1
+- **Owner:** Conference documentation workflow
+- **Direction:** Restore the failing current-main documentation publication as part of 1.4 release readiness.
+- **Conclusion:** The artifact upload succeeds but immediate deploy lookup returns no match; retrying the combined job uploads duplicate named artifacts. Separate build/upload from dependent deployment so deploy-only retries preserve the one original artifact. Preserve all build and link gates, pinned actions, deployment permissions and environment protections.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [x] Separate build/upload and dependent deploy jobs; give Pages write and OIDC permissions only to deployment.
+- **Evidence:**
+  - [x] The original PR #530 structure checks preserve pinned actions, gates, dependency order, concurrency and deployment environment. Its local site verification passes 1,742 pages and 14,114 links; that proof remains bound to its original source.
+  - [x] PR #530 exact-head CI succeeds at `15e8319b2`; it lands at
+    `fb26382c4`. Resulting-main CI `47176997430` passes all 25 jobs. Fresh Pages
+    run `47176997442` builds and publishes successfully; deployment `8265596188`
+    succeeds for the exact merge and public HTTP readback returns 200. The
+    [acceptance record](../../verification/release14-pages-deployment-acceptance.json)
+    retains provider, source and actual published-byte identities.
+  - [ ] Renew actual CI and successful deployment/readback for the combined
+    workflow, preserving its PR validation, split toolchain and dependency audit,
+    before closing this combined-candidate goal.
+
+PAGES-DEPLOY-001 retains failed website run `46994622286`: attempt 1 finalized artifact `15666127130` before an empty lookup; attempt 2 uploaded another artifact and failed on two matches. [Upstream report #451](https://github.com/actions/deploy-pages/issues/451) corroborates the lookup race and duplicate retry failure. Separating jobs permits deployment-only retry without re-upload. The original landed repair now has successful publication; combined-workflow renewal remains open.

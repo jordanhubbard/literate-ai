@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Separate website artifact construction from deployment so failed deployments
+  can be retried without uploading duplicate Pages artifacts.
+
 - Retained-harness publication checks reduce repeated directory opens while
   preserving fresh directory identity and journal validation, including each
   journal read's file-content and directory-binding checks.

@@ -4,21 +4,29 @@ The checked-in presentation and narrative are the accepted **1.4.0 candidate
 edition** of `component://literate-ai/literate-ai-overview`, regenerated from these
 authoring sources. All 11 document-pair acceptance scenarios pass
 ([acceptance record](../../../verification/document-pair-1.4-candidate-acceptance.json)).
-The 1.4 release collateral review regenerated the pair again at candidate
-`cb9073b2c`; every package part matched the checked-in members. The stable Google
-Workspace pair below still carries the published 1.3.0 edition until 1.4.0
-publication updates both resources in place and verifies them by export-back.
+The earlier 1.4 collateral review regenerated the pair at candidate
+`cb9073b2c`; every package part matched the checked-in members. That is historical
+candidate evidence, not final prepared-release acceptance.
+
+The stable Google Workspace pair now carries a **dated 1.4 status edition**:
+its content reports progress as of 2026-11-29, and both resources were last
+modified on 2026-11-30. It explicitly says that 1.4.0 is not released, qualified
+or complete. The [read-only provider check](../../../verification/document-pair-google-state-20261203.json)
+confirms the edition; final-candidate regeneration, visual review, publication
+preflight and export-back verification remain required.
 
 **1.3.0 edition (published, history).** The earlier published edition covered:
 reviewed original-source first binding, target-bound Python source projection,
 FreeBSD worker and target foundations, native SDK tree custody, and retained
 execution hardening on the 1.2 repair, cross-host worker, Mix, and forge foundation.
-The stable Google Workspace pair below carries the same 1.3.0 edition after an
-account-bound in-place update and successful export-back verification.
+That edition was published to these same stable resources with account-bound
+in-place updates and successful export-back verification. Its historical receipt
+remains in the QA ledger; the current resources now contain the dated 1.4 status
+edition described above.
 
-Published presentation: [Literate-AI — Application Foundry Vision](https://docs.google.com/presentation/d/1zGugAIHdxXNSDKJia9jak55_0J0LnpSq2dFt2F5OZpE/edit?usp=drivesdk)
+Current Google status presentation: [Literate-AI — Application Foundry Vision](https://docs.google.com/presentation/d/1zGugAIHdxXNSDKJia9jak55_0J0LnpSq2dFt2F5OZpE/edit?usp=drivesdk)
 
-Published narrative: [Literate-AI — Application Foundry Narrative](https://docs.google.com/document/d/1C6jtFrm9oAj6dg4CuLimylzu5HdaP6CovP2KY8U1HRA/edit?usp=drivesdk)
+Current Google status narrative: [Literate-AI — Application Foundry Narrative](https://docs.google.com/document/d/1C6jtFrm9oAj6dg4CuLimylzu5HdaP6CovP2KY8U1HRA/edit?usp=drivesdk)
 
 Start with the [current deliverables](current-deliverables.md), then read
 the [deck specification](deck-specification.md),

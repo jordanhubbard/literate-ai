@@ -1,0 +1,50 @@
+{
+  "schema": "literate-ai/scoped-pages-deployment-verification@1",
+  "recorded_at": "2026-12-03T20:55:04.268922+00:00",
+  "review": 530,
+  "source_revision": "fb26382c4057d4b3789d7670b141c62fd3c8aae8",
+  "workflow_run": 47176997442,
+  "workflow_state": "completed",
+  "workflow_conclusion": "success",
+  "jobs": {
+    "build": {
+      "id": 144505484343,
+      "conclusion": "success"
+    },
+    "publish": {
+      "id": 144506043593,
+      "conclusion": "success"
+    }
+  },
+  "deployment": {
+    "id": 8265596188,
+    "environment": "github-pages",
+    "state": "success",
+    "updated_at": "2026-12-03T18:44:49Z",
+    "url": "https://jordanhubbard.github.io/literate-ai/"
+  },
+  "http_readback": {
+    "status": 200,
+    "url": "https://jordanhubbard.github.io/literate-ai/",
+    "content_type": "text/html; charset=utf-8",
+    "etag": "\"6b11b894-269c\"",
+    "last_modified": "Thu, 03 Dec 2026 18:44:36 GMT",
+    "sha256": "63155b20f373e2bc91e2ce904f7e23091fd6fdce1a6d2ee3703d1c32c9918cf9",
+    "bytes": 9884
+  },
+  "goal": "PAGES-DEPLOY-001",
+  "acceptance": "fresh landed workflow successfully built and published; provider deployment subject matches exact merge and public site responds200",
+  "scope_boundary": "This verifies the Pages repair, not full current union or versioned release qualification. Prior failed combined-job artifacts retained.",
+  "software_ci": {
+    "run": 47176997430,
+    "url": "https://github.com/jordanhubbard/literate-ai/actions/runs/47176997430",
+    "head": "fb26382c4057d4b3789d7670b141c62fd3c8aae8",
+    "conclusion": "success",
+    "jobs": 25,
+    "passed": 25,
+    "skipped": 0,
+    "observed_at": "2026-12-03T19:55:44.772110+00:00"
+  },
+  "remaining": "Renew CI and actual Pages deployment/readback for the combined workflow; versioned release qualification remains separate.",
+  "pages_observed_at": "2026-12-03T18:46:11.519767+00:00"
+}

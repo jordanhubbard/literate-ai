@@ -2,14 +2,18 @@
 
 The checked-in members below are the accepted **1.4.0 candidate edition**
 ([acceptance record](../../../verification/document-pair-1.4-candidate-acceptance.json)).
-The stable Google Workspace resources still carry the published **1.3.0 retained-source
-and native-custody edition**, verified by export-back. Their stable IDs and links do not
-change when 1.4.0 publication updates them in place.
+The stable Google Workspace resources carry a **dated 1.4 status edition** whose
+content reports progress as of 2026-11-29; both resources were last modified on
+2026-11-30. This edition explicitly withholds release completion. The
+[provider readback](../../../verification/document-pair-google-state-20261203.json)
+confirms metadata and text, not final-candidate or native export-back acceptance.
+Their stable IDs remain unchanged. Final regeneration, review and publication
+verification are still required.
 
-- Native Google Slides (stable resource, published 1.3.0 edition): [Literate-AI — Application Foundry Vision](https://docs.google.com/presentation/d/1zGugAIHdxXNSDKJia9jak55_0J0LnpSq2dFt2F5OZpE/edit?usp=drivesdk)
-  — export-back verified 26 slides / 26 notes pages.
-- Native Google Doc (stable resource, published 1.3.0 edition): [Literate-AI — Application Foundry Narrative](https://docs.google.com/document/d/1C6jtFrm9oAj6dg4CuLimylzu5HdaP6CovP2KY8U1HRA/edit?usp=drivesdk)
-  — export-back verified 73 headings, matching the accepted local member.
+- Native Google Slides (stable resource, dated 1.4 status edition): [Literate-AI — Application Foundry Vision](https://docs.google.com/presentation/d/1zGugAIHdxXNSDKJia9jak55_0J0LnpSq2dFt2F5OZpE/edit?usp=drivesdk)
+  — current native export-back verification remains pending; the QA ledger retains the earlier 1.3.0 export.
+- Native Google Doc (stable resource, dated 1.4 status edition): [Literate-AI — Application Foundry Narrative](https://docs.google.com/document/d/1C6jtFrm9oAj6dg4CuLimylzu5HdaP6CovP2KY8U1HRA/edit?usp=drivesdk)
+  — current native export-back verification remains pending; the QA ledger retains the earlier 1.3.0 export.
 - Generated PowerPoint:
   [literate-ai-manager-and-engineering-overview.pptx](literate-ai-manager-and-engineering-overview.pptx)
 - Generated Word:
@@ -18,7 +22,7 @@ change when 1.4.0 publication updates them in place.
 
 The roadmap document’s Executive Summary contains links to both the HGX executive decision
 deck and this Literate-AI overview. The Slides file was updated in place, so that link
-resolves to the current revision without change.
+resolves to the dated status edition without change.
 
 ## Realized document-pair member
 
@@ -31,14 +35,14 @@ SHA-256. Trust the acceptance report for the digest of the exact committed artif
 | Component | `component://literate-ai/literate-ai-overview` (terminal) |
 | Capability | `literate-ai.document-pair` |
 | Ecosystem | `google-workspace` |
-| Edition | 1.4.0 candidate (local, accepted); 1.3.0 (Google Workspace, published) |
+| Edition | 1.4.0 candidate (local); dated 1.4 status edition (Google Workspace) |
 | Members | `presentation`, `narrative` |
 | Local presentation | `docs/presentations/literate-ai-manager-overview/literate-ai-manager-and-engineering-overview.pptx` |
 | Local narrative | `docs/presentations/literate-ai-manager-overview/literate-ai-manager-and-engineering-overview.docx` |
 | Published presentation | Slides file `1zGugAIHdxXNSDKJia9jak55_0J0LnpSq2dFt2F5OZpE` |
 | Published narrative | Doc file `1C6jtFrm9oAj6dg4CuLimylzu5HdaP6CovP2KY8U1HRA` |
-| Slides | 26 local; 26 on export-back |
-| Notes slides | 26 local; 26 on export-back |
+| Slides | 26 local; current native export-back verification pending |
+| Notes slides | 26 local; current native export-back verification pending |
 | Narrative headings | Verified by the current acceptance report; export-back must match |
 | Local identities | Recorded by the current acceptance report and publication receipt |
 | Geometry scan | 0 elements outside 1280 × 720; 0 overlapping text-bearing frames. Geometry-escape is not the overflow gate — `scripts/verify_document_pair.py` now checks both; `render_slides.py` prints an AABB overlap report for inspection. |
@@ -52,7 +56,8 @@ SHA-256. Trust the acceptance report for the digest of the exact committed artif
 | `permission` | `view` |
 | `link_sharing` | organization-restricted |
 
-Realized as a Drive permission of `type=domain`, `domain=nvidia.com`, `role=reader`,
-`allowFileDiscovery=false`, alongside the existing owner grant, on both members. This
-matches the audience declared by the Component. No credential material is recorded here
-or anywhere in the repository.
+The earlier 1.3.0 publication verified `type=domain`, `domain=nvidia.com`,
+`role=reader`, `allowFileDiscovery=false`, alongside the owner grant on both members.
+That is the declared audience to preserve. The current read-only text check does
+not reverify sharing or editing capabilities; the pair-wide publication preflight
+must do so before either resource changes. No credential material is recorded here.
