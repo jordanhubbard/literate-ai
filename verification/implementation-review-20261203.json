@@ -37,7 +37,10 @@
   "reviewer_kind": "independent non-author agent",
   "source_report_sha256": "fafba7447f4389e53d6c7880d02cbe43e77e9e2aa6393d96a64d2454ebe21bc8",
   "user_authorization": "you can do the review",
-  "documentation_review_recorded": false,
-  "pin_recorded": false,
-  "release_qualification": false
+  "pin_recorded": true,
+  "release_qualification": false,
+  "documentation_review_conducted_by_code_reviewer": false,
+  "pin_recording_tool": "scripts/review_lifecycle_driver.py --record",
+  "pin_source_commit": "e93f110cf",
+  "pin_record_report_sha256": "71a3cef272d05134c5ac66f57f3f8ab626f3afdce2f5d7d0e47dc40b70d98458"
 }

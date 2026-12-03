@@ -33816,7 +33816,8 @@ preserved. No feature, authority review or release receipt is repinned by cleanu
   - [x] The original extractor fails the maintained executable-link regression. All 17 host-install and new link controls pass on Linux without skips, including absolute, prefix escape/reentry, missing and cyclic link refusals and unchanged member traversal.
   - [x] An actual first-use Linux ARM64 installation through the repaired owner verifies the unchanged pinned archive digest and runs Node 24.19.0 and npm 11.17.0; npm remains a contained symbolic link.
   - [x] Independent implementation review of the combined repair, including the normalization findings below, approves the exact driver identity `ee40467f27c300ec0644643d4a33e0c3ad31112d0978b249d0a487847211095a`.
-  - [ ] Record the reviewed driver pin and finish combined source, installed and release qualification.
+  - [x] Record the independently reviewed driver pin through its canonical owner, retaining the runner pin unchanged.
+  - [ ] Finish combined source, installed and release qualification.
 - **Development evidence:** [Host archive link repair](../../verification/host-archive-links-development.json) binds the owner and pinned artifact. The original host-install tests, ZIP extractor, strict member-path owner and protected development-evidence guard remain unchanged. Tool-installation success does not establish generation, application or release acceptance.
 
 - **Independent review repair:** Preserving executable links exposed a second
