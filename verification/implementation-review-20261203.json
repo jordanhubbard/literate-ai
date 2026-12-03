@@ -1,0 +1,43 @@
+{
+  "reviewed_at": "2026-12-03T17:42:39.741313+00:00",
+  "decision": "approved",
+  "approved_driver_identity": "sha256:ee40467f27c300ec0644643d4a33e0c3ad31112d0978b249d0a487847211095a",
+  "reviewed_base_revision": "ed49a979a188d44283e1540060328832ce4688b0",
+  "source_file_sha256": {
+    "src/literate_ai/adapters/host_install.py": "3830e12698646d3b8bc5a67ae83daa0b00502a680126ed929a32b9fc7b5b905e",
+    "src/literate_ai/adapters/native_child_publication.py": "a79fef922fce98eaa48f92b84ff3752e1cc1f12b13c8d3f04a37a546e6a2fcc5",
+    "src/literate_ai/adapters/retained_native_file_custody.py": "56485f9f9dca000dca7ef03992d20851d0bef1913cb7ffc7fccf3a18a53695d6",
+    "src/literate_ai/adapters/retained_readmission_publication.py": "08a91d6ed456a378996de0a9e28dfe0bfa4a880749ba88580a12abe2900729bb"
+  },
+  "test_file_sha256": {
+    "tests/critical/test_host_install_archive_links.py": "6aad95fb5b6dd13e73c2e35d220e43b3211d427d93a2d6bccef019fb62e90316"
+  },
+  "protected_dependency_file_sha256": {
+    "src/literate_ai/_filesystem.py": "b9a15c2b07c144ec719d09eca870a04ab3afb4f521d3e566946f8d7294a03c72",
+    "src/literate_ai/projects.py": "341cdbb59020cbc045a73a99f762693ceeb8bf0608c75341873a7561e901c6fd",
+    "src/literate_ai/adapters/development_evidence.py": "ecf33c261e94223c98428c7b692cda583ce59f325917416333be6994c21c4b56"
+  },
+  "resolved_findings": [
+    "R1/P1: normalized symlink escape, outside chmod and unsafe cached reuse",
+    "R2/P2: preserved companion dangling after moving its regular source",
+    "R3/P2: safe legacy sibling relocation wrongly rejected"
+  ],
+  "remaining_blocking_findings": [],
+  "test_integrity": {
+    "original_host_install_methods_ast_unchanged": 17,
+    "first_repair_archive_methods_ast_unchanged": 15,
+    "final_additional_methods": 3,
+    "tests_launched_by_reviewer_in_final_review": false
+  },
+  "not_approved_identities": [
+    "sha256:90cd43a0a8ce5191c7c9a4b601ee93e400cf0f8d797d0d8ae77fff71dc96789a",
+    "sha256:ca6801053c657c9189ba1652949f7d4ead48a60b734b7177cfa18ab2b57eafaa"
+  ],
+  "schema": "literate-ai/independent-implementation-review-note@1",
+  "reviewer_kind": "independent non-author agent",
+  "source_report_sha256": "fafba7447f4389e53d6c7880d02cbe43e77e9e2aa6393d96a64d2454ebe21bc8",
+  "user_authorization": "you can do the review",
+  "documentation_review_recorded": false,
+  "pin_recorded": false,
+  "release_qualification": false
+}

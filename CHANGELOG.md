@@ -14,7 +14,9 @@
 
 - Host tool bootstrap preserves contained relative executable links in managed
   tar archives, allowing fresh Node.js and npm installation while retaining
-  strict archive-member and strip-prefix traversal checks.
+  strict archive-member and strip-prefix traversal checks. Executable-name
+  normalization preserves original members and link referents; cached tool
+  paths that escape the artifact root are refused.
 
 - Documentation drift plans recognize the complete current command catalog and
   distinguish global-option and version examples from obsolete commands.

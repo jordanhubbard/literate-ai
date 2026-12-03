@@ -1,0 +1,171 @@
+{
+  "schema": "literate-ai/readmission-cross-platform-development@1",
+  "source_revision": "ed49a979a188d44283e1540060328832ce4688b0",
+  "source_file_sha256": {
+    "src/literate_ai/adapters/native_child_publication.py": "a79fef922fce98eaa48f92b84ff3752e1cc1f12b13c8d3f04a37a546e6a2fcc5",
+    "src/literate_ai/adapters/retained_native_file_custody.py": "56485f9f9dca000dca7ef03992d20851d0bef1913cb7ffc7fccf3a18a53695d6",
+    "src/literate_ai/adapters/retained_readmission_publication.py": "08a91d6ed456a378996de0a9e28dfe0bfa4a880749ba88580a12abe2900729bb"
+  },
+  "owner_controls": {
+    "linux-arm64": {
+      "selected": 82,
+      "passed": 82,
+      "skipped": 0,
+      "failed": 0,
+      "reports": {
+        "native_child_publication": {
+          "summary": {
+            "executed": 58,
+            "failed": 0,
+            "known_failed": 0,
+            "passed": 58,
+            "selected": 58,
+            "skipped": 0
+          },
+          "sha256": "921a68aea6b7a5c0ef98fa9dc483be623f7df31d0b562cd0b1de8c2c65cafa39"
+        },
+        "retained_native_file_custody": {
+          "summary": {
+            "executed": 2,
+            "failed": 0,
+            "known_failed": 0,
+            "passed": 2,
+            "selected": 2,
+            "skipped": 0
+          },
+          "sha256": "dee007329cd78f2be789d7e8cdc4c5774b9d79860868c65db1d80dc0d8eaf9f9"
+        },
+        "retained_readmission_publication_owner": {
+          "summary": {
+            "executed": 22,
+            "failed": 0,
+            "known_failed": 0,
+            "passed": 22,
+            "selected": 22,
+            "skipped": 0
+          },
+          "sha256": "c0fad4ef5c035bd7268aa8a51cecc70e38fca94aac493f0807d4b34ca374c9a8"
+        }
+      }
+    },
+    "macos-arm64": {
+      "selected": 82,
+      "passed": 82,
+      "skipped": 0,
+      "failed": 0,
+      "reports": {
+        "native_child_publication": {
+          "summary": {
+            "executed": 58,
+            "failed": 0,
+            "known_failed": 0,
+            "passed": 58,
+            "selected": 58,
+            "skipped": 0
+          },
+          "sha256": "37b13a90cb4e77782f3ef9de125548b55dfb74a719d51d378eee21130f43dfb7"
+        },
+        "retained_native_file_custody": {
+          "summary": {
+            "executed": 2,
+            "failed": 0,
+            "known_failed": 0,
+            "passed": 2,
+            "selected": 2,
+            "skipped": 0
+          },
+          "sha256": "dee007329cd78f2be789d7e8cdc4c5774b9d79860868c65db1d80dc0d8eaf9f9"
+        },
+        "retained_readmission_publication_owner": {
+          "summary": {
+            "executed": 22,
+            "failed": 0,
+            "known_failed": 0,
+            "passed": 22,
+            "selected": 22,
+            "skipped": 0
+          },
+          "sha256": "c0fad4ef5c035bd7268aa8a51cecc70e38fca94aac493f0807d4b34ca374c9a8"
+        }
+      }
+    },
+    "windows-amd64": {
+      "selected": 82,
+      "passed": 73,
+      "skipped": 9,
+      "failed": 0,
+      "reports": {
+        "native_child_publication": {
+          "summary": {
+            "executed": 52,
+            "failed": 0,
+            "known_failed": 0,
+            "passed": 52,
+            "selected": 58,
+            "skipped": 6
+          },
+          "sha256": "11e0e18204248ff03cc4dd1f0d9a67637dd8c5a2dc89a149539ac72d6cc00709"
+        },
+        "retained_native_file_custody": {
+          "summary": {
+            "executed": 1,
+            "failed": 0,
+            "known_failed": 0,
+            "passed": 1,
+            "selected": 2,
+            "skipped": 1
+          },
+          "sha256": "1532d5e400eaaf1c708f933110ab5bba5a824844058e859e750ff6febad156cb"
+        },
+        "retained_readmission_publication_owner": {
+          "summary": {
+            "executed": 20,
+            "failed": 0,
+            "known_failed": 0,
+            "passed": 20,
+            "selected": 22,
+            "skipped": 2
+          },
+          "sha256": "38bd38cf52ab69702300df4f543f64f77ef698a3a02748a9c5b44703ceb5d4cf"
+        }
+      }
+    }
+  },
+  "installed_readmission": {
+    "linux-arm64": {
+      "result": {
+        "status": "passed",
+        "selected": 6,
+        "passed": 6,
+        "skipped": {},
+        "console_command_runs": 4,
+        "race_injection": "maintained in-process fault hooks",
+        "installed_module_origins_verified": true,
+        "fixture_sha256": "8eaf054ac6b4414de4bae5c66f42ccf152ec80d14e992bef60511719c32678af",
+        "native_component_acceptance": false
+      },
+      "result_sha256": "9dd4e6a52bd11ab25a0240aeddb07392995d3a6a620454312675c1abc55d59d7",
+      "wheel_sha256": "4e3338d7809a55ba7d0246aea2488c85403ccd7679361b85b5f913a154098852",
+      "readmission_seconds": 262.79927832199974,
+      "original_cli_timeout_seconds": 120
+    },
+    "macos-arm64": {
+      "result": {
+        "status": "passed",
+        "selected": 6,
+        "passed": 6,
+        "skipped": {},
+        "console_command_runs": 4,
+        "race_injection": "maintained in-process fault hooks",
+        "installed_module_origins_verified": true,
+        "fixture_sha256": "8eaf054ac6b4414de4bae5c66f42ccf152ec80d14e992bef60511719c32678af",
+        "native_component_acceptance": false
+      },
+      "result_sha256": "9dd4e6a52bd11ab25a0240aeddb07392995d3a6a620454312675c1abc55d59d7",
+      "wheel_sha256": "863825af7f29a7d080b374f403e7d0c07075fec2a4f92a30c4ad58cc9c6b2d8b",
+      "readmission_seconds": 629.8622732090298,
+      "original_cli_timeout_seconds": 120
+    }
+  },
+  "full_release_qualified": false
+}

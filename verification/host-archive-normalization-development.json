@@ -1,0 +1,77 @@
+{
+  "schema": "literate-ai/host-archive-normalization-development@1",
+  "source_base": "ed49a979a188d44283e1540060328832ce4688b0",
+  "source_file_sha256": "3830e12698646d3b8bc5a67ae83daa0b00502a680126ed929a32b9fc7b5b905e",
+  "test_file_sha256": "6aad95fb5b6dd13e73c2e35d220e43b3211d427d93a2d6bccef019fb62e90316",
+  "findings_resolved": [
+    "R1/P1: normalized symlink escape, outside chmod and unsafe cached reuse",
+    "R2/P2: preserved companion dangling after moving its regular source",
+    "R3/P2: safe legacy sibling relocation wrongly rejected"
+  ],
+  "original_host_install_test_methods_unchanged": 17,
+  "validation": {
+    "linux-arm64": {
+      "summary": {
+        "executed": 48,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 48,
+        "selected": 48,
+        "skipped": 0
+      },
+      "report_sha256": "5cafb4fe3ae296b30c509d703e80dd80a5f5e4a8412084fa4394e5ee2ca1746c",
+      "skipped_cases": []
+    },
+    "macos-arm64": {
+      "summary": {
+        "executed": 48,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 48,
+        "selected": 48,
+        "skipped": 0
+      },
+      "report_sha256": "5cafb4fe3ae296b30c509d703e80dd80a5f5e4a8412084fa4394e5ee2ca1746c",
+      "skipped_cases": []
+    },
+    "windows-x86_64": {
+      "summary": {
+        "executed": 37,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 37,
+        "selected": 48,
+        "skipped": 11
+      },
+      "report_sha256": "8dc90bb7cbf255891274e0c1f293301ffe619068d9438e474c4bcb371e7bb290",
+      "skipped_cases": [
+        "tests.critical.test_host_install_archive_links.HostInstallArchiveLinkTests.test_cached_declared_link_must_not_be_dangling",
+        "tests.critical.test_host_install_archive_links.HostInstallArchiveLinkTests.test_cached_link_cannot_escape_and_reenter_artifact_root",
+        "tests.critical.test_host_install_archive_links.HostInstallArchiveLinkTests.test_cached_relocated_link_cannot_adopt_outside_or_wrong_in_root_file",
+        "tests.critical.test_host_install_archive_links.HostInstallArchiveLinkTests.test_cached_required_runtime_link_cannot_escape_artifact_root",
+        "tests.critical.test_host_install_archive_links.HostInstallArchiveLinkTests.test_executable_link_is_not_flattened_into_a_copy",
+        "tests.critical.test_host_install_archive_links.HostInstallArchiveLinkTests.test_normalization_preserves_foreign_dangling_destination",
+        "tests.critical.test_host_install_archive_links.HostInstallArchiveLinkTests.test_normalized_symbolic_primary_stays_contained_after_publication",
+        "tests.critical.test_host_install_archive_links.HostInstallArchiveLinkTests.test_parent_relative_executable_keeps_module_location",
+        "tests.critical.test_host_install_archive_links.HostInstallArchiveLinkTests.test_regular_primary_normalization_preserves_companion_link",
+        "tests.critical.test_host_install_archive_links.HostInstallArchiveLinkTests.test_safe_same_parent_cached_link_remains_usable",
+        "tests.critical.test_host_install_archive_links.HostInstallArchiveLinkTests.test_safe_sibling_cached_link_remains_usable"
+      ]
+    }
+  },
+  "native_node_bootstrap": {
+    "target": "os=linux-debian, arch=arm64, gpu=none",
+    "artifact_url": "https://nodejs.org/dist/v24.19.0/node-v24.19.0-linux-arm64.tar.xz",
+    "artifact_digest": "01443c1e1a29e531ccad5a46fefa6df490d2189c49f7955904aecdbb0fe86fdc",
+    "versions": {
+      "node": "v24.19.0",
+      "npm": "11.17.0"
+    },
+    "fresh_destination": true,
+    "npm_remains_contained_symlink": true,
+    "cached_manifest_matches": true
+  },
+  "independent_review_identity": "sha256:ee40467f27c300ec0644643d4a33e0c3ad31112d0978b249d0a487847211095a",
+  "independent_review_report_sha256": "fafba7447f4389e53d6c7880d02cbe43e77e9e2aa6393d96a64d2454ebe21bc8",
+  "full_release_qualified": false
+}

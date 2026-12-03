@@ -7812,7 +7812,15 @@ the reported failure.
   The follow-up passes 82 focused ARM controls without skips, including two
   new real-filesystem replacement cases; original test bodies are unchanged.
   See [`readmission-journal-directory-development.json`](../../verification/readmission-journal-directory-development.json).
-  Installed Mac acceptance of this follow-up remains pending.
+  At `ed49a979a`, the original six installed readmission controls pass on
+  Linux ARM64 and macOS ARM64 with zero skips and all four console calls
+  inside their unchanged 120-second deadlines. The preceding Mac candidate
+  finishes with four passes and two apply timeouts; that failed result is
+  retained. The focused owner modules pass 82 cases without skips on Linux
+  and macOS, and 73 cases with nine platform prerequisites on Windows.
+  See [`readmission-cross-platform-development.json`](../../verification/readmission-cross-platform-development.json).
+  These results remain bound to their source and artifact identities; complete
+  release qualification remains pending.
   The same-source physical Linux mediation suite separately passed all 39
   original cases without skips at `ee1bc8ed5`; that result remains source-bound.
 
@@ -33807,5 +33815,22 @@ preserved. No feature, authority review or release receipt is repinned by cleanu
 - **Evidence:**
   - [x] The original extractor fails the maintained executable-link regression. All 17 host-install and new link controls pass on Linux without skips, including absolute, prefix escape/reentry, missing and cyclic link refusals and unchanged member traversal.
   - [x] An actual first-use Linux ARM64 installation through the repaired owner verifies the unchanged pinned archive digest and runs Node 24.19.0 and npm 11.17.0; npm remains a contained symbolic link.
-  - [ ] Independent TCB review and supported driver-pin renewal; final combined source, installed and release qualification.
+  - [x] Independent implementation review of the combined repair, including the normalization findings below, approves the exact driver identity `ee40467f27c300ec0644643d4a33e0c3ad31112d0978b249d0a487847211095a`.
+  - [ ] Record the reviewed driver pin and finish combined source, installed and release qualification.
 - **Development evidence:** [Host archive link repair](../../verification/host-archive-links-development.json) binds the owner and pinned artifact. The original host-install tests, ZIP extractor, strict member-path owner and protected development-evidence guard remain unchanged. Tool-installation success does not establish generation, application or release acceptance.
+
+- **Independent review repair:** Preserving executable links exposed a second
+  normalization step that moved relative links without rebasing them and could
+  change an outside file's permissions. Moving regular primaries could also
+  leave companion links dangling. Preserve original archive members, rebase
+  symbolic primaries with resolved in-root coordinates, and refuse outside,
+  misdirected or dangling cached bindings. Valid legacy sibling-directory
+  caches remain usable only when both positions identify the same contained
+  file; lexical escape and reentry still refuse. Copy at most one bounded
+  archive primary; raw-file realizations retain their rename behavior.
+  The original seventeen test methods are unchanged. All 48 selected controls
+  pass on Linux and macOS; Windows passes 37 and skips eleven POSIX cases.
+  A fresh managed ARM64 installation verifies the pinned Node archive and runs
+  Node 24.19.0 and npm 11.17.0 with npm retained as a contained symlink.
+  See [normalization evidence](../../verification/host-archive-normalization-development.json)
+  and [the independent review](../../verification/implementation-review-20261203.json).

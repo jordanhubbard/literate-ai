@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -1232,7 +1233,12 @@ def _install_managed_artifact(
             )
             try:
                 staging.replace(destination)
-            except FileExistsError:
+            except OSError as exc:
+                if (
+                    not isinstance(exc, FileExistsError)
+                    and exc.errno != errno.ENOTEMPTY
+                ):
+                    raise
                 if not _artifact_manifest_matches(destination, artifact):
                     raise HostInstallError(
                         "host-install.artifact-destination-conflict",
@@ -1254,17 +1260,45 @@ def _normalize_artifact_executable(
             "host-install.artifact-executable-missing",
             f"managed artifact lacks declared executable {artifact.executable_path!r}",
         )
+    resolved = _contained_artifact_file(destination, source)
+    if resolved is None:
+        raise HostInstallError(
+            "host-install.archive-link-invalid",
+            "managed artifact executable escapes the extraction root",
+        )
     if source != target:
-        if target.exists():
+        if target.exists() or target.is_symlink():
             raise HostInstallError(
                 "host-install.artifact-executable-conflict",
                 "managed artifact executable name conflicts: "
                 f"{artifact.executable_name}",
             )
         target.parent.mkdir(parents=True, exist_ok=True)
-        source.replace(target)
+        if source.is_symlink():
+            # Both coordinates must be resolved: macOS /var aliases must not
+            # introduce a staging-directory name into this relative link.
+            parent = target.parent.resolve(strict=True)
+            if not parent.is_relative_to(destination.resolve(strict=True)):
+                raise HostInstallError(
+                    "host-install.archive-link-invalid",
+                    "managed artifact executable parent escapes extraction root",
+                )
+            target.symlink_to(os.path.relpath(resolved, parent))
+        elif artifact.archive_format == "file":
+            # A raw file has no archive-member aliases to preserve.
+            source.replace(target)
+        else:
+            # Keep archive members used by companion links. Only one primary
+            # is copied, bounded by the archive's admitted payload limit.
+            shutil.copy2(source, target)
+    normalized = _contained_artifact_file(destination, target)
+    if normalized is None:
+        raise HostInstallError(
+            "host-install.archive-link-invalid",
+            "normalized artifact executable escapes the extraction root",
+        )
     if os.name != "nt":
-        target.chmod(target.stat().st_mode | 0o700)
+        normalized.chmod(normalized.stat().st_mode | 0o700)
 
 
 def _download_artifact(url: str, destination: Path) -> None:
@@ -1484,6 +1518,17 @@ def _artifact_destination(tool_root: Path, artifact: HostManagedArtifact) -> Pat
     )
 
 
+def _contained_artifact_file(destination: Path, path: Path) -> Path | None:
+    try:
+        root = destination.resolve(strict=True)
+        resolved = path.resolve(strict=True)
+        if resolved.is_relative_to(root) and resolved.is_file():
+            return resolved
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
 def _artifact_manifest_matches(
     destination: Path, artifact: HostManagedArtifact
 ) -> bool:
@@ -1493,7 +1538,7 @@ def _artifact_manifest_matches(
         )
     except (OSError, UnicodeError, json.JSONDecodeError):
         return False
-    return (
+    metadata_matches = (
         isinstance(manifest, dict)
         and manifest.get("url") == artifact.url
         and manifest.get("digest_algorithm") == artifact.digest_algorithm
@@ -1502,11 +1547,41 @@ def _artifact_manifest_matches(
         and manifest.get("capabilities") == list(artifact.capabilities)
         and manifest.get("required_runtime_paths", [])
         == list(artifact.required_runtime_paths)
-        and _artifact_executable_target(destination, artifact).is_file()
-        and all(
-            destination.joinpath(*PurePosixPath(item).parts).is_file()
-            for item in artifact.required_runtime_paths
+    )
+    if not metadata_matches:
+        return False
+    executable = _artifact_executable_target(destination, artifact)
+    resolved = _contained_artifact_file(destination, executable)
+    declared = destination.joinpath(*PurePosixPath(artifact.executable_path).parts)
+    if executable.is_symlink() and executable.parent != declared.parent:
+        try:
+            link = tarfile.TarInfo(executable.relative_to(destination).as_posix())
+            link.type = tarfile.SYMTYPE
+            link.linkname = os.readlink(executable)
+            # Final resolve alone must not hide an escape followed by reentry.
+            _tar_link_target(link, ".")
+            try:
+                declared.lstat()
+            except FileNotFoundError:
+                # Legacy normalization removed the original link. Reconstruct
+                # its referent only for a genuinely absent original name.
+                link.name = declared.relative_to(destination).as_posix()
+                relative = _tar_link_target(link, ".")
+                original = destination.joinpath(*relative.parts)
+            else:
+                # A dangling or otherwise invalid present original refuses;
+                # it must never request the legacy absence fallback.
+                original = declared
+            if _contained_artifact_file(destination, original) != resolved:
+                return False
+        except (HostInstallError, OSError, ValueError):
+            return False
+    return resolved is not None and all(
+        _contained_artifact_file(
+            destination, destination.joinpath(*PurePosixPath(item).parts)
         )
+        is not None
+        for item in artifact.required_runtime_paths
     )
 
 
