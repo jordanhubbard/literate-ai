@@ -14,6 +14,9 @@ from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 from literate_ai.adapters.models.coding_cli import CodingCliTaskResult
+from literate_ai.application.cli_commands import (
+    TOP_LEVEL_COMMANDS as _TOP_LEVEL_COMMANDS,
+)
 from literate_ai.application.project_authority import (
     AUTHORITY_REVIEW_MARKER,
     AUTHORITY_REVIEW_PLACEHOLDER,
@@ -32,6 +35,7 @@ _MAXIMUM_CHANGES = 64
 _MAXIMUM_REPLACEMENT_BYTES = 512 * 1024
 _MAXIMUM_CONTEXT_BYTES = 8 * 1024 * 1024
 _COMMAND = re.compile(r"`litai\s+([^`\n]+)`")
+_VERSION_REFERENCE = re.compile(r"v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?")
 _SECRET = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"
     r"\bauthorization\s*:\s*bearer\s+['\"]?[A-Za-z0-9+/_.=-]{8,}|"
@@ -49,38 +53,6 @@ _SECRET = re.compile(
 _STALE_PHRASES = (
     ("CodeGraph sidecar", "source-intelligence-drift"),
     ("CodeGraph is mandatory", "source-intelligence-drift"),
-)
-_TOP_LEVEL_COMMANDS = frozenset(
-    {
-        "build",
-        "cache",
-        "catalog",
-        "clean",
-        "component",
-        "generate",
-        "graph",
-        "help",
-        "init",
-        "learn",
-        "lock",
-        "matrix",
-        "package",
-        "plan",
-        "profile",
-        "project",
-        "really-clean",
-        "rebuild",
-        "release",
-        "reparent",
-        "run",
-        "skills",
-        "spec",
-        "test",
-        "update",
-        "verify",
-        "version",
-        "worker",
-    }
 )
 
 
@@ -179,7 +151,14 @@ def _findings(
             command = (
                 match.group(1).strip().split()[0] if match.group(1).strip() else ""
             )
-            if command and command not in _TOP_LEVEL_COMMANDS:
+            # This heuristic checks command-leading snippets. Global-option
+            # examples and release labels do not supply a command name.
+            if (
+                command
+                and not command.startswith("-")
+                and not _VERSION_REFERENCE.fullmatch(command)
+                and command not in _TOP_LEVEL_COMMANDS
+            ):
                 findings.append(
                     DocumentationFinding(
                         "command-drift",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import tempfile
 import unittest
@@ -11,7 +12,9 @@ from types import SimpleNamespace
 from literate_ai.adapters.documentation_update import (
     DocumentationUpdateError,
     apply_documentation_update,
+    plan_documentation_update,
 )
+from literate_ai.application.cli_commands import TOP_LEVEL_COMMANDS
 from literate_ai.projects import load_project
 
 
@@ -91,6 +94,77 @@ class DocumentationUpdateTests(unittest.TestCase):
                 }
             ],
         }
+
+    def document_plan(self, content, *, review=None):
+        with tempfile.TemporaryDirectory() as directory:
+            project = self.project(Path(directory))
+            (project.root / "docs" / "guide.md").write_text(content, encoding="utf-8")
+            return plan_documentation_update(
+                project,
+                review={"state": "current"} if review is None else review,
+                receipt_state="unconfigured",
+            )
+
+    def registered_commands(self):
+        from literate_ai.cli.dispatch import _parser
+
+        return next(
+            action.choices
+            for action in _parser()._actions
+            if isinstance(action, argparse._SubParsersAction)
+        )
+
+    def test_shared_inventory_matches_actual_registered_commands(self):
+        self.assertEqual(TOP_LEVEL_COMMANDS, frozenset(self.registered_commands()))
+
+    def test_registered_command_examples_are_not_obsolete(self):
+        plan = self.document_plan(
+            "\n".join(f"`litai {name} --help`" for name in self.registered_commands())
+        )
+        self.assertEqual(plan["findings"], [])
+
+    def test_global_option_and_release_label_examples_are_not_commands(self):
+        plan = self.document_plan(
+            "\n".join(
+                f"`litai {example}`"
+                for example in (
+                    "--discover-mcps",
+                    "--json verify",
+                    "--debug trace.log build",
+                    "--verbose",
+                    "-v",
+                    "--version",
+                    "1.4.0",
+                    "v1.4.0-rc.1",
+                )
+            )
+        )
+        self.assertEqual(plan["findings"], [])
+
+    def test_unknown_command_remains_a_drift_candidate(self):
+        plan = self.document_plan("`litai retired-command --help`\n")
+        self.assertEqual(len(plan["findings"]), 1)
+        finding = plan["findings"][0]
+        self.assertEqual(finding["kind"], "command-drift")
+        self.assertEqual(finding["evidence"], ["`litai retired-command --help`"])
+
+    def test_current_commands_do_not_hide_or_record_a_stale_review(self):
+        plan = self.document_plan(
+            "`litai doctor`\n",
+            review={
+                "state": "stale",
+                "document": "docs/guide.md",
+                "expected_marker": "<!-- literate-ai:authority-reviewed sha256:"
+                + "a" * 64
+                + " -->",
+            },
+        )
+        self.assertEqual(
+            [finding["kind"] for finding in plan["findings"]],
+            ["authority-review-stale"],
+        )
+        self.assertEqual(plan["marker"]["after"], "stale")
+        self.assertIs(plan["marker"]["recorded"], False)
 
     def test_rolls_back_when_post_apply_validation_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

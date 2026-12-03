@@ -33670,3 +33670,21 @@ preserved. No feature, authority review or release receipt is repinned by cleanu
   - [x] Conformance acceptance and host-recipe tests pass for the rewired samples. `tests.conformance.test_sample_acceptance_interfaces`, `NeutralSampleLadderTests.test_all_host_recipes_compose_from_specs_and_real_flavors`, `test_freebsd_recipes_keep_native_flavor_and_exclude_foreign_samples`, and `test_derived_starter_oracle_matches_the_repository_greeting_card` passed on the make-managed interpreter. `make format-check` and `make lint` passed.
   - [x] Verify feature-interface, recipe composition and greeting compatibility controls on the combined release source: 17 passed, six existing live-execution skips. The shape check validates all fixed oracles and 448 post-build probes; the independent discovery census covers eight OS/GPU combinations. Fixture consistency and recipe selection do not qualify generated application runtime or native platform behavior.
   - [ ] Land the combined integration and verify the resulting source before closing the contributing review; full release qualification remains separate.
+
+### [ ] DOC-RECONCILE-002 — Recognize supported CLI commands in documentation drift plans
+
+- **Release target:** 1.4.0
+
+- **Priority:** medium
+- **Owner:** Framework core documentation reconciliation and CLI command inventory
+- **Direction:** Prioritize actual product defects while completing the current release; remove false unsupported-command diagnostics.
+- **Conclusion:** The public plan flags current doctor/onboard/config and other registered roots as obsolete because it uses a stale duplicate vocabulary. Share all43current rootnames with dispatch and check parity against actual parser registrations. Option-leading and version examples are not command heads. Preserve genuine unknown-command warnings, stale-review warnings, all write/egress/marker guards and the separate full release acceptance.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [ ] Use one shared root-command vocabulary in dispatch and documentation reconciliation, with exact parser parity.
+  - [ ] Classify command-leading examples without misidentifying global-option or release-label examples; preserve unknown-command and review refusals.
+- **Evidence:**
+  - [ ] All eight maintained documentation-update controls pass without skips, with the three original test method ASTs unchanged.
+  - [ ] The real repository read-only plan stops flagging supported command roots while retaining genuine review candidates; no model invocation, writes or review recording occurs.
+  - [ ] Full repository formatting, lint and public-export checks pass; the production development-evidence guard stays byte-identical.

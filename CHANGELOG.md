@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Documentation drift plans recognize the complete current command catalog and
+  distinguish global-option and version examples from obsolete commands.
+
 - Layout update continuation retains completed framework producer bindings and
   their consumer exclusions. Catalog consistency checks use the same protected
   historical scope as member inventories, and later contained updates preserve

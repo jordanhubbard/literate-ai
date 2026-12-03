@@ -34,6 +34,9 @@ from literate_ai.adapters.user_config import (
     journal_mutagenic_event,
     load_user_mcp_catalog,
 )
+from literate_ai.application.cli_commands import (
+    TOP_LEVEL_COMMANDS as _TOP_LEVEL_COMMANDS,
+)
 from literate_ai.contracts import PROJECT_TYPES
 from literate_ai.diagnostics import (
     debug_diagnostics,
@@ -67,50 +70,6 @@ class _BuildVersionAction(argparse.Action):
 
 
 _DEBUG_PATH_SUFFIXES = (".json", ".ndjson", ".log", ".txt", ".out")
-_TOP_LEVEL_COMMANDS = frozenset(
-    {
-        "help",
-        "version",
-        "status",
-        "doctor",
-        "onboard",
-        "init",
-        "update",
-        "reparent",
-        "verify",
-        "lock",
-        "plan",
-        "generate",
-        "rebuild",
-        "build",
-        "test",
-        "run",
-        "package",
-        "clean",
-        "really-clean",
-        "release",
-        "catalog",
-        "graph",
-        "render",
-        "component",
-        "learn",
-        "project",
-        "cache",
-        "skills",
-        "config",
-        "worker",
-        "matrix",
-        "perf",
-        "profile",
-        "spec",
-        "prompt",
-        "flavor",
-        "design",
-        "development-evidence",
-        "shadow",
-        "video",
-    }
-)
 _CLI_CATALOG_EPILOG = """
 SDLC catalog (verbs unchanged; grouped for flow):
 
