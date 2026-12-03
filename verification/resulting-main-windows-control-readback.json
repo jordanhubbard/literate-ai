@@ -1,0 +1,179 @@
+{
+  "head": "2ced372afff2273d6bd3c1ab00d7bd8df537d56f",
+  "run_id": 46994622289,
+  "provider_artifacts": [
+    {
+      "id": 15670191787,
+      "name": "windows-conformance-profile-1",
+      "size_in_bytes": 34814,
+      "digest": "sha256:53c66eacf52f531cbe2f80a8aa11d51c033cbd83bae64c314f85133d7b4422ff",
+      "workflow_run": {
+        "id": 46994622289,
+        "repository_id": 1398165420,
+        "head_repository_id": 1398165420,
+        "head_branch": "main",
+        "head_sha": "2ced372afff2273d6bd3c1ab00d7bd8df537d56f"
+      }
+    },
+    {
+      "id": 15668375813,
+      "name": "windows-conformance-profile-3",
+      "size_in_bytes": 28029,
+      "digest": "sha256:2d8d5685b69deb1e20c42fa79958f391ccbda90ade85886aa078d1baf0f423a5",
+      "workflow_run": {
+        "id": 46994622289,
+        "repository_id": 1398165420,
+        "head_repository_id": 1398165420,
+        "head_branch": "main",
+        "head_sha": "2ced372afff2273d6bd3c1ab00d7bd8df537d56f"
+      }
+    },
+    {
+      "id": 15668304211,
+      "name": "windows-conformance-profile-2",
+      "size_in_bytes": 34365,
+      "digest": "sha256:f346a833882c180f1ba36f770aef89f557c6de3f1fd12f7668ccbcd38cea56d0",
+      "workflow_run": {
+        "id": 46994622289,
+        "repository_id": 1398165420,
+        "head_repository_id": 1398165420,
+        "head_branch": "main",
+        "head_sha": "2ced372afff2273d6bd3c1ab00d7bd8df537d56f"
+      }
+    }
+  ],
+  "xml_census": [
+    {
+      "artifact_file": "windows-conformance-profile-1/test-results-1.xml",
+      "sha256": "0f1fbccf6d823c2e32d333f6d31f2000eb1e10c68771b9a3ea6ef7bd56b51238",
+      "case_entries": 1049,
+      "suite_test_counter": 1980,
+      "suite_skip_counter": 172,
+      "passed": 877,
+      "skipped": 172
+    },
+    {
+      "artifact_file": "windows-conformance-profile-2/test-results-2.xml",
+      "sha256": "b46b4f0aad1d2a05408acfbceba60ed53e3af2e0b3f989d701a51b8e69c5d9d2",
+      "case_entries": 1037,
+      "suite_test_counter": 2334,
+      "suite_skip_counter": 217,
+      "passed": 820,
+      "skipped": 217
+    },
+    {
+      "artifact_file": "windows-conformance-profile-3/test-results-3-receiver.xml",
+      "sha256": "3ea28db6494cb2e8bb3ba9d99bb5273f8698fbcbceff86fe71a7ca180338c71a",
+      "case_entries": 1,
+      "suite_test_counter": 1,
+      "suite_skip_counter": 0,
+      "passed": 1
+    },
+    {
+      "artifact_file": "windows-conformance-profile-3/test-results-3.xml",
+      "sha256": "79fb9ac237a277e8ace65e04369e9db8602a720a0d0091ea65efcde2715677ac",
+      "case_entries": 835,
+      "suite_test_counter": 1555,
+      "suite_skip_counter": 112,
+      "passed": 723,
+      "skipped": 112
+    }
+  ],
+  "unique_case_entries": 2922,
+  "specific_controls": [
+    {
+      "artifact_file": "windows-conformance-profile-1/test-results-1.xml",
+      "classname": "tests.critical.test_windows_exit_cache.NativeWindowsExitCacheTests",
+      "name": "test_caller_wait_returns_only_after_the_owned_kernel_object_signals",
+      "status": "passed",
+      "seconds": "0.005"
+    },
+    {
+      "artifact_file": "windows-conformance-profile-1/test-results-1.xml",
+      "classname": "tests.critical.test_windows_exit_cache.WindowsExitCacheTests",
+      "name": "test_confirmed_job_preserves_the_callers_actual_kernel_wait",
+      "status": "passed",
+      "seconds": "0.002"
+    },
+    {
+      "artifact_file": "windows-conformance-profile-1/test-results-1.xml",
+      "classname": "tests.critical.test_windows_exit_cache.WindowsExitCacheTests",
+      "name": "test_unconfirmed_job_preserves_root_fallback_and_caller_wait",
+      "status": "passed",
+      "seconds": "0.002"
+    },
+    {
+      "artifact_file": "windows-conformance-profile-1/test-results-1.xml",
+      "classname": "tests.critical.test_windows_exit_cache.WindowsExitCacheTests",
+      "name": "test_exit_cache_without_kernel_completion_is_a_model_counterexample",
+      "status": "passed",
+      "seconds": "0.001"
+    },
+    {
+      "artifact_file": "windows-conformance-profile-3/test-results-3.xml",
+      "classname": "tests.critical.test_windows_gate_isolation.WindowsGateIsolationTests",
+      "name": "test_whole_script_watchdog_cancels_its_real_child",
+      "status": "passed",
+      "seconds": "5.014"
+    }
+  ],
+  "terminal_summaries": [
+    {
+      "shard": 1,
+      "log_sha256": "fe69f1bd12dff99bfee164075cde36dd42fcad4abd93c042a5ffa3b1c90db5dd",
+      "terminal_summary": "2026-12-03T00:13:27.8859270Z ========= 877 passed, 172 skipped, 12 warnings in 2694.99s (0:44:54) =========="
+    },
+    {
+      "shard": 2,
+      "log_sha256": "1a532f8efb2c3f2b4c0e7f78cd6e676dc314901f53d46685e639a4ad5b713d64",
+      "terminal_summary": "2026-12-03T00:08:13.0565153Z ========= 821 passed, 216 skipped, 13 warnings in 2375.34s (0:39:35) =========="
+    },
+    {
+      "shard": 3,
+      "log_sha256": "406a2fe37770d9f243a522cf311f36095e9b7beb5c8e71874eb17ced80f333b0",
+      "terminal_summary": "2026-12-02T23:40:39.7175202Z ========== 723 passed, 112 skipped, 12 warnings in 748.35s (0:12:28) =========="
+    }
+  ],
+  "accounting_note": "XML testcase entries are named method records. Suite tests counters can also count subtest events and are preserved separately; they are not claimed as distinct test methods. A parent method can pass while a subtest is skipped; entries containing any skip remain uncovered.",
+  "scope": "Completed resulting-main Windows shard reports only; overall workflow, complete platform coverage and broader release qualification are separate.",
+  "collection_reconciliation": {
+    "provider_selected_items": {
+      "windows-conformance-profile-1/test-results-1.xml": 1049,
+      "windows-conformance-profile-2/test-results-2.xml": 1037,
+      "windows-conformance-profile-3/test-results-3.xml": 835,
+      "windows-conformance-profile-3/test-results-3-receiver.xml": 1
+    },
+    "unique_xml_entries": 2922,
+    "duplicate_case_keys": 0,
+    "all_collected_method_counts_match": true,
+    "scope": "Provider xdist collections and the serial receiver collection match the four XML case-entry counts. Expanded subtest identities are not claimed."
+  },
+  "accounting_controls": [
+    {
+      "pytest_version": "9.2.0",
+      "xdist_version": "3.8.0",
+      "python_version": "3.15.2",
+      "declared_tests": 3,
+      "xml_case_entries": 1,
+      "entries_with_skips": 0,
+      "stdout": "bringing up nodes...\nbringing up nodes...\n\nuu.                                                                      [100%]\n1 passed, 2 subtests passed in 0.71s\n",
+      "scope": "Isolated unchanged unittest method with two passing subtests and a single xdist worker; no product code tested",
+      "xml_sha256": "faea119d9e13d789564470a196c44c520b0530a9748ebc6731ff604192e62cae"
+    },
+    {
+      "pytest_version": "9.2.0",
+      "xdist_version": "3.8.0",
+      "python_version": "3.15.2",
+      "declared_tests": 2,
+      "xml_case_entries": 1,
+      "entries_with_skips": 1,
+      "stdout": "bringing up nodes...\nbringing up nodes...\n\n-.                                                                       [100%]\n1 passed, 1 skipped in 0.73s\n",
+      "scope": "Isolated parent method with one skipped subtest; no product code tested",
+      "xml_sha256": "8f7dbf5b7d450bb54fc6b32048fce6996638f1a1ea31f5fe0d5e1049f59f280d"
+    }
+  ],
+  "audit_history": [
+    "An initial audit asserted equality between suite tests counters and XML child entries. The isolated pinned-pytest controls refute that assumption without running product code. Collection counts, named case entries, aggregate counters and skip-containing entries are retained separately; no source tests, assertions or CI jobs were changed or repeated."
+  ],
+  "release_attestation": false
+}

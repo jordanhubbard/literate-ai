@@ -24760,7 +24760,16 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
   bootstrap regression have different bytes and still need their own native
   qualification. The exact-head full workflow passed all 25 jobs, and PR #527
   landed at `2ced372afff2273d6bd3c1ab00d7bd8df537d56f`; its tree matches the
-  tested head. Resulting-main checks and broader release acceptance remain open.
+  tested head. The resulting-main full workflow also passes all 25 jobs at
+  `2ced372afff2273d6bd3c1ab00d7bd8df537d56f`. Broader release acceptance remains open.
+  Resulting-main Windows shard artifacts independently account for all 2,922
+  collected method entries: 2,421 XML entries pass and 501 contain skips, with
+  no failures or errors. All five required watchdog/wait controls explicitly
+  pass, including the original watchdog at 5.014 seconds. The
+  [resulting-main readback](../../verification/resulting-main-windows-control-readback.json)
+  binds exact run/head/artifact identities and XML hashes. Pytest aggregate
+  event counters and method entries are recorded separately; skipped coverage
+  remains open, and no expanded subtest census is inferred from those counters.
   [Hosted artifact evidence](../../verification/windows-kernel-wait-hosted-controls.json)
   records the exact source, artifact identities and per-case controls. Skips
   remain uncovered, and this does not qualify the release.
@@ -24788,7 +24797,8 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
   and existing authority-record bytes; combined qualification still owns their
   renewal. Resulting-main CI
   [46994622289](https://github.com/jordanhubbard/literate-ai/actions/runs/46994622289)
-  is pending. Its website workflow
+  is successful with all 25 jobs complete; its source tree matches the tested PR
+  head. Its website workflow
   [46994622286](https://github.com/jordanhubbard/literate-ai/actions/runs/46994622286)
   built and verified the site but failed publication: upload finalized artifact
   `15666127130`, then deployment reported no matching artifact less than a second
@@ -30217,6 +30227,36 @@ implementation, policy weakening, qualification or issue closure is recorded her
 - **Current integration review:** Independent review of contributor `2b4b88381` covers diagnostic archive separation, canonical plan/run/case/process custody, byte/record limits, partial timeout retention, stale-success clearing and original failure preservation. The normal merge with current main and the qualified bootstrap/Cargo/Windows batch preserves current-main typed library-acceptance errors as a separate preceding catch: their exact code/message and absence of retained publication remain covered by the existing regression. Production recorder/adapter/diagnostic modules remain byte-identical to the contributor. See `verification/qualification-diagnostics-integration-review.json`. Combined canonical qualification controls pass 51 methods with 18 declared skips and no failures. After that independent review, the canonical driver command renews exactly the four reviewed diagnostic/integration modules; documentation authority, strict lint/format, layout, public export and runner review remain required before the frozen combined gate. The frozen diagnostic union `43de0e963` passes its complete canonical macOS source gate: 2,732 passed, 92 declared skips and no failures (2,824 selected). Its complete noneditable wheel gate passes with archive `sha256:9094644d402298fffd8c08b26b36385bc0464705fe8e3cb7de5e93dad5b224db`; all four changed production modules rehash to source. Four OpenSpec items, 22 document-tool controls, all 181 diagrams across 1,953 Markdown files and base-relative skill admission pass. These development results do not replace the still-required maintained installed diagnostic controls and exact-head/resulting-main integration; no release qualification is claimed.
 
 ### [ ] PROJECT-LAYOUT-001 — Contain derived-project Literate AI files under litai/
+
+- **Frozen compatibility census and next repair batch (open):** The unchanged
+  588-case development run at `989d3b3ca` has completed 38 of 39 modules; the
+  81-case owner-recovery module remains active under its original 36,400-second
+  module deadline. Retain every pending outcome before applying one consolidated
+  repair wave. This is development evidence, not final-candidate qualification.
+  - [ ] Reconcile the five catalog historical-transition failures as one causal
+    investigation. The modeled historical transition uses a real initialized
+    imported catalog; its positive commit case compensates after metadata with
+    `project.layout.closure_changed` before catalog writes. Four later-stage
+    compensation controls consequently never reach their intended owner. The
+    catalog step, planner and predecessor source match the current candidate,
+    while the composer has changed; a current unmodeled upgrade failure is not
+    established. Preserve whole-plan identity/effect equality and refusal before
+    writes; diagnose the discrepancy without waiving fields or earlier owners.
+  - [ ] Adapt historical fixture owner injection to the declared owner names.
+    Its positional replacement assumes content is last; the current composer
+    appends source intelligence, so slicing the final element and appending
+    content would duplicate content and omit maintenance. Preserve every
+    registered owner and the original behavioral assertions. This source finding
+    does not change the frozen run or authorize denied source-intelligence work.
+  - [ ] Complete the existing no-op protection-reason and planned-directory mock
+    repairs with the full census. Retain the original metadata failure and
+    missing `retained` keyword failure as distinct findings.
+  - [ ] Preserve diagnostic state in the next changed fixture where needed.
+    Although the worker retains failed scratch directories, the catalog
+    fixture's own cleanup removed its inner project and compensation journals;
+    the original result/log is retained, but live plan bodies cannot be reopened.
+    Do not repeat an unchanged construction to recover those bodies or relax
+    provenance, comparison, timeout or cleanup-ownership requirements.
 
 - **Expected-failure repair (open, 1.4.0):** `tests/critical/test_project_layout_ingress_callback_custody.py::test_actual_retained_current_callbacks_refuse_before_ingress_dispatch` is still marked expected-failure: its fixture places the wrapper Component under `litai/` without baseline provenance, so mixed-catalog observation resolves the root wrapper first. The 2026-11-28 deferral planned that repair for 1.5.0; the 2026-11-30 re-inclusion below makes it 1.4.0 work. Repair the fixture so it records placed wrapper provenance, remove the expected-failure marker and restore the test with its original assertions unchanged. This repair is not done.
 

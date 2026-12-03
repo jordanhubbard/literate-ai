@@ -134,5 +134,119 @@
     "merge_commit": "2ced372afff2273d6bd3c1ab00d7bd8df537d56f",
     "merge_tree_equals_tested_head": true,
     "merged_at": "2026-12-02T23:26:20Z"
+  },
+  "resulting_main_workflow": {
+    "head": "2ced372afff2273d6bd3c1ab00d7bd8df537d56f",
+    "run_id": 46994622289,
+    "run_url": "https://github.com/jordanhubbard/literate-ai/actions/runs/46994622289",
+    "status": "completed",
+    "conclusion": "success",
+    "jobs": 25,
+    "job_outcomes": [
+      {
+        "name": "profile",
+        "conclusion": "success"
+      },
+      {
+        "name": "FreeBSD POSIX.1e ACL preflight",
+        "conclusion": "success"
+      },
+      {
+        "name": "macos-latest / Python 3.11 (2 of 4)",
+        "conclusion": "success"
+      },
+      {
+        "name": "macos-latest / Python 3.11 (4 of 4)",
+        "conclusion": "success"
+      },
+      {
+        "name": "macos-latest / Python 3.11 (3 of 4)",
+        "conclusion": "success"
+      },
+      {
+        "name": "macos-latest / Python 3.11 (1 of 4)",
+        "conclusion": "success"
+      },
+      {
+        "name": "macos-latest / Python 3.14 (smoke)",
+        "conclusion": "success"
+      },
+      {
+        "name": "Sample composition / windows-latest",
+        "conclusion": "success"
+      },
+      {
+        "name": "ubuntu-latest / Python 3.11",
+        "conclusion": "success"
+      },
+      {
+        "name": "Windows / Python 3.12 / lint, OpenSpec, wheel",
+        "conclusion": "success"
+      },
+      {
+        "name": "Sample composition / ubuntu-latest",
+        "conclusion": "success"
+      },
+      {
+        "name": "Windows / Python 3.12 / tests (3 of 3)",
+        "conclusion": "success"
+      },
+      {
+        "name": "Elixir 1.18.0 / OTP 27.0 / macos-15",
+        "conclusion": "success"
+      },
+      {
+        "name": "Sample composition / macos-latest",
+        "conclusion": "success"
+      },
+      {
+        "name": "Elixir 1.20.4 / OTP 29.1.1 / ubuntu-24.04",
+        "conclusion": "success"
+      },
+      {
+        "name": "ubuntu-latest / Python 3.14",
+        "conclusion": "success"
+      },
+      {
+        "name": "Windows / Python 3.12 / tests (1 of 3)",
+        "conclusion": "success"
+      },
+      {
+        "name": "Windows / Python 3.12 / tests (2 of 3)",
+        "conclusion": "success"
+      },
+      {
+        "name": "Elixir 1.18.0 / OTP 27.0 / ubuntu-24.04",
+        "conclusion": "success"
+      },
+      {
+        "name": "Native C++ library / ubuntu-latest",
+        "conclusion": "success"
+      },
+      {
+        "name": "Elixir 1.20.4 / OTP 29.1.1 / macos-15",
+        "conclusion": "success"
+      },
+      {
+        "name": "Native C++ library / windows-latest",
+        "conclusion": "success"
+      },
+      {
+        "name": "Elixir 1.20.4 / OTP 29.1.1 / windows-2022",
+        "conclusion": "success"
+      },
+      {
+        "name": "Elixir 1.18.0 / OTP 27.0 / windows-2022",
+        "conclusion": "success"
+      },
+      {
+        "name": "Changed skill admission",
+        "conclusion": "success"
+      }
+    ],
+    "source_tree_equals_tested_pr_head": true,
+    "raw_run_record_sha256": "634cbf308d15df11a2e4af59f0f36302b8ba9b99538e41bd081b1e4083061811",
+    "windows_case_readback": "verification/resulting-main-windows-control-readback.json",
+    "scope": "Exact resulting-main CI complete; broader release candidate source differs and remains separately unqualified."
   }
 }
