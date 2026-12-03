@@ -20,6 +20,7 @@ from pathlib import Path
 from literate_ai._cache_lock import _default_windows_kernel32, exclusive_cache_lock
 from literate_ai._filesystem import (
     UnsafeFilesystemPathError,
+    _ReadonlyDirectoryScope,
     is_stat_identity_value,
     require_safe_directory,
     stat_identity_value,
@@ -127,6 +128,41 @@ def _directory(path):
     if not stat.S_ISDIR(node.st_mode) or stat_is_link_or_reparse(node):
         _refuse("directory_changed")
     return {"native": _identity(path), "mode": node.st_mode}
+
+
+def _require_directory_nodes(nodes):
+    """Check every fact in order; retain topology only within this guard call."""
+    if not (
+        os.name == "posix"
+        and getattr(os, "O_NOFOLLOW", None) is not None
+        and getattr(os, "O_DIRECTORY", None) is not None
+        and os.open in os.supports_dir_fd
+        and os.stat in os.supports_dir_fd
+        and os.stat in os.supports_follow_symlinks
+    ):
+        for path, expected in nodes:
+            if _directory(path) != expected:
+                _refuse("directory_changed")
+        return
+    # The original fallback may hold two directory descriptors at once.
+    # No file contents, observations or authorization results are reused.
+    with _ReadonlyDirectoryScope(reserved_descriptors=2) as directories:
+        for path, expected in nodes:
+            if directories.include((path,)):
+                node = os.fstat(directories.descriptors[path])
+                actual = {
+                    "native": [
+                        "posix",
+                        stat_identity_value(node.st_dev),
+                        stat_identity_value(node.st_ino),
+                    ],
+                    "mode": node.st_mode,
+                }
+                directories.current(path)
+            else:
+                actual = _directory(path)
+            if actual != expected:
+                _refuse("directory_changed")
 
 
 def _metadata(node):
@@ -740,14 +776,13 @@ class ReadmissionPublication:
     def _guard(self):
         if self.closed or self.pid != os.getpid():
             _refuse("writer_closed")
-        if (
-            _directory(self.root) != self.root_node
-            or _directory(self.attempt) != self.attempt_node
-        ):
-            _refuse("directory_changed")
-        for path, node in self.parents.items():
-            if _directory(path) != node:
-                _refuse("directory_changed")
+        _require_directory_nodes(
+            (
+                (self.root, self.root_node),
+                (self.attempt, self.attempt_node),
+                *self.parents.items(),
+            )
+        )
         active, _node = _read_file(self.active, MAXIMUM_RECORD_BYTES, 2)
         if (
             _identity(self.active) != self.activation_identity

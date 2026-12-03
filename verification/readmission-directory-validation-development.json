@@ -1,0 +1,42 @@
+{
+  "schema": "literate-ai/readmission-directory-validation-development@1",
+  "source_base": "ee1bc8ed5527a0fa32129674759432654373254e",
+  "failure_before_repair": {
+    "source_revision": "84c60bfda0137e32bf186fcf5f893a2709e1f687",
+    "platform": "macos-aarch64",
+    "installed_readmission_tests": 6,
+    "passed": 4,
+    "errors": 2,
+    "cli_timeout_seconds": 120,
+    "timeout_unchanged": true
+  },
+  "diagnostic": {
+    "console_entry_point_used": true,
+    "tooling_seed_revision": "b3b9c00134aa1348a07a92519ddb22932eb3b3d2",
+    "core_source_equal_to_failed_revision": true,
+    "apply_timed_out_seconds": 120,
+    "last_profile_seconds": 115.59727170795668,
+    "directory_open_calls_observed": 1673006,
+    "scope": "Retained diagnostic only, no qualification claim"
+  },
+  "repair": "Reuse bounded original directory descriptors within one guard; re-observe each binding with fresh IO in original order and close all descriptors before return. Journal file checks remain unchanged.",
+  "guard_open_counter": {
+    "previous_directory_walks": 747,
+    "bounded_directory_handles": 207
+  },
+  "journal_checks_ast_unchanged": true,
+  "source_file_sha256": "fdb803b602824e25d3b58ffde6139becb4cf5cbc3970d433a61ee0ca05f27f29",
+  "original_owner_test_method_bodies_unchanged": 20,
+  "owner_controls": {
+    "executed": 22,
+    "failed": 0,
+    "known_failed": 0,
+    "passed": 22,
+    "selected": 22,
+    "skipped": 0
+  },
+  "owner_report_sha256": "d136cb5336bb3fd161d931e1603deb5bfef1130bb6e272dd800fc43b7d463248",
+  "macos_repaired_installed_readmission_qualified": false,
+  "windows_repaired_owner_qualified": false,
+  "full_release_qualified": false
+}

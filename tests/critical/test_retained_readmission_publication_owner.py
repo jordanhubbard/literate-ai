@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -391,6 +392,53 @@ os._exit(73)
         self.assertEqual(tuple(history.iterdir()), ())
         self.assertTrue(staging[0].is_dir())
         self.assertEqual((staging[0] / "a.json").read_bytes(), self.before["a.json"])
+
+    @unittest.skipUnless(os.name == "posix", "requires descriptor-relative directories")
+    def test_directory_change_at_guard_close_refuses_read_permission(self):
+        owner = self.create()
+        moved = owner.attempt.with_name(owner.attempt.name + ".original")
+        current = publication._ReadonlyDirectoryScope.current
+
+        def replace_attempt(scope, directory=None):
+            current(scope, directory)
+            if directory == owner.attempt and not moved.exists():
+                owner.attempt.rename(moved)
+                owner.attempt.mkdir()
+
+        with mock.patch.object(
+            publication._ReadonlyDirectoryScope, "current", replace_attempt
+        ):
+            with self.assertRaises(
+                (
+                    publication.ReadmissionPublicationError,
+                    publication.UnsafeFilesystemPathError,
+                )
+            ):
+                owner.permits_project_read(self.root)
+        self.assertTrue(moved.is_dir())
+        self.assertTrue(owner.attempt.is_dir())
+        self.assertEqual(tuple(owner.attempt.iterdir()), ())
+        for name, content in self.before.items():
+            self.assertEqual((self.root / name).read_bytes(), content)
+            self.assertEqual((self.root / name).stat().st_ino, self.original[name])
+
+    @unittest.skipUnless(os.name == "posix", "requires descriptor-relative directories")
+    def test_descriptor_limit_fallback_still_rejects_a_changed_journal(self):
+        owner = self.create()
+        scope = publication._ReadonlyDirectoryScope
+
+        def tiny_scope(**_kwargs):
+            return scope(maximum_descriptors=3, reserved_descriptors=2)
+
+        with mock.patch.object(publication, "_ReadonlyDirectoryScope", tiny_scope):
+            self.assertTrue(owner.permits_project_read(self.root))
+            header = owner.attempt / "header.json"
+            header.write_bytes(header.read_bytes().replace(b'"steps":8', b'"steps":7'))
+            with self.assertRaises(publication.ReadmissionPublicationError):
+                owner.permits_project_read(self.root)
+        for name, content in self.before.items():
+            self.assertEqual((self.root / name).read_bytes(), content)
+            self.assertEqual((self.root / name).stat().st_ino, self.original[name])
 
     def test_existing_evidence_reopens_without_deleting_foreign_extra_files(self):
         history = self.root / publication.HISTORY / "before.evidence"

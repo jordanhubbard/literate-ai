@@ -7790,6 +7790,22 @@ the reported failure.
 <a id="test-cache-001-checkpointgate-skip-logic-is-not-dependency-aware-it-only-detects-a-changed-test-file-not-a-changed-dependency"></a>
 ### [~] TEST-CACHE-001 — Complete dependency-bound qualification reuse
 
+- **Readmission directory validation repair (in progress):** On frozen
+  `84c60bfda`, two installed Mac `readmit --apply` calls exceed their unchanged
+  120-second deadlines. A separately retained diagnostic reproduces the apply
+  timeout with identical framework source and the package's console entry
+  point: 1,673,006 directory opens by 115 seconds, with repeated publication
+  guards dominating the profile. The unrelated-project filter already works.
+  Reuse the existing bounded directory-handle primitive for directory facts
+  within each individual guard, rechecking every original binding with fresh
+  IO in its original order. Keep every guard invocation, journal-byte read,
+  capability limit, fallback, writer observation exclusion and recovery check.
+  This agent owns the publication owner, its focused tests, this queue record
+  and bounded evidence. Validate owner races and recovery before repeating the
+  original installed readmission checks; no deadline increase or grant change.
+  The same-source physical Linux mediation suite separately passed all 39
+  original cases without skips at `ee1bc8ed5`; that result remains source-bound.
+
 - **Composition custody portability repair checkpoint:** The frozen
   `84c60bfda` Windows module passes all six Make-purpose cases, then stops at
   an unconditional `os.fork()` call: 18 passed, one failed, four skipped and
