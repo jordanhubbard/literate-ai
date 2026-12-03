@@ -130,6 +130,7 @@ def _directory(path):
     return {"native": _identity(path), "mode": node.st_mode}
 
 
+@contextmanager
 def _require_directory_nodes(nodes):
     """Check every fact in order; retain topology only within this guard call."""
     if not (
@@ -143,10 +144,12 @@ def _require_directory_nodes(nodes):
         for path, expected in nodes:
             if _directory(path) != expected:
                 _refuse("directory_changed")
+        yield None
         return
     # The original fallback may hold two directory descriptors at once.
     # No file contents, observations or authorization results are reused.
     with _ReadonlyDirectoryScope(reserved_descriptors=2) as directories:
+        complete = True
         for path, expected in nodes:
             if directories.include((path,)):
                 node = os.fstat(directories.descriptors[path])
@@ -160,9 +163,13 @@ def _require_directory_nodes(nodes):
                 }
                 directories.current(path)
             else:
+                complete = False
                 actual = _directory(path)
             if actual != expected:
                 _refuse("directory_changed")
+        # Every journal read revalidates its original ancestor bindings at each
+        # former directory walk. Keep only handles, never prior read results.
+        yield directories if complete else None
 
 
 def _metadata(node):
@@ -170,9 +177,9 @@ def _metadata(node):
     return [node[2], node[4], node[5], node[6], node[7]]
 
 
-def _read_file(path, maximum_bytes, links):
+def _read_file(path, maximum_bytes, links, *, directory_scope=None):
     try:
-        return _read(path, maximum_bytes, links=links)
+        return _read(path, maximum_bytes, links=links, directory_scope=directory_scope)
     except NativeChildPublicationError as exc:
         raise ReadmissionPublicationError("file_changed") from exc
 
@@ -222,8 +229,10 @@ def _plain_json_value(value):
     return value is None or isinstance(value, (str, bool, int))
 
 
-def _require_json_record(path, expected, changed):
-    content, _node = _read_file(path, MAXIMUM_RECORD_BYTES, 1)
+def _require_json_record(path, expected, changed, *, directory_scope=None):
+    content, _node = _read_file(
+        path, MAXIMUM_RECORD_BYTES, 1, directory_scope=directory_scope
+    )
     try:
         # Factory-owned records contain plain JSON containers. Do not let
         # canonical serialization hide a foreign tuple or mapping mutation.
@@ -776,14 +785,19 @@ class ReadmissionPublication:
     def _guard(self):
         if self.closed or self.pid != os.getpid():
             _refuse("writer_closed")
-        _require_directory_nodes(
+        with _require_directory_nodes(
             (
                 (self.root, self.root_node),
                 (self.attempt, self.attempt_node),
                 *self.parents.items(),
             )
+        ) as directories:
+            self._guard_records(directories)
+
+    def _guard_records(self, directories):
+        active, _node = _read_file(
+            self.active, MAXIMUM_RECORD_BYTES, 2, directory_scope=directories
         )
-        active, _node = _read_file(self.active, MAXIMUM_RECORD_BYTES, 2)
         if (
             _identity(self.active) != self.activation_identity
             or _identity(self.attempt / "activation.json") != self.activation_identity
@@ -791,7 +805,10 @@ class ReadmissionPublication:
         ):
             _refuse("activation_changed")
         _require_json_record(
-            self.attempt / "header.json", self.header, "activation_changed"
+            self.attempt / "header.json",
+            self.header,
+            "activation_changed",
+            directory_scope=directories,
         )
         saved = []
         with os.scandir(self.attempt) as entries:
@@ -804,7 +821,10 @@ class ReadmissionPublication:
             _refuse("record_changed")
         for index, step in enumerate(self.steps):
             _require_json_record(
-                self.attempt / f"s{index:04d}.json", step, "record_changed"
+                self.attempt / f"s{index:04d}.json",
+                step,
+                "record_changed",
+                directory_scope=directories,
             )
 
     def permits_project_read(self, root):

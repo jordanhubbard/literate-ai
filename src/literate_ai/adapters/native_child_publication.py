@@ -22,6 +22,7 @@ from pathlib import Path
 from literate_ai._cache_lock import exclusive_cache_lock
 from literate_ai._filesystem import (
     UnsafeFilesystemPathError,
+    _ReadonlyDirectoryScope,
     is_stat_identity_value,
     require_safe_directory,
     stat_identity_value,
@@ -94,9 +95,18 @@ def _node_shape(value: object, count: int) -> bool:
     )
 
 
-def _directory(path: Path, *, allow_missing: bool = False) -> list[int | str]:
+def _directory(
+    path: Path, *, allow_missing: bool = False, directory_scope=None
+) -> list[int | str]:
     try:
-        require_safe_directory(path, allow_missing=allow_missing)
+        if directory_scope is None:
+            require_safe_directory(path, allow_missing=allow_missing)
+        else:
+            if type(directory_scope) is not _ReadonlyDirectoryScope or allow_missing:
+                raise UnsafeFilesystemPathError(
+                    "original read directory scope required"
+                )
+            directory_scope.current(path)
     except UnsafeFilesystemPathError as exc:
         raise NativeChildPublicationError("unsafe_directory") from exc
     node = path.lstat()
@@ -110,9 +120,9 @@ def _directory(path: Path, *, allow_missing: bool = False) -> list[int | str]:
 
 
 def _read(
-    path: Path, limit: int = _MAXIMUM_BYTES, *, links: int = 1
+    path: Path, limit: int = _MAXIMUM_BYTES, *, links: int = 1, directory_scope=None
 ) -> tuple[bytes, list[int | str]]:
-    _directory(path.parent)
+    _directory(path.parent, directory_scope=directory_scope)
     named = path.lstat()
     if (
         stat_is_link_or_reparse(named)
@@ -158,7 +168,11 @@ def _read(
     if _key(closed) != _key(named) or closed.st_ctime_ns != named.st_ctime_ns:
         _refuse("changed")
     try:
-        digest, size = native_file_digest(path, limit)
+        digest, size = (
+            native_file_digest(path, limit)
+            if directory_scope is None
+            else native_file_digest(path, limit, directory_scope=directory_scope)
+        )
     except (OSError, ValueError) as exc:
         raise NativeChildPublicationError("changed") from exc
     if (digest, size) != (hashlib.sha256(data).hexdigest(), len(data)):
@@ -166,7 +180,7 @@ def _read(
     final = path.lstat()
     if _key(final) != _key(named) or final.st_ctime_ns != named.st_ctime_ns:
         _refuse("changed")
-    _directory(path.parent)
+    _directory(path.parent, directory_scope=directory_scope)
     return bytes(data), _key(after)
 
 

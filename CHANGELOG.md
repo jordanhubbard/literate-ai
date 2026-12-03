@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Retained-harness publication checks reduce repeated directory opens while
-  preserving fresh directory identity and journal validation.
+  preserving fresh directory identity and journal validation, including each
+  journal read's file-content and directory-binding checks.
 
 - Repository Make targets remain compatible with GNU Make 3.81 while release
   checks retain fresh execution through prerequisites and recursive commands.

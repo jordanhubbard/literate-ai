@@ -1,0 +1,58 @@
+{
+  "schema": "literate-ai/readmission-journal-directory-development@1",
+  "source_base": "3b1303d53bf38ed3dd1de3aa24597c21eca95445",
+  "worker": "armbuntu",
+  "scope": "focused source-development tests; no installed or release acceptance",
+  "repair": "Retain original directory topology only within one publication guard; recheck directory bindings at every original journal read boundary. No file contents or authorization results are reused.",
+  "controls": {
+    "native_child_publication-report": {
+      "summary": {
+        "executed": 58,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 58,
+        "selected": 58,
+        "skipped": 0
+      },
+      "sha256": "921a68aea6b7a5c0ef98fa9dc483be623f7df31d0b562cd0b1de8c2c65cafa39"
+    },
+    "retained_native_file_custody-report": {
+      "summary": {
+        "executed": 2,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 2,
+        "selected": 2,
+        "skipped": 0
+      },
+      "sha256": "dee007329cd78f2be789d7e8cdc4c5774b9d79860868c65db1d80dc0d8eaf9f9"
+    },
+    "retained_readmission_publication_owner-report": {
+      "summary": {
+        "executed": 22,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 22,
+        "selected": 22,
+        "skipped": 0
+      },
+      "sha256": "c0fad4ef5c035bd7268aa8a51cecc70e38fca94aac493f0807d4b34ca374c9a8"
+    }
+  },
+  "executed": 82,
+  "passed": 82,
+  "skipped": 0,
+  "source_files_sha256": {
+    "src/literate_ai/adapters/native_child_publication.py": "a79fef922fce98eaa48f92b84ff3752e1cc1f12b13c8d3f04a37a546e6a2fcc5",
+    "src/literate_ai/adapters/retained_native_file_custody.py": "56485f9f9dca000dca7ef03992d20851d0bef1913cb7ffc7fccf3a18a53695d6",
+    "src/literate_ai/adapters/retained_readmission_publication.py": "08a91d6ed456a378996de0a9e28dfe0bfa4a880749ba88580a12abe2900729bb",
+    "tests/critical/test_native_child_publication.py": "890366a48b8239610af9e4f332ddb1f586bf794c7925e0fa073697ebe324d0c1"
+  },
+  "worker_patch_sha256": "1c91afcd687ff2d6d3eb691a1eabd65d62be4c6e7a44a83333121a40d7d52f75",
+  "test_difference_from_worker": "Formatting only in added tests; original test method ASTs and production bytes unchanged.",
+  "journal_statements_unchanged_except_directory_scope_arguments": true,
+  "original_deadlines_and_failfast_unchanged": true,
+  "writer_observation_exclusion_unchanged": true,
+  "macos_installed_qualified": false,
+  "full_release_qualified": false
+}

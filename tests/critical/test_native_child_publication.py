@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from literate_ai._filesystem import _ReadonlyDirectoryScope
 from literate_ai.adapters import native_child_publication as publication
 from literate_ai.contracts.identity import canonical_identity
 from literate_ai.projects import ProjectConfigurationStore
@@ -18,6 +19,61 @@ from tests.support.fixtures_test_project_agent_development_workflow import _defi
 
 
 class NativeChildPublicationTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "requires descriptor-relative directories")
+    def test_scoped_read_refuses_equal_byte_replacement_during_content_recheck(self):
+        path = self.metadata / "native-projects.json"
+        original = path.read_bytes()
+        retained = self.root / "retained-scoped-original"
+        digest = publication.native_file_digest
+
+        def replace_before_digest(selected, maximum, **kwargs):
+            selected.rename(retained)
+            selected.write_bytes(original)
+            selected.chmod(0o640)
+            return digest(selected, maximum, **kwargs)
+
+        with _ReadonlyDirectoryScope(reserved_descriptors=2) as directories:
+            self.assertTrue(directories.include((path.parent,)))
+            with mock.patch.object(
+                publication, "native_file_digest", side_effect=replace_before_digest
+            ):
+                with self.assertRaises(publication.NativeChildPublicationError):
+                    publication._read(path, directory_scope=directories)
+        self.assertEqual(retained.read_bytes(), original)
+        self.assertEqual(path.read_bytes(), original)
+
+    @unittest.skipUnless(os.name == "posix", "requires descriptor-relative directories")
+    def test_scoped_read_refuses_parent_link_after_content_recheck(self):
+        path = self.metadata / "native-projects.json"
+        original = path.read_bytes()
+        original_inode = path.stat().st_ino
+        retained = self.root / "retained-scoped-directory"
+        digest = publication.native_file_digest
+
+        def replace_parent_after_digest(selected, maximum, **kwargs):
+            result = digest(selected, maximum, **kwargs)
+            selected.parent.rename(retained)
+            selected.parent.symlink_to(retained, target_is_directory=True)
+            return result
+
+        with self.assertRaises(
+            (
+                publication.NativeChildPublicationError,
+                publication.UnsafeFilesystemPathError,
+            )
+        ):
+            with _ReadonlyDirectoryScope(reserved_descriptors=2) as directories:
+                self.assertTrue(directories.include((path.parent,)))
+                with mock.patch.object(
+                    publication,
+                    "native_file_digest",
+                    side_effect=replace_parent_after_digest,
+                ):
+                    publication._read(path, directory_scope=directories)
+        self.assertTrue(self.metadata.is_symlink())
+        self.assertEqual((retained / path.name).read_bytes(), original)
+        self.assertEqual((retained / path.name).stat().st_ino, original_inode)
+
     def test_read_refuses_equal_byte_replacement_during_content_recheck(self):
         path = self.metadata / "native-projects.json"
         original = path.read_bytes()

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from literate_ai._filesystem import (
     UnsafeFilesystemPathError,
+    _ReadonlyDirectoryScope,
     require_safe_directory,
     stat_is_link_or_reparse,
 )
@@ -19,9 +20,16 @@ from literate_ai.contracts.identity import canonical_identity
 _CHUNK_BYTES = 1024 * 1024
 
 
-def _safe_parent(path):
+def _safe_parent(path, directory_scope=None):
     try:
-        require_safe_directory(path.parent)
+        if directory_scope is None:
+            require_safe_directory(path.parent)
+        else:
+            if type(directory_scope) is not _ReadonlyDirectoryScope:
+                raise UnsafeFilesystemPathError(
+                    "original read directory scope required"
+                )
+            directory_scope.current(path.parent)
     except UnsafeFilesystemPathError as exc:
         raise ValueError("retained.native.file-parent-unsafe") from exc
 
@@ -43,9 +51,9 @@ def _requires_content_recheck():
     return os.name == "nt" or sys.platform == "linux"
 
 
-def native_file_digest(path, maximum_bytes):
+def native_file_digest(path, maximum_bytes, *, directory_scope=None):
     """Hash the same regular descriptor and path under a finite read budget."""
-    _safe_parent(path)
+    _safe_parent(path, directory_scope)
     before = path.lstat()
     if stat_is_link_or_reparse(before) or not stat.S_ISREG(before.st_mode):
         raise ValueError("retained.native.file-unsafe")
@@ -108,7 +116,7 @@ def native_file_digest(path, maximum_bytes):
             != _stat_binding_identity(verification_opened)
         ):
             raise ValueError("retained.native.custody-changed")
-    _safe_parent(path)
+    _safe_parent(path, directory_scope)
     return digest, size
 
 

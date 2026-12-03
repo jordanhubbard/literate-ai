@@ -7803,6 +7803,16 @@ the reported failure.
   This agent owns the publication owner, its focused tests, this queue record
   and bounded evidence. Validate owner races and recovery before repeating the
   original installed readmission checks; no deadline increase or grant change.
+  The first directory-fact candidate, `3b1303d53`, passes all six ARM recovery
+  cases but still reports errors in both installed Mac CLI controls. Its
+  complete six-case run remains frozen until it exits. Extend the same
+  per-guard directory scope through journal reads: at every former ancestor
+  walk, revalidate the original descriptor and named bindings with fresh IO.
+  Keep every file open, content recheck, stamp, link limit and journal read.
+  The follow-up passes 82 focused ARM controls without skips, including two
+  new real-filesystem replacement cases; original test bodies are unchanged.
+  See [`readmission-journal-directory-development.json`](../../verification/readmission-journal-directory-development.json).
+  Installed Mac acceptance of this follow-up remains pending.
   The same-source physical Linux mediation suite separately passed all 39
   original cases without skips at `ee1bc8ed5`; that result remains source-bound.
 
