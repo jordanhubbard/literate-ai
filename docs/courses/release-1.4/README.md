@@ -22,3 +22,22 @@ fixed-time capture unchanged. It adds its own six chapters, 46 turns and panels 
 layout review only.
 The [compiler test](../../../tests/critical/test_release_film_1_4_compile.py) checks the
 structure, cast and claim citations.
+
+The current score and player use explicit turn IDs for factual panels, repository
+placement, emphasis and settled speaker/listener poses. Cues use the complete
+utterance’s measured recording boundaries; no finer phrase timing is inferred.
+Static mode retains the explanation. These source corrections do not approve
+new audio, acting or a release render. The old 42-turn scratch cut remains
+historical and cannot verify the current 46-turn script.
+
+Pose changes start at measured utterance cues and use a bounded rig travel speed
+to settle continuously. Unchanged targets keep their pose; they do not restart
+a reach on each line. This is authored rig motion, not inferred phrase alignment.
+The existing capture check for continuous hand positions remains unchanged.
+
+For source inspection without recordings, the player accepts an untimed chapter
+fixture and exposes `window.presentation.inspectTurn(id)`. Such a preview disables
+playback and timeline seeking, labels itself untimed, and cannot provide a media
+receipt or measured cue approval. Timed rendering still requires prepared recording
+boundaries. The intrinsic 1280×720 stage scales to narrow viewports; the transcript
+and keyboard controls remain available outside it.

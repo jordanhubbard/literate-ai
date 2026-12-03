@@ -61,7 +61,7 @@ flowchart LR
 
 ## 1. Prepare the host
 
-Minimal native adoption needs Python 3.11 or newer and Git. Model-backed
+Minimal native adoption needs Python 3.11 or newer, Git and Git LFS. Model-backed
 generation additionally needs an authenticated coding CLI: Codex, Claude,
 Cursor Agent, or OpenCode. The selected language and build Flavors add their own compiler or runtime
 requirements at planning/rebuild time.
@@ -117,6 +117,21 @@ installed wheel or an existing Standard pin: recover a different installed paylo
 through reviewed Standard rebind, or reinstall the exact wheel that supplied the pin.
 Transport credentials remain operator configuration; an explicit `--from` can select
 the repository transport when creating or adopting a project.
+
+After an intentional upgrade of a noneditable framework wheel, a Standard-bound
+project needs a reviewed lifecycle rebind before rebuilding. Save to a new plan
+filename, inspect its configured and proposed bindings, origin, version and
+identity, then explicitly apply that same plan:
+
+```console
+litai project lifecycle rebind-standard --project path/to/project --output rebind.json
+litai project lifecycle rebind-standard rebind.json --project path/to/project --apply --authorize-rebind
+```
+
+Do not hand-edit the Standard pin. Rebinding does not qualify a build or replace
+the separate reviewed `litai update` plan. See the
+[lifecycle binding details](configuration-and-cli.md) for first binding and
+registered-parent cases.
 
 To create a project, inspect the plan before applying it:
 

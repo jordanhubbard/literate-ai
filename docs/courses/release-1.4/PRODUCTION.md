@@ -72,8 +72,8 @@ litai video build "$OBJ_DIR/package/course.json" \
 litai video verify /path/to/video-result.json --manifest "$OBJ_DIR/package/course.json"
 ```
 
-The compiler, synthesizer, preparer and capture are the 1.3.1 pipeline's own
-scripts; this package adds only its narrative, chapter set, panels and scratch path.
+The release-specific compiler and browser builder reuse the 1.3.1 grammar,
+synthesizer, preparer and capture scripts; this package adds only its narrative, chapter set, panels and scratch path.
 
 ## Review and delivery gates
 
@@ -84,3 +84,36 @@ scripts; this package adds only its narrative, chapter set, panels and scratch p
   exact media hashes, as the [1.3.1 approval](../../../verification/onboarding-1.3.1-approval.json) did.
 - Only then link the film from the courses index, getting-started guide and README,
   and publish it to an authorized destination. Rendering grants no publication.
+
+## Supported score and correction boundary
+
+The current 46-turn score uses settled, purposeful poses and factual diagrams,
+with each complete retained utterance as a cue. `prepare.py` validates story,
+text, voice and audio provenance and measures that utterance’s start/end from its
+WAV. The renderer selects the authored pose and emphasis at that measured cue; the
+rig settles continuously at a bounded spatial speed and then holds. It does not
+infer phrase positions, restart unchanged reaches or add idle reactions.
+Listening direction is an explicit attention target in the turn score. Static
+and reduced-motion modes keep the same labels, diagram and focal emphasis.
+
+The source correction addresses the seven factual findings and six renderer
+findings on base `28f9c0a8c7b23e65e2381c7b6f29155600185258`, including Git LFS,
+native release authority, source-intake review, the scoped custodian runner
+contract, UPDATE versus REBIND, contained repository placement and explicit
+turn/card mapping. Source correctness is not acting or media acceptance.
+
+Before a release render, recompile all 46 turns, obtain provenance-matching
+approved-cast recordings for the corrected dialogue, and retain their actual
+measured boundaries. Review every turn at playback size for title/card/caption
+fit, the PLAN/APPLY and UPDATE/REBIND distinctions, scope labels and repository
+placement. Listen and view the complete moving cut, inspect it muted, compare
+the static fallback, and record voice, motion, factual and accessibility outcomes
+separately against the final media hashes. The historical 42-turn espeak cut
+remains stale history; no recording, render or human approval is supplied by this
+source patch. Finer phrase staging requires measured alignment and a separately
+reviewed score; it cannot be fabricated from an animatic estimate.
+
+Pose changes start at measured utterance cues and use a bounded rig travel speed
+to settle continuously. Unchanged targets keep their pose; they do not restart
+a reach on each line. This is authored rig motion, not inferred phrase alignment.
+The existing capture check for continuous hand positions remains unchanged.

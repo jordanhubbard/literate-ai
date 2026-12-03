@@ -15,13 +15,13 @@ messages; performance lines cite the source that changed.
 
 ## Installation and host
 
-- **R3** [Getting started](../../user/getting-started.md), "Prepare the host": install the exact published wheel into a virtual environment; Python 3.11 or newer (`pyproject.toml` `requires-python = ">=3.11"`) and Git; `litai doctor` reports configuration paths, native tools and coding-CLI authentication without requiring a project.
-- **R4** [Getting started](../../user/getting-started.md): minimal native adoption needs Python and Git; model-backed generation additionally needs an authenticated Codex, Claude, Cursor Agent or OpenCode CLI.
+- **R3** [Getting started](../../user/getting-started.md), "Prepare the host": install the exact published wheel into a virtual environment; Python 3.11 or newer (`pyproject.toml` `requires-python = ">=3.11"`), Git and Git LFS; `litai doctor` reports configuration paths, native tools and coding-CLI authentication without requiring a project.
+- **R4** [Host-preflight authority](../../../skills/agent/preflight-host-toolchains/SKILL.md) and [installation baseline](../../user/installation.md), also reflected in [Getting started](../../user/getting-started.md): minimal native adoption needs Python, Git and Git LFS; model-backed generation additionally needs an authenticated Codex, Claude, Cursor Agent or OpenCode CLI.
 
 ## Adoption
 
 - **R5** [Getting started](../../user/getting-started.md) and [SKILL.md](https://github.com/jordanhubbard/literate-ai/blob/main/SKILL.md): `litai onboard adopt` shows a read-only plan; `--apply --acknowledge --expect-plan PLAN_ID` applies that exact plan; native adoption installs a minimal `litai/` profile and leaves native tools in charge.
-- **R6** [Collateral review record](../../../verification/release-collateral-1.4-review.json), `command_checks`: on a wheel built from `cb9073b2c`, adopt plan and apply exited 0, apply wrote only `litai/`, and `litai status --project` named `make check` as the native handoff with framework publication unselected. `--provider-delegate cursor` was required on both plan and apply and installed `.cursor/rules/literate-ai.mdc`. This is one candidate fixture, not a qualification of every repository.
+- **R6** [Collateral review record](../../../verification/release-collateral-1.4-review.json), `command_checks`: on a wheel built from `cb9073b2c`, adopt plan and apply exited 0, apply wrote only `litai/`, and `litai status --project` named `make check` as the native handoff with framework publication unselected. The minimal native profile refuses framework release execution; selecting a publication option alone does not grant the required authority (getting-started guide, native-adoption limitations). `--provider-delegate cursor` was required on both plan and apply and installed `.cursor/rules/literate-ai.mdc`. This is one candidate fixture, not a qualification of every repository.
 - **R7** [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights), "Existing-repository adoption": Cargo workspaces detected ahead of incidental helper languages; retained dependency trees kept out of Component discovery; bounded failure diagnostics kept; one explicit Cursor discovery rule; status names the repository's own checks and where to record native evidence.
 
 ## Repeated work removed
@@ -35,11 +35,11 @@ messages; performance lines cite the source that changed.
 
 ## Gates and deferrals
 
-- **R11** [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights), "Releases and review": the human-only review default remains; an authorized-policy reviewer must be selected explicitly; operator acceptance is a separate opt-in.
+- **R11** [Source-intake review](../../user/source-to-specification.md), with the CHANGELOG “Releases and review” summary: source-intake reviews default to human authority. Authorized-policy authority and its actual actor must be selected explicitly; acceptance needs a separate operator opt-in. Policy records do not represent human approval, forge PR self-approval or operator security acceptance.
 - **R12** [Release skill](https://github.com/jordanhubbard/literate-ai/blob/main/skills/agent/release-project/SKILL.md) steps 3 and 4: `litai release check` runs on the exact clean prepared commit; every release refreshes its user-facing documentation and collateral through a reviewed inventory before preparation. [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights) states this for every minor or major release.
 - **R13** [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights), "Deferred to 1.5.0": with recorded user approval, existing-repository delivery as the primary adoption path (SDLC-001), declared execution-worker routing and the lab authority refresh, among others, move to 1.5.0.
 
-- **R18** [CHANGELOG.md](https://github.com/jordanhubbard/literate-ai/blob/main/CHANGELOG.md#140-highlights), "Releases and review", the [1.4.0 detailed changes](https://github.com/jordanhubbard/literate-ai/blob/main/release-notes/1.4.0-changes.md) (D56, D82) and the [CI profile selection draft](../../architecture/ci-profile-selection-component.md): the coordinator mints, confirms and retires one just-in-time release runner per job and alone holds the repository-admin credential; hosts set up with the release-runner custodian only run it. A same-repository pull request run binds its API head and the merge commit it executes, whose parents are exactly `[base, head]`; any later move is refused, as are fork pull requests and events other than `push`, `workflow_dispatch` and `pull_request`. The film does not narrate signed release evidence, which applies only to projects that enable the optional `authenticated_receipt` policy.
+- **R18** `src/literate_ai/adapters/release_runner_minting.py` and `release_runner_admission.py`, with the CHANGELOG and detailed changes (D56, D82): in the custodian-backed GitHub release-runner contract, the coordinator mints, confirms and retires one JIT runner per job and alone holds the repository-admin credential. A same-repository PR binds its API head and executed merge commit with parents exactly `[base, head]`; drift, forks and unsupported events refuse that path. The modules mark activation as separately reviewed; this is not universal native-host/worker behavior or proof of deployed hosts. The [CI profile draft](../../architecture/ci-profile-selection-component.md) is explanatory and unaccepted. Signed receipt policy remains a separate optional contract.
 
 ## Upgrade
 
@@ -54,3 +54,40 @@ renumbered the former 05.05 and 05.06 as 05.07 and 05.08; no other claim above
 changed. No turn has been recorded with the approved cast, so nothing is
 re-recorded. If the highlights change again before `litai release prepare`, change
 the narrative and re-record only the affected turns.
+
+## Current source and renderer correction review
+
+Reviewed against source `28f9c0a8c7b23e65e2381c7b6f29155600185258`; this is a
+source review, not final-candidate qualification or approval of a recording.
+
+- **R3/R4 scope:** Git and Git LFS are one repository-materialization baseline
+  on every supported OS. Doctor reports the selected coding-CLI authentication
+  state; configured credentials and unknown provider-managed state are not proof
+  that a credential is valid (`operator_status.py`, `coding_cli.py`).
+- **R6 scope:** the `cb9073b2c` write census remains one earlier fixture. Re-run
+  acquisition, doctor, acknowledged adoption, native status and the Cursor delegate
+  from the final noneditable candidate; do not relabel that historical receipt.
+- **R11 scope:** [source-intake review](../../user/source-to-specification.md)
+  defaults to human authority. Authorized-policy review is explicitly selected,
+  truthfully attributed and separately opted into at acceptance. It is not human
+  approval, forge PR self-approval or operator security acceptance.
+- **R18 scope:** `release_runner_minting.py` and `release_runner_admission.py`
+  describe the custodian-backed GitHub runner contract. Fork refusal and exact
+  head/merge binding apply to that path; native host/worker qualification does not
+  universally mint JIT runners. The component document is an unaccepted draft,
+  and source presence proves no host activation. The film activates nothing.
+- **R14/R15 scope:** final 1.3.1-to-1.4 containment migration and reviewed Standard
+  rebind still need their own installed qualification. The film shows review
+  before apply and never claims that the whole migration has passed.
+
+The renderer now selects its view, factual labels, repository diagram, focal
+card and held speaker/listener pose by exact turn ID. The complete recorded
+utterance is the cue; the existing preparer supplies its measured boundaries.
+There is no intra-utterance phrase-alignment claim. The full 46-turn render,
+caption fit, motion/static comparison and human listening, viewing, factual and
+accessibility review remain required on the final combined candidate.
+
+Pose changes start at measured utterance cues and use a bounded rig travel speed
+to settle continuously. Unchanged targets keep their pose; they do not restart
+a reach on each line. This is authored rig motion, not inferred phrase alignment.
+The existing capture check for continuous hand positions remains unchanged.
