@@ -1,0 +1,130 @@
+{
+  "scope": "Pure source-fragment dataflow counter, assuming an owner has already proved the selected protected rows; no filesystem observation, historical construction, owner grant or qualification",
+  "source": "src/literate_ai/adapters/project_layout_planning.py",
+  "source_sha256": "65d281db8ccb9bf7e7095bc0cee86f103dda826bd2716a659ba83f244be3599d",
+  "topology_source_lines": [
+    1005,
+    1006,
+    1014
+  ],
+  "filter_source_line": 1198,
+  "results": {
+    "native": {
+      "existing_topology": [
+        {
+          "path": ".",
+          "kind": "directory",
+          "mode": 493
+        },
+        {
+          "path": "litai",
+          "kind": "directory",
+          "mode": 448
+        },
+        {
+          "path": "litai",
+          "mode": 448,
+          "kind": "directory"
+        },
+        {
+          "path": "litai/.literate",
+          "mode": 448,
+          "kind": "directory"
+        },
+        {
+          "path": "litai/.literate/history-u",
+          "mode": 448,
+          "kind": "directory"
+        },
+        {
+          "path": "litai/catalog",
+          "mode": 493,
+          "kind": "directory"
+        }
+      ],
+      "filtered_member_names": [
+        "litai/catalog",
+        "litai/literate.project.json"
+      ],
+      "topology_from_filtered_rows": [
+        {
+          "path": ".",
+          "kind": "directory",
+          "mode": 493
+        },
+        {
+          "path": "litai",
+          "kind": "directory",
+          "mode": 448
+        },
+        {
+          "path": "litai/catalog",
+          "mode": 493,
+          "kind": "directory"
+        }
+      ]
+    },
+    "prospective": {
+      "existing_topology": [
+        {
+          "path": ".",
+          "kind": "directory",
+          "mode": 493
+        },
+        {
+          "path": "litai",
+          "kind": "directory",
+          "mode": 448
+        },
+        {
+          "path": "litai",
+          "mode": 448,
+          "kind": "directory"
+        },
+        {
+          "path": "litai/.literate",
+          "mode": 448,
+          "kind": "directory"
+        },
+        {
+          "path": "litai/catalog",
+          "mode": 493,
+          "kind": "directory"
+        }
+      ],
+      "filtered_member_names": [
+        "litai/catalog",
+        "litai/literate.project.json"
+      ],
+      "topology_from_filtered_rows": [
+        {
+          "path": ".",
+          "kind": "directory",
+          "mode": 493
+        },
+        {
+          "path": "litai",
+          "kind": "directory",
+          "mode": 448
+        },
+        {
+          "path": "litai/catalog",
+          "mode": 493,
+          "kind": "directory"
+        }
+      ]
+    }
+  },
+  "conclusion": "Existing construction leaves a protected directory in native topology after removing it from members; prospective topology omits it. Deriving topology from the same filtered rows removes this modeled discrepancy. Native/current-user causality remains unproven.",
+  "schema": "literate-ai/scoped-source-verification@1",
+  "owner": "PROJECT-LAYOUT-001",
+  "source_commit": "6ad9cd214ae6c068303a601bd8994566098952ba",
+  "repair_status": "proposed and unapplied while original compatibility census remains active",
+  "qualification": false,
+  "required_followup": [
+    "Complete the original frozen compatibility census and consolidate findings",
+    "Derive logical topology from the same already owner-filtered rows while preserving the raw opening/closing checks",
+    "Keep exact Q proof, native context/custody and complete plan/effect equality; preserve old records and resume semantics",
+    "Verify unchanged original commit/compensation controls, native/installed qualification and independent review before acceptance"
+  ]
+}

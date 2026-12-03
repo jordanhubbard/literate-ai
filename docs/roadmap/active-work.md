@@ -30242,6 +30242,17 @@ implementation, policy weakening, qualification or issue closure is recorded her
     while the composer has changed; a current unmodeled upgrade failure is not
     established. Preserve whole-plan identity/effect equality and refusal before
     writes; diagnose the discrepancy without waiving fields or earlier owners.
+    A [pure source dataflow counter](../../verification/catalog-protected-topology-counter.json)
+    identifies one concrete inconsistency: native observation builds topology
+    before removing exact owner-proved protected rows, while the prospective
+    capture removes protected history earlier. With equal filtered members, the
+    native topology retains a protected history directory and the prospective
+    topology omits it. Reusing the unchanged directory producer on the filtered
+    rows makes those modeled inputs agree. This control assumes the existing
+    owner has already proved exclusions; it creates no historical tree or grant
+    and does not establish native causality or qualification. The proposed repair
+    remains unapplied until the full census; retain raw opening/closing checks,
+    shared root/framework mode facts, foreign entries and historical resume rules.
   - [ ] Adapt historical fixture owner injection to the declared owner names.
     Its positional replacement assumes content is last; the current composer
     appends source intelligence, so slicing the final element and appending
