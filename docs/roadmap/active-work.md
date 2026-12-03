@@ -30296,7 +30296,16 @@ implementation, policy weakening, qualification or issue closure is recorded her
     Do not repeat an unchanged construction to recover those bodies or relax
     provenance, comparison, timeout or cleanup-ownership requirements.
 
-- **Expected-failure repair (open, 1.4.0):** `tests/critical/test_project_layout_ingress_callback_custody.py::test_actual_retained_current_callbacks_refuse_before_ingress_dispatch` is still marked expected-failure: its fixture places the wrapper Component under `litai/` without baseline provenance, so mixed-catalog observation resolves the root wrapper first. The 2026-11-28 deferral planned that repair for 1.5.0; the 2026-11-30 re-inclusion below makes it 1.4.0 work. Repair the fixture so it records placed wrapper provenance, remove the expected-failure marker and restore the test with its original assertions unchanged. This repair is not done.
+- **Ingress callback repair (source partial, 1.4.0):**
+  `tests/critical/test_project_layout_ingress_callback_custody.py::test_actual_retained_current_callbacks_refuse_before_ingress_dispatch`
+  is restored without an expected-failure marker. Commit `cb7ed2814` added an
+  explicit placed fixture whose initialization baseline records the placed
+  wrapper Component and harness, with its layout readmission binding. Commit
+  `bf7619c50` restored the original initial ingress-currentness pair before the
+  complete wrapper check, which still precedes Git, destination, capture and
+  effect steps. All three original assertion call trees are unchanged. The
+  source repair is present; current combined-source, native and installed
+  qualification remain open. The 2026-11-30 re-inclusion keeps this work in 1.4.0.
 
 - **Independent finite-reader repairs (source partial):** The source-review record
   retains real counterexamples for blocked FIFO catalog reads, uncapped metadata
@@ -31701,7 +31710,7 @@ Source partial: converted framework-resource observation now includes the origin
   - [ ] Provide reviewed plan/apply migration for existing derived projects with collision and stale-plan refusal, interruption recovery, preserved custom files and source custody, and explicit evidence invalidation/renewal where path-bound identities change.
   - [ ] Update generated-project guidance, examples and release collateral; retain framework-repository authoring layout separately from the derived-project requirement.
   - [ ] Make `litai update` the front door for containing and migrating existing derived projects (2026-11-30 user direction): its read-only plan shows the complete layout migration, and acknowledged `litai update --apply` performs it with the same collision, stale-plan, recovery and custody guarantees. Do not require a separate manual layout migration; any lower-level migration command remains an internal or advanced surface that update composes.
-  - [ ] Repair the expected-failure fixture named above in 1.4.0 and restore `test_actual_retained_current_callbacks_refuse_before_ingress_dispatch` with its original assertions.
+  - [ ] Qualify the corrected placed fixture and restored `test_actual_retained_current_callbacks_refuse_before_ingress_dispatch` in 1.4.0, retaining all original assertions and the complete wrapper-currentness check.
 - **Evidence:**
   - [ ] Qualify fresh creation, adoption, existing-project migration, update and reparent through the installed public CLI on supported platforms; assert framework-owned files remain under litai/ except enumerated required root delegates.
   - [ ] Exercise verify, lock, plan, rebuild and release discovery from the repository root and subdirectories, inheritance and agent entrypoints; require fresh path-bound evidence after migration.
