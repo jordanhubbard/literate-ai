@@ -409,7 +409,9 @@ release: python-version $(RUNTIME_PREREQUISITE) ## Check the exact plan in RELEA
 # retains its later driver-review so intervening source drift still refuses.
 # Target-specific as well, so the prerequisites (documentation-review runs BEFORE
 # the recipe) and an indirect caller get release-fresh too.
-release-check: override export LITAI_OPERATION_PURPOSE := release-fresh
+# GNU Make 3.81 needs separate modifiers; export last for initially unset values.
+release-check: override LITAI_OPERATION_PURPOSE := release-fresh
+release-check: export LITAI_OPERATION_PURPOSE := release-fresh
 release-check: python-version $(RUNTIME_PREREQUISITE) schema-check driver-review runner-review documentation-review ## Preflight authority, then run every release gate from gate one (no resume).
 	INSTALLED_E2E_REQUIRE_CLEAN=1 BUILD_DIR="$(BUILD_DIR)" OBJ_DIR="$(OBJ_DIR)" QUALIFIED_WHEEL_MANIFEST="$(RELEASE_QUALIFIED_WHEEL_MANIFEST)" NATIVE_ROOT_FIXTURE_ARCHIVES="$(NATIVE_ROOT_FIXTURE_ARCHIVES)" RELEASE_NATIVE_ROOT_QUALIFICATION="$(RELEASE_NATIVE_ROOT_QUALIFICATION)" $(RUN_PYTHON_COMMAND) scripts/run_checkpointed_gates.py --state "$(RELEASE_CHECKPOINT)" --make "$(MAKE)" $(if $(NATIVE_ROOT_QUALIFICATION_SELECTED),--require-gate wheel-check,) $(RELEASE_GATES)
 

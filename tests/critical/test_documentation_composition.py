@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -274,11 +275,13 @@ class MakePurposeTests(unittest.TestCase):
         start = text.index("ifeq ($(origin LITAI_OPERATION_PURPOSE),command line)")
         end = text.index("endif\n", text.index("ifneq ($(filter release-check")) + 6
         cls.global_block = text[start:end]
-        (cls.target_line,) = re.findall(
-            r"^release-check: override export LITAI_OPERATION_PURPOSE := "
-            r"release-fresh$",
-            text,
-            flags=re.MULTILINE,
+        cls.target_line = "\n".join(
+            re.findall(
+                r"^release-check: (?:(?:override|export) )+"
+                r"LITAI_OPERATION_PURPOSE := release-fresh$",
+                text,
+                flags=re.MULTILINE,
+            )
         )
         (prerequisites,) = re.findall(
             r"^release-check: python-version(.*)##", text, re.M
@@ -299,6 +302,8 @@ class MakePurposeTests(unittest.TestCase):
             + "\t@$(MAKE) -s --no-print-directory nested\n"
             + "nested:\n\t@echo nested=$$LITAI_OPERATION_PURPOSE\n"
             + "documentation-check:\n\t@echo check=$$LITAI_OPERATION_PURPOSE\n"
+            + "indirect: release-check\n"
+            + "purpose-presence:\n\t@echo presence=$${LITAI_OPERATION_PURPOSE+set}\n"
         )
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **(environ or {})}
         return subprocess.run(
@@ -343,6 +348,31 @@ class MakePurposeTests(unittest.TestCase):
         self.assertEqual(done.stdout.strip(), "check=development")
         done = self.make("documentation-check")
         self.assertEqual(done.stdout.strip(), "check=")
+
+    def test_indirect_release_fresh_dominates_environment_override(self):
+        for arguments in (("indirect",), ("-e", "indirect")):
+            for environ in ({ENVIRONMENT_VARIABLE: DEVELOPMENT}, {}):
+                with self.subTest(arguments=arguments, environ=environ):
+                    done = self.make(*arguments, environ=environ)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(
+                        sorted(set(done.stdout.split())),
+                        [
+                            "nested=release-fresh",
+                            "pre=release-fresh",
+                            "recipe=release-fresh",
+                        ],
+                    )
+
+    def test_other_targets_do_not_export_an_unset_purpose(self):
+        for environ, expected in (
+            ({}, "presence="),
+            ({ENVIRONMENT_VARIABLE: DEVELOPMENT}, "presence=set"),
+        ):
+            with self.subTest(environ=environ):
+                done = self.make("purpose-presence", environ=environ)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(done.stdout.strip(), expected)
 
 
 class DocumentationReviewRouteTests(unittest.TestCase):
@@ -1053,6 +1083,7 @@ def _later():
     return time.time_ns() + TEN_SECONDS
 
 
+@unittest.skipUnless(sys.platform == "linux", "the stamp mount binding is Linux only")
 class StampCatalogTests(unittest.TestCase):
     def capture(self, root, clock=_later):
         builder = stamps.StampCatalogBuilder({"project": root}, clock_ns=clock)
@@ -1135,6 +1166,7 @@ class StampCatalogTests(unittest.TestCase):
             stamps.StampCatalogBuilder({"elsewhere": root})
 
 
+@unittest.skipUnless(sys.platform == "linux", "the unit form is Linux only")
 class DocumentationSelectionCounterTests(unittest.TestCase):
     """The REAL documentation observer captures the catalog; P_D selection then
     decides with stat only. Fresh-only observation; no evidence, key or trust."""

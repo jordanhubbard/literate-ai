@@ -1,0 +1,52 @@
+{
+  "schema": "literate-ai/make381-portability-development@1",
+  "roadmap_item": "TEST-CACHE-001",
+  "source_base": "b3b9c00134aa1348a07a92519ddb22932eb3b3d2",
+  "defect": "Supported GNU Make 3.81 rejects combined target-specific override export, preventing all Make targets from parsing.",
+  "repair": "Separate target-specific override assignment from export, in that order.",
+  "source_snapshot_sha256": {
+    "Makefile": "6336fe833ee573d9f87e486375b48b97af0878cde8b837e6c44bb602525a5fd1",
+    "tests/critical/test_documentation_composition.py": "7a9da533a68f34a227e51bef5b519e4cfe486a030f55a8d5df0b7f5603eb1924"
+  },
+  "controls": {
+    "linux_gnu_make_4_3": {
+      "executed": 46,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 46,
+      "selected": 46,
+      "skipped": 0
+    },
+    "macos_gnu_make_3_81": {
+      "executed": 38,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 38,
+      "selected": 46,
+      "skipped": 8
+    },
+    "make_purpose_cases_passed_on_each_host": 6,
+    "original_test_method_bodies_unchanged": 44,
+    "new_regressions": 2,
+    "linux_only_cases": 8,
+    "platform_prerequisite_basis": "Stamp mount bindings require Linux /proc/self/mountinfo; documentation unit already declares Linux-only execution."
+  },
+  "report_sha256": {
+    "linux": "7564f4d83aa6f9fa46b4f917250b82db06643f331bd06df7c7a8beaadacfdd70",
+    "macos": "6031836e7ce8e87027356757ce8cebd484f306cbcedf9dab82267c19de8c945c"
+  },
+  "preserved_failures": [
+    "Original Make 3.81 parse failure before tests.",
+    "First macOS module: 6 passed, 1 failed, 39 unexecuted; unsupported observer platform.",
+    "Second macOS module: 38 passed, 1 failed, 4 skipped, 3 unexecuted; absent Linux mount table."
+  ],
+  "semantics": [
+    "Fresh purpose reaches prerequisites, indirect callers and recursive Make.",
+    "Environment override mode cannot weaken fresh release purpose.",
+    "Command-line purpose overrides remain refused.",
+    "Ordinary targets do not export an absent purpose."
+  ],
+  "full_current_source_regression_qualified": false,
+  "installed_wheel_qualified_for_repaired_source": false,
+  "release14_qualified": false
+}

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Repository Make targets remain compatible with GNU Make 3.81 while release
+  checks retain fresh execution through prerequisites and recursive commands.
+
 - Installed-wheel verification includes the existing operator-environment and
   packaged-test capability isolation controls in its exact case inventory.
 

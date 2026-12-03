@@ -7790,7 +7790,37 @@ the reported failure.
 <a id="test-cache-001-checkpointgate-skip-logic-is-not-dependency-aware-it-only-detects-a-changed-test-file-not-a-changed-dependency"></a>
 ### [~] TEST-CACHE-001 — Complete dependency-bound qualification reuse
 
-- **Consumer-fixture repair batch (in progress):** The retained 538-pass,
+- **Make-purpose portability repair checkpoint:** The exact `b3b9c0013`
+  macOS worker cannot parse any repository Make target: GNU Make 3.81 rejects
+  the combined target-specific `override export` declaration. The declared
+  build-make tool range includes 3.81. Split its export and overriding assignment
+  into portable target-specific declarations; preserve release-fresh inheritance
+  through prerequisites, indirect and recursive calls, environment override
+  mode, and command-line refusal. Ordinary targets must not acquire an unset
+  purpose variable. This agent owns the root Makefile, its existing purpose
+  tests, this record, changelog and bounded evidence. Native diagnostic probes
+  preserve the original parse failure and show why a global export is unsuitable.
+  The frozen candidate's Linux installed-wheel gate passed all 235 maintained
+  controls; macOS tests did not start and the controller native cell lacked
+  capacity. Those outcomes are collected before this repair wave. Complete the
+  portable declaration and semantic regressions, then freeze a new candidate;
+  earlier wheel and native observations retain their original identities.
+  The native module also exposed eight stamp-catalog and observer cases missing
+  their Linux prerequisite: the catalog binds `/proc/self/mountinfo`, and the
+  shared documentation-unit fixture already declares Linux-only execution.
+  Preserve their bodies and apply those prerequisites; the real macOS observer
+  returns `unsupported_platform` and mount capture refuses its absent table.
+  Retain both original failed module results, all Linux execution, and explicit
+  unsupported counts on other hosts.
+  Completed development proof: Linux GNU Make 4.3 passes all 46 module cases;
+  native macOS GNU Make 3.81 passes 38 and explicitly skips the eight Linux-only
+  cases. All six Make-purpose cases pass on each host; all 44 original test
+  bodies remain unchanged. See
+  [`make381-portability-development.json`](../../verification/make381-portability-development.json).
+  Next freeze the repaired source and run its full qualification; this focused
+  proof does not qualify the new source or replace any original failed result.
+
+- **Consumer-fixture repair checkpoint:** The retained 538-pass,
   two-failure focused run stops in two synthetic `SimpleNamespace` documents
   without `consumer_contract`. The production `BoundUnitDocuments` dataclass
   requires that field, and the roadmap bridge, mediated input owner and
