@@ -33671,20 +33671,22 @@ preserved. No feature, authority review or release receipt is repinned by cleanu
   - [x] Verify feature-interface, recipe composition and greeting compatibility controls on the combined release source: 17 passed, six existing live-execution skips. The shape check validates all fixed oracles and 448 post-build probes; the independent discovery census covers eight OS/GPU combinations. Fixture consistency and recipe selection do not qualify generated application runtime or native platform behavior.
   - [ ] Land the combined integration and verify the resulting source before closing the contributing review; full release qualification remains separate.
 
-### [ ] DOC-RECONCILE-002 — Recognize supported CLI commands in documentation drift plans
+### [x] DOC-RECONCILE-002 — Recognize supported CLI commands in documentation drift plans
 
 - **Release target:** 1.4.0
 
 - **Priority:** medium
 - **Owner:** Framework core documentation reconciliation and CLI command inventory
 - **Direction:** Prioritize actual product defects while completing the current release; remove false unsupported-command diagnostics.
-- **Conclusion:** The public plan flags current doctor/onboard/config and other registered roots as obsolete because it uses a stale duplicate vocabulary. Share all43current rootnames with dispatch and check parity against actual parser registrations. Option-leading and version examples are not command heads. Preserve genuine unknown-command warnings, stale-review warnings, all write/egress/marker guards and the separate full release acceptance.
+- **Conclusion:** The public plan flags current doctor/onboard/config and other registered roots as obsolete because it uses a stale duplicate vocabulary. Share all 43 current root names with dispatch and check parity against actual parser registrations. Option-leading and version examples are not command heads. Preserve genuine unknown-command warnings, stale-review warnings, all write/egress/marker guards and the separate full release acceptance.
 - **Depends on:** none
 - **Completion prerequisites:** none
 - **Implementation:**
-  - [ ] Use one shared root-command vocabulary in dispatch and documentation reconciliation, with exact parser parity.
-  - [ ] Classify command-leading examples without misidentifying global-option or release-label examples; preserve unknown-command and review refusals.
+  - [x] Use one shared root-command vocabulary in dispatch and documentation reconciliation, with exact parser parity.
+  - [x] Classify command-leading examples without misidentifying global-option or release-label examples; preserve unknown-command and review refusals.
 - **Evidence:**
-  - [ ] All eight maintained documentation-update controls pass without skips, with the three original test method ASTs unchanged.
-  - [ ] The real repository read-only plan stops flagging supported command roots while retaining genuine review candidates; no model invocation, writes or review recording occurs.
-  - [ ] Full repository formatting, lint and public-export checks pass; the production development-evidence guard stays byte-identical.
+  - [x] All eight maintained documentation-update controls pass without skips, with the three original test method ASTs unchanged.
+  - [x] The real repository read-only plan stops flagging supported command roots while retaining genuine review candidates; no model invocation, writes or review recording occurs.
+  - [x] Full repository formatting, lint and public-export checks pass; the production development-evidence guard stays byte-identical.
+
+- **Validation:** At `a7886349f`, all eight maintained controls pass without skips; the original three test method ASTs are unchanged. Full repository format, lint and public-export checks pass. The real plan falls from 116 findings to seven, removing 96 supported-command, 12 global-option and one version-label false diagnostics while retaining the original contextual candidates and stale-review warning. See [source validation](../../verification/documentation-command-inventory-repair.json). Native and complete-release acceptance remain separate.
