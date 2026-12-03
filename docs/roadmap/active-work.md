@@ -32876,6 +32876,22 @@ Source partial: converted framework-resource observation now includes the origin
 
 ### [ ] RUNTIME-CAPABILITY-ENV-001 — Bind declared runtime capability variables to accepted provider artifacts
 
+- **Installed inventory repair batch (in progress):** The exact `b3c3c02f7`
+  native Linux ARM64 wheel gate refuses its maintained runtime-capability
+  inventory before running those controls: the class has eleven methods while
+  the installed harness still names nine. Include the two existing operator
+  environment and packaged-test isolation controls in the explicit inventory.
+  This agent owns only that inventory, this record, the changelog and scoped
+  evidence. Preserve every test body, exact inventory equality, installed-origin
+  checks and module/input digest checks. The batch exits when all declared
+  inventories match and a new frozen candidate executes the complete installed
+  wheel gate; preserve the original failed run and record any later failure.
+  The two inventory additions are implemented. Static comparison confirms all
+  28 declared classes' direct method inventories (235 methods), unchanged
+  harness function ASTs and unchanged runtime fixture bytes; file lint and
+  formatting pass. [Scoped development evidence](../../verification/runtime-capability-installed-inventory.json)
+  keeps the new frozen installed run pending.
+
 - **Installed control coverage:** The canonical wheel at `96c404e18` passed
   all nine maintained runtime capability controls with verified installed
   module origins. The four runtime owners and test module in the current

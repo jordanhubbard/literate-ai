@@ -1,0 +1,157 @@
+{
+  "schema": "literate-ai/installed-inventory-repair-development@1",
+  "parent": "b3c3c02f76986bf718f259c8b41d71e16615a6ce",
+  "added_existing_methods": [
+    "test_operator_capability_values_never_reach_lifecycle_environments",
+    "test_packaged_generated_tests_receive_no_capability_but_may_stub"
+  ],
+  "harness_sha256": "442c862ed37ee7d05bc4b47bcaa360e672e97c041b0afc84ee403038f414ec24",
+  "runtime_fixture_sha256": "39752e1c92b7ea1b356ae8b9ab738b69178e91cae6f9456f915a0bad207f14f3",
+  "non_inventory_ast_unchanged": true,
+  "all_declared_direct_method_inventories_match": [
+    {
+      "scope": "retained-package-public",
+      "class": "RetainedPackagePublicTests",
+      "methods": 1
+    },
+    {
+      "scope": "retained-package-frontend",
+      "class": "RetainedPackageFrontendTests",
+      "methods": 8
+    },
+    {
+      "scope": "bootstrap",
+      "class": "GeneratedBootstrapTests",
+      "methods": 11
+    },
+    {
+      "scope": "bootstrap",
+      "class": "ContainedGeneratedBootstrapTests",
+      "methods": 1
+    },
+    {
+      "scope": "bootstrap",
+      "class": "ManifestNativeReadTests",
+      "methods": 2
+    },
+    {
+      "scope": "bootstrap-posix",
+      "class": "GeneratedBootstrapPosixTests",
+      "methods": 3
+    },
+    {
+      "scope": "diagnostics",
+      "class": "QualificationCaptureTests",
+      "methods": 5
+    },
+    {
+      "scope": "diagnostics",
+      "class": "QualificationDiagnosticTests",
+      "methods": 8
+    },
+    {
+      "scope": "diagnostics",
+      "class": "PublicLibraryQualificationTests",
+      "methods": 19
+    },
+    {
+      "scope": "runtime-capabilities",
+      "class": "RuntimeCapabilityEnvironmentTests",
+      "methods": 11
+    },
+    {
+      "scope": "cuda-inventory",
+      "class": "SourceInventoryCredentialTests",
+      "methods": 5
+    },
+    {
+      "scope": "cuda-inventory",
+      "class": "SourceInventoryModuleTests",
+      "methods": 4
+    },
+    {
+      "scope": "cuda-inventory",
+      "class": "SourceInventoryTargetTests",
+      "methods": 7
+    },
+    {
+      "scope": "coding-cli-posix",
+      "class": "SourceSbomAuthorityTests",
+      "methods": 7
+    },
+    {
+      "scope": "coding-cli-posix",
+      "class": "CodingCliSelectionTests",
+      "methods": 6
+    },
+    {
+      "scope": "coding-cli-posix",
+      "class": "CodingCliInvocationTests",
+      "methods": 9
+    },
+    {
+      "scope": "coding-cli-posix",
+      "class": "CodexRuntimeStateTests",
+      "methods": 4
+    },
+    {
+      "scope": "coding-cli-posix",
+      "class": "CodingCliSuccessCleanupTests",
+      "methods": 1
+    },
+    {
+      "scope": "telemetry-controller",
+      "class": "WorkerTelemetryAuthenticationTests",
+      "methods": 11
+    },
+    {
+      "scope": "telemetry-controller",
+      "class": "WorkerTelemetryAuthorizationTests",
+      "methods": 14
+    },
+    {
+      "scope": "telemetry-controller",
+      "class": "WorkerTelemetryContractTests",
+      "methods": 9
+    },
+    {
+      "scope": "telemetry-controller",
+      "class": "WorkerTelemetryPollingTests",
+      "methods": 22
+    },
+    {
+      "scope": "telemetry-controller",
+      "class": "WorkerTelemetryReservationTests",
+      "methods": 16
+    },
+    {
+      "scope": "telemetry-controller",
+      "class": "WorkerTelemetrySchemaTests",
+      "methods": 5
+    },
+    {
+      "scope": "telemetry-controller",
+      "class": "WorkerTelemetryWireTests",
+      "methods": 12
+    },
+    {
+      "scope": "telemetry-linux-processes",
+      "class": "WorkerTelemetryProcessTests",
+      "methods": 11
+    },
+    {
+      "scope": "retained-layout",
+      "class": "RetainedLayoutTests",
+      "methods": 15
+    },
+    {
+      "scope": "retained-layout",
+      "class": "RetainedUpdateLayoutTests",
+      "methods": 8
+    }
+  ],
+  "lint": "passed",
+  "format": "passed",
+  "installed_wheel_gate": "pending new frozen candidate",
+  "release_qualification": false
+}

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Installed-wheel verification includes the existing operator-environment and
+  packaged-test capability isolation controls in its exact case inventory.
+
 - Host tool bootstrap preserves contained relative executable links in managed
   tar archives, allowing fresh Node.js and npm installation while retaining
   strict archive-member and strip-prefix traversal checks.

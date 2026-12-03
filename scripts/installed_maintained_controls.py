@@ -157,6 +157,8 @@ _CASE_SETS = {
                 "test_distinct_providers_cannot_share_a_capability_alias",
                 "test_missing_provider_cannot_be_replaced_by_an_ambient_path",
                 "test_no_automatic_runtime_aliases_during_build_or_generated_tests",
+                "test_operator_capability_values_never_reach_lifecycle_environments",
+                "test_packaged_generated_tests_receive_no_capability_but_may_stub",
                 "test_packaged_runtime_rejects_changed_tree_or_escaped_provider",
                 "test_packaged_runtime_uses_only_relocated_package_paths",
                 "test_public_binding_reaches_real_provider_process",
