@@ -24805,6 +24805,17 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
   later. The same artifact is now visible for that exact run/head. Investigate
   bounded artifact-visibility handling before republishing; preserve the failed
   result and do not count the successful build as publication.
+  Upstream [deploy-pages #451](https://github.com/actions/deploy-pages/issues/451)
+  and [#458](https://github.com/actions/deploy-pages/issues/458) report matching
+  same-job visibility failures with the current action versions. The candidate
+  already uploads in `validate` and deploys through a separate `publish` job
+  depending on it, matching a mitigation described in those reports. Retain
+  that separation and require actual publication/readback after integration;
+  it is not proof of visibility or a maintainer-confirmed root cause. Preserve
+  the original artifact: repeating its upload can introduce duplicates. The
+  [correlation record](../../verification/pages-artifact-visibility-correlation.json)
+  binds the observed source and upstream reports; no workflow rerun, permission
+  change or deployment supplies this observation.
 
 - **Contained release eligibility (release-blocker fix; installed E2E passes locally):** After new projects became contained by default (`04d77d04c`), the installed-project smoke's fresh `litai init` project was refused with `release.native_profile_unsupported`. Release also required conversion authority, which only converted or natively adopted projects record. This failed `make installed-e2e` in CI run 46291490993. ADR 0071 requires init to produce the contained layout and qualifies release-policy discovery there. A contained generated project is now eligible with conversion authority naming it, or when its origin-bound initialization baseline records the contained manifest and origin coordinates and no conversion output. Missing conversion authority alone admits nothing: a project moved under `litai/`, whose baseline keeps root coordinates, and a converted project whose authority was deleted are still refused as `release.contained_profile_unavailable`. The native profile still refuses first. The baseline and origin records must agree; this checks internal consistency, not which framework source was used. Source regressions use real initializer and conversion output, including the public `release state` command. Release support for moved projects without conversion authority remains with [PROJECT-LAYOUT-001](#project-layout-001-contain-derived-project-literate-ai-files-under-litai). This is not supported-platform qualification.
 

@@ -1,0 +1,31 @@
+{
+  "schema": "literate-ai/scoped-source-verification@1",
+  "owner": "RELEASE-INTEGRATION-005",
+  "classification": "Source and upstream symptom correlation for Pages artifact lookup failure; no deployment or infrastructure root-cause proof",
+  "candidate": "a033377b7b5abd7d094d2d80a9a9b3becbe75e6a",
+  "workflow_sha256": "d8e50e06702170e58915ecbb858aeb0339719813bd3bf54eb4ba5e20c7c7f766",
+  "failed_run": 46994622286,
+  "failed_head": "2ced372afff2273d6bd3c1ab00d7bd8df537d56f",
+  "uploaded_artifact_id": 15666127130,
+  "observations": [
+    "The original same-job deployment listed zero artifacts less than a second after successful upload; later REST readback found the exact artifact.",
+    "Upstream reports describe matching same-job symptoms with upload-pages-artifact v5 and deploy-pages v5, including later REST visibility and duplicates after re-uploading during reruns.",
+    "The current broader candidate already uploads in validate and deploys in a separate publish job with needs: validate; its publication remains unverified."
+  ],
+  "upstream_reports": [
+    {
+      "url": "https://github.com/actions/deploy-pages/issues/451",
+      "retained_report_sha256": "f34db7ef54b35772d9c2e7bab4694d97bd04f452b17848572ab02b0381592f23"
+    },
+    {
+      "url": "https://github.com/actions/deploy-pages/issues/458",
+      "retained_report_sha256": "28b890ef5787887a8668287c1b26d5a36789b41f1bb7d24568e747e84bcc25a0"
+    }
+  ],
+  "limits": [
+    "Upstream issue reports are corroborating user observations, not an official root-cause determination.",
+    "A separate job is an existing structural mitigation; this does not prove artifact visibility or successful publication.",
+    "No token/credential access, production permission change, source patch, retry, workflow dispatch or deployment was performed."
+  ],
+  "next_action": "Retain the candidate job separation; verify the exact publication and rendered/provider readback after qualified integration."
+}
