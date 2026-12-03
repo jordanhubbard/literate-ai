@@ -16,7 +16,7 @@ messages; performance lines cite the source that changed.
 ## Installation and host
 
 - **R3** [Getting started](../../user/getting-started.md), "Prepare the host": install the exact published wheel into a virtual environment; Python 3.11 or newer (`pyproject.toml` `requires-python = ">=3.11"`), Git and Git LFS; `litai doctor` reports configuration paths, native tools and coding-CLI authentication without requiring a project.
-- **R4** [Host-preflight authority](../../../skills/agent/preflight-host-toolchains/SKILL.md) and [installation baseline](../../user/installation.md), also reflected in [Getting started](../../user/getting-started.md): minimal native adoption needs Python, Git and Git LFS; model-backed generation additionally needs an authenticated Codex, Claude, Cursor Agent or OpenCode CLI.
+- **R4** [Host-preflight authority](https://github.com/jordanhubbard/literate-ai/blob/main/skills/agent/preflight-host-toolchains/SKILL.md) and [installation baseline](../../user/installation.md), also reflected in [Getting started](../../user/getting-started.md): minimal native adoption needs Python, Git and Git LFS; model-backed generation additionally needs an authenticated Codex, Claude, Cursor Agent or OpenCode CLI.
 
 ## Adoption
 
