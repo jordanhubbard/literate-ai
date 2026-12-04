@@ -1104,6 +1104,11 @@ activation or native qualification follows from acceptance. Planning and
 implementation are now admitted under #452; current default runtime probing and
 every grant limit remain unchanged.
 
+The [proposed macOS backend implementation contract](node-launch-profile.md) maps
+original input owners, environment/CWD and loader obligations, lifecycle transitions
+and required counterexamples. It remains pending independent state/security review;
+no closed backend, installed-tool eligibility or native qualification is claimed.
+
 ### Installed typed-host preflight
 
 `make wheel-sdk-typed-host-preflight` builds a fresh candidate from a clean exact

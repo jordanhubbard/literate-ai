@@ -2615,6 +2615,21 @@ CI-IMPACT-001. #251 remains RELEASE-017 / GOLDEN-PATH-001.
       installed, CLI and downstream acceptance obligations remain open.
       - [ ] Define and independently review the explicit macOS direct-Node
         backend's closed launch-input/trust boundary and refusal cases.
+        The [backend implementation contract](../architecture/node-launch-profile.md)
+        now proposes the exact input classes, original-owner lifecycle and refusal/
+        counterexample packet. Independent review remains pending; no implemented
+        closure or native admission follows from this draft.
+        This documentation batch owns that contract and its node-sdk-host/queue
+        links only. Exit: source-owner mapping, local links and authored authority
+        validation checked on the frozen document candidate. Defects still open:
+        actual-cell startup readset, OS trust dispositions, implementation and
+        independent review/native/installed qualification. No runtime/TCB/profile
+        change or release/cutover is included.
+        A child-free two-case POSIX diagnostic now confirms observed replacement
+        refuses/stays retired, while an unobserved ancestor swap/restore is accepted
+        by the existing detached witness despite directory-ctime drift. Original
+        file stamps and directory device/inode/mode remain equal. This motivates
+        a separate reviewed rule; original sibling-activity behavior is preserved.
       - [ ] Implement the original-owner entry/closing probe lifecycle with fresh
         intermediate custody checks and every existing grant/liveness fence.
       - [ ] Verify provenance, loader/dependency/launchability drift, lifecycle,
