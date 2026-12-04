@@ -68,7 +68,7 @@
     "readbacks": [
       {
         "status": "passed-documentation-tool-development-custody",
-        "reader": "sparky",
+        "reader": "independent-reader-1",
         "manifest_SHA256": "69bb4c6fc0e4af91e92a0de10c70a663826d8aab625159fb9d5cada4acf4f93c",
         "members": 59,
         "tests": 22,
@@ -78,7 +78,7 @@
       },
       {
         "status": "passed-documentation-tool-development-custody",
-        "reader": "madmax",
+        "reader": "independent-reader-2",
         "manifest_SHA256": "69bb4c6fc0e4af91e92a0de10c70a663826d8aab625159fb9d5cada4acf4f93c",
         "members": 59,
         "tests": 22,
