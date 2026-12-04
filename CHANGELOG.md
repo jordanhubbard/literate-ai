@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Preserve the reviewed Cargo artifact-path runtime capture when composing the
-  shared v1/v2 native-test preparer and streamed output custody.
+- Preserve the reviewed Cargo artifact-path runtime capture and cache-fixture
+  discovery when composing the shared v1/v2 native-test preparer and streamed
+  output custody.
 
 - Existing repositories default to a contained native adoption profile under
   `litai/`, preserving source, build tools, CI and custom instructions. Explicit
