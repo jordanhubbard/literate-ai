@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Refresh documentation-tool dependency locks to cross-spawn 7.1.1, DOMPurify
+  3.5.0 and ws 8.23.0, retaining the complete audit without exceptions.
+
 - Preserve the reviewed Cargo artifact-path runtime capture and cache-fixture
   discovery when composing the shared v1/v2 native-test preparer and streamed
   output custody.
