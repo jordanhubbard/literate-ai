@@ -347,8 +347,17 @@ class RetainedLayoutTests(unittest.TestCase):
                 with self.assertRaises(RetainedLayoutError):
                     read_retained_layout_declaration(root)
             self.assertTrue(changed)
-            after_file, after_directory = path.stat(), selected.lstat()
-            self.assertEqual(path.read_bytes(), payload)
+            after_directory = selected.lstat()
+            preserved_path = path
+            if kind == "symlink":
+                # Inspect the link and the saved file separately. The host may
+                # permit creating the link while refusing traversal through it.
+                self.assertTrue(selected.is_symlink())
+                target = selected.parent / selected.readlink()
+                self.assertTrue(target.samefile(saved))
+                preserved_path = saved / path.relative_to(selected)
+            after_file = preserved_path.stat()
+            self.assertEqual(preserved_path.read_bytes(), payload)
             self.assertEqual(
                 (
                     after_file.st_dev,
