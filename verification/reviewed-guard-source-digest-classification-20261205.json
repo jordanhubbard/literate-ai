@@ -1,0 +1,46 @@
+{
+  "schema": "literate-ai/reviewed-guard-scanner-classification@1",
+  "status": "three-source-digests-confirmed",
+  "review": "Each reported value is under module_sha256 and equals the SHA-256 of the named committed Python source at the scanner occurrence commit. These values are public source-integrity digests, not authentication credentials.",
+  "findings": [
+    {
+      "incident": 40026323,
+      "commit": "6f807b2a025a4d3d128667946180723d64bd9112",
+      "record": "verification/reviewed-guard-installed-linux.json",
+      "field_namespace": "module_sha256",
+      "module_source": "src/literate_ai/adapters/worker_telemetry_authentication.py",
+      "matches_SHA256_of_committed_source": true
+    },
+    {
+      "incident": 40026325,
+      "commit": "6f807b2a025a4d3d128667946180723d64bd9112",
+      "record": "verification/reviewed-guard-whole-wheel-macos.json",
+      "field_namespace": "module_sha256",
+      "module_source": "src/literate_ai/application/worker_telemetry_authorization.py",
+      "matches_SHA256_of_committed_source": true
+    },
+    {
+      "incident": 40026324,
+      "commit": "37991bbf6f3ace535657a92646dedce7752af718",
+      "record": "verification/reviewed-guard-installed-linux.json",
+      "field_namespace": "module_sha256",
+      "module_source": "src/literate_ai/application/worker_telemetry_authentication.py",
+      "matches_SHA256_of_committed_source": true
+    }
+  ],
+  "provider_state": {
+    "check_run": 133817644802,
+    "head": "a5709da778b542b6adf83b70fe4d950e3b434d12",
+    "conclusion": "failure",
+    "actions_exposed": false,
+    "rerequest_HTTP_status": 404,
+    "check_verdict_changed": false
+  },
+  "integration": {
+    "qualified_head": "1f97adf0195fb74331cae8682cb1a1689df62809",
+    "observed_live_main": "fb26382c4057d4b3789d7670b141c62fd3c8aae8",
+    "three_way_conflicts": 8,
+    "working_branch_preserved": true
+  },
+  "qualification_claimed": false
+}
