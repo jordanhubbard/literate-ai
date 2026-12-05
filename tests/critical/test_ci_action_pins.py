@@ -1586,6 +1586,28 @@ class WindowsGateLaunchTests(unittest.TestCase):
             step["run"].count("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"), 2
         )
 
+    def test_windows_agent_entrypoint_and_checkout_checks_are_fail_fast(self):
+        workflow = load_yaml_subset((ROOT / ".github/workflows/ci.yml").read_text())
+        step = next(
+            step
+            for step in workflow["jobs"]["checks"]["steps"]
+            if step.get("name")
+            == "Validate agent entry points and portable checkout paths"
+        )
+        self.assertEqual(step["if"], "matrix.task == 'windows-gates'")
+        self.assertEqual(step["shell"], "pwsh")
+        self.assertEqual(
+            step["run"].splitlines(),
+            [
+                "python scripts/litai_step.py --name agent-entrypoints-check -- "
+                "python -m literate_ai.cli --json project agent-entrypoints .",
+                "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+                "python scripts/litai_step.py --name checkout-portability-check -- "
+                "python -m scripts.check_checkout_portability",
+                "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+            ],
+        )
+
 
 class ReleaseGateInputTests(unittest.TestCase):
     """The E4 job checks its pre-E4 inputs before the long gate, never fakes them."""

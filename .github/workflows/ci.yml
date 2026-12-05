@@ -634,6 +634,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/litai_step.py --name documentation-check -- cmd.exe /d /s /c npm.cmd --prefix tools/documentation run documentation:check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validate agent entry points and portable checkout paths
+        if: matrix.task == 'windows-gates'
+        shell: pwsh
+        run: |
+          python scripts/litai_step.py --name agent-entrypoints-check -- python -m literate_ai.cli --json project agent-entrypoints .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/litai_step.py --name checkout-portability-check -- python -m scripts.check_checkout_portability
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify the installed wheel outside the checkout
         if: matrix.task == 'windows-gates'
         # The step harness retains the smoke run as E3 evidence; the command and

@@ -15,17 +15,12 @@ apply it only with acknowledgement, then use `litai status`. Native adoption
 installs a minimal `litai/` profile and leaves native tools in charge; it does not
 qualify a build or release. Select `--profile convert` explicitly when conversion
 is intended. Use `verify`, `lock`, `plan`, `rebuild`, and versioned `release` only
-with the corresponding configured authority and execution profile. The lower-level `litai init` and
-`litai init --convert` mutators remain available. Run `litai help` for flags,
-errors, and identity rules. Do not restate those in this file.
+with the corresponding configured authority and execution profile. Consult `litai help`.
 
 ## Keep Windows-portable paths
 
-Use short, shallow, conservative names. Windows `MAX_PATH` is 260 characters for the
-full absolute path. Applications can declare long-path awareness, and a machine's
-registry can be changed to match, but do not assume the target host has done either.
-Avoid reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`,
-`LPT1`–`LPT9`), characters `<>:"/\|?*`, and trailing dots or spaces in any segment.
+Keep paths short and shallow when target-host long-path support is unknown.
+`make checkout-portability-check` checks repository path names.
 
 ## Follow agent skills by path
 
@@ -68,10 +63,8 @@ The host owns connections and task operations; local work needs no A2A setup.
    `litai project guidance --operation land` names, and coordinate with other agents
    through issues. Another tracker or review system (for example Gerrit) is a project
    or user override, never the default (ADR 0050).
-2. Run `litai verify` for every declared gate in one call. It writes nothing and
-   builds nothing. `litai rebuild` runs the project's build harness. `litai update`
-   reconciles inherited or framework-owned files; `litai reparent` changes parent
-   authority. After an intentional non-editable framework-wheel upgrade, use the
+2. Run `litai verify` for the declared gates. After an intentional non-editable
+   framework-wheel upgrade, use the
    reviewed `litai project lifecycle rebind-standard` plan/apply flow before rebuild;
    never hand-edit or silently advance a Standard distribution pin during update.
    `litai project validate` is the authority gate alone. `litai onboard create` and
@@ -93,10 +86,7 @@ The host owns connections and task operations; local work needs no A2A setup.
    fan-out is `make samples-platform-regression`. Follow
    `skills/agent/configure-test-workers/SKILL.md`, then align every worker with
    `skills/agent/align-workers/SKILL.md` (`litai worker align`) before dispatch.
-   Never commit hostnames, credentials, or private routing skills. For complex
-   projects where minimum turnaround matters, prefer this host, then aligned
-   `workers.json` workers, over hosted CI/CD; use CI/CD only for platform and
-   action cells those cannot cover or when CI is marked mandatory.
+   Never commit hostnames, credentials, or private routing skills.
 7. Long ladders checkpoint under ignored `OBJ_DIR` via the project's Make/`litai`
    runner. A resumed repair is not release attestation.
 8. For a versioned release, follow `skills/agent/release-project/SKILL.md` and

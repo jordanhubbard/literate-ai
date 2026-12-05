@@ -29,8 +29,8 @@ def _forbidden(path: str) -> bool:
     return bool(_FORBIDDEN_PARTS.intersection(parts)) or path.endswith((".pyc", ".pyo"))
 
 
-def validate_repository_layout(root: Path) -> None:
-    root = root.resolve(strict=True)
+def visible_checkout_paths(root: Path) -> list[str]:
+    """List tracked and unignored checkout paths that exist in the worktree."""
     visible = {
         raw.decode("utf-8")
         for raw in _git(
@@ -43,7 +43,12 @@ def validate_repository_layout(root: Path) -> None:
         for raw in _git(root, "ls-files", "-z", "--deleted").split(b"\0")
         if raw
     }
-    current = sorted(visible - deleted)
+    return sorted(visible - deleted)
+
+
+def validate_repository_layout(root: Path) -> None:
+    root = root.resolve(strict=True)
+    current = visible_checkout_paths(root)
     forbidden_current = [path for path in current if _forbidden(path)]
     root_python = [path for path in current if "/" not in path and path.endswith(".py")]
 

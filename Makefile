@@ -353,7 +353,14 @@ openspec-check: python-version $(RUNTIME_PREREQUISITE) $(OPENSPEC_TOOL_STAMP) ##
 	$(STEP) openspec-dependencies -- $(NPM) --prefix "$(OPENSPEC_RUNTIME_DIR)" run dependencies:check
 	$(STEP) openspec-check -- $(OPENSPEC) validate --all --strict --no-interactive
 
-documentation-check: python-version $(RUNTIME_PREREQUISITE) $(DOCUMENTATION_TOOL_STAMP) ## Extract and render every Mermaid diagram in Markdown.
+.PHONY: agent-entrypoints-check checkout-portability-check
+agent-entrypoints-check: python-version $(RUNTIME_PREREQUISITE) ## Verify the owned agent entry points delegate to the declared skill.
+	PYTHONPATH=src $(STEP) agent-entrypoints-check -- $(RUN_PYTHON_COMMAND) -m literate_ai.cli --json project agent-entrypoints .
+
+checkout-portability-check: python-version $(RUNTIME_PREREQUISITE) ## Check Git-visible path names for Windows-portable spelling.
+	PYTHONPATH=src $(STEP) checkout-portability-check -- $(RUN_PYTHON_COMMAND) -m scripts.check_checkout_portability
+
+documentation-check: python-version $(RUNTIME_PREREQUISITE) $(DOCUMENTATION_TOOL_STAMP) agent-entrypoints-check checkout-portability-check ## Extract and render every Mermaid diagram in Markdown.
 	PYTHONPATH=src $(RUN_PYTHON_COMMAND) scripts/check_roadmap_dependencies.py .
 	$(STEP) documentation-check -- $(NPM) --prefix "$(DOCUMENTATION_RUNTIME_DIR)" run documentation:check -- "$(CURDIR)"
 

@@ -128,34 +128,11 @@ goal checkboxes, so readiness required publication. Those readbacks are now
 RELEASE-COLLATERAL-READBACK-001 and RELEASE-CLOSURE-READBACK-001; nothing is
 deferred or removed.
 
-## Write and validation coverage
+## Validation
 
-- Work record/close validate before returning proposals; the CLI additionally
-  checks the selected manifest before atomic replacement.
-- Update-derived imports check existing and proposed content, including no-ops.
-  Project update application checks its entire prospective overlay, including
-  reviewed merges, before file or baseline writes, even without a custom validator.
-  Inherited catalog application also checks its selected overlay before writes.
-  Model-assisted documentation reconciliation validates the entire proposed batch
-  before replacing any document, including unrelated documents in that batch.
-- Initialization/adoption checks selected templates before scaffold writes.
-  Native rewrite planning checks the appended ADOPT-002 proposal before writing
-  its queue, companion decision, detailed program or documentation-index links.
-  Onboard delegates there. Reparent changes lineage rather than roadmap bytes;
-  normal authority validation checks the roadmap and composite update imports use
-  the prospective-overlay check.
-- Documentation graph validation checks conventional queue dependencies. Project
-  validation additionally loads policy-selected/custom queues and manifests.
-  Release readiness checks the complete ledger graph.
-- Queue selection (release policy, goal manifest, selected queue, conventional
-  queue, then an additional queue) and its exact errors belong to the
-  application function `validate_project_roadmap`, which reads only through a
-  caller-supplied read port. The adapter `require_project_roadmap_acyclic`
-  supplies the prospective overlay, a bounded role observation or the
-  filesystem as that port; it selects nothing itself.
-- `make documentation-check` runs the read-only
-  `scripts/check_roadmap_dependencies.py` gate. Documentation-only CI and Python
-  test cells include deterministic cycle regressions.
+Run `make documentation-check` for the repository queue. The
+[roadmap regression suite](../../tests/critical/test_roadmap_dependencies.py)
+covers policy-selected queues, prospective overlays, and refusal before writes.
 
 There is no separate roadmap dependency-edit or deferral-import mutator. Manual
 edits and arbitrary Git merges cannot be intercepted before filesystem writes;
