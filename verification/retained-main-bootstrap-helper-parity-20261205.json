@@ -1,0 +1,42 @@
+{
+  "schema": "literate-ai/bootstrap-process-parity-repair@1",
+  "status": "source-controls-pass-independent-driver-review-pending",
+  "date": "2026-12-05",
+  "before_commit": "8a3676c55ec7c48f1bec73e149af44e9e973da2d",
+  "failure": {
+    "forge_review": 537,
+    "job": 145639322636,
+    "test": "tests.smoke.test_bootstrap_litai.GeneratedBootstrapTests.test_process_helper_is_exact_reviewed_core_and_tampering_refuses_launch",
+    "cause": "Current main changed Windows job termination in the maintained core; the composed generated bootstrap helper retained the older bytes."
+  },
+  "repair": {
+    "core_source": "src/literate_ai/adapters/_processes.py",
+    "core_identical_to_main": "fb26382c4057d4b3789d7670b141c62fd3c8aae8",
+    "bundled_copy": "src/literate_ai/project_template/scripts/_bootstrap_processes.py",
+    "helper_sha256": "d04649fb5cf82f983f2949295232381be51c71a0404a424b74d7804b71219a47",
+    "integrity_enforcement": "Bind the copied helper bytes in bootstrap_litai.py; retain refusal of any modified helper before launching subprocesses."
+  },
+  "controls": {
+    "complete_bootstrap_module": {
+      "passed": 13,
+      "skipped": 0,
+      "failed": 0
+    },
+    "ruff_check": "passed",
+    "ruff_format_check": "passed",
+    "diff_check": "passed"
+  },
+  "driver_review": {
+    "computed_identity": "sha256:150e830144428e9e590199103dba95aaa51d5db4e02c1429cf483ddef37af6c0",
+    "pin_updated": false,
+    "review_recorded": false,
+    "previous_composition_request": "verification/retained-main-composition-review-request-20261205.json",
+    "additional_review_files": [
+      "src/literate_ai/project_template/scripts/_bootstrap_processes.py",
+      "src/literate_ai/project_template/scripts/bootstrap_litai.py"
+    ]
+  },
+  "complete_framework_matrix_pass": false,
+  "qualified_native_wheel_changed": false,
+  "original_assertions_weakened": false
+}
