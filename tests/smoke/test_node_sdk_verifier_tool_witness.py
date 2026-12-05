@@ -152,6 +152,62 @@ class DetachedNodeToolWitnessTests(unittest.TestCase):
         (path.parent / "unrelated").write_bytes(b"not a tool input")
         guard()
 
+    def test_unobserved_ancestor_swap_restore_is_not_closed_namespace_custody(self):
+        root, path, node, tools = self.fixture()
+        guard = witness_module.capture_detached_node_tool_witness(tools, node)
+        original_file = path.stat()
+        original_parent = path.parent.stat()
+        held = root / "held-bin"
+
+        # Replace and restore the namespace between checks. The original file
+        # is never written, relinked or probed through the substituted directory.
+        path.parent.rename(held)
+        path.parent.mkdir()
+        try:
+            self.assertNotEqual(path.parent.stat().st_ino, original_parent.st_ino)
+        finally:
+            path.parent.rmdir()
+            held.rename(path.parent)
+
+        restored_file = path.stat()
+        restored_parent = path.parent.stat()
+        self.assertEqual(restored_file, original_file)
+        self.assertEqual(restored_file.st_mtime_ns, original_file.st_mtime_ns)
+        self.assertEqual(restored_file.st_ctime_ns, original_file.st_ctime_ns)
+        self.assertEqual(
+            (restored_parent.st_dev, restored_parent.st_ino, restored_parent.st_mode),
+            (original_parent.st_dev, original_parent.st_ino, original_parent.st_mode),
+        )
+        self.assertNotEqual(restored_parent.st_ctime_ns, original_parent.st_ctime_ns)
+        # This existing witness deliberately permits sibling directory activity.
+        # Its success must never be promoted to closed launch-input custody.
+        guard()
+        guard()
+
+    def test_observed_ancestor_swap_stays_failed_after_original_is_restored(self):
+        root, path, node, tools = self.fixture()
+        guard = witness_module.capture_detached_node_tool_witness(tools, node)
+        original_file = path.stat()
+        original_parent = path.parent.stat()
+        held = root / "held-bin"
+
+        path.parent.rename(held)
+        path.parent.mkdir()
+        try:
+            self.assertNotEqual(path.parent.stat().st_ino, original_parent.st_ino)
+            with self.assertRaisesRegex(ValueError, "ancestry changed"):
+                guard()
+        finally:
+            path.parent.rmdir()
+            held.rename(path.parent)
+
+        restored_file = path.stat()
+        self.assertEqual(restored_file, original_file)
+        self.assertEqual(restored_file.st_mtime_ns, original_file.st_mtime_ns)
+        self.assertEqual(restored_file.st_ctime_ns, original_file.st_ctime_ns)
+        with self.assertRaisesRegex(ValueError, "already failed"):
+            guard()
+
     def test_pre_capture_file_drift_refuses_original_byte_validation(self):
         root, path, node, tools = self.fixture()
         path.write_bytes(b"changed before detached capture\n")
