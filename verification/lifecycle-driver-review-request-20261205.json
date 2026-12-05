@@ -1,0 +1,40 @@
+{
+  "schema": "literate-ai/lifecycle-driver-review-request@1",
+  "status": "independently-reviewed-and-recorded",
+  "subject_commit": "b9809d9566e8f71b913f72871dbc014c3e53f2d0",
+  "last_pin_commit": "a5709da778b542b6adf83b70fe4d950e3b434d12",
+  "files": [
+    {
+      "path": "src/literate_ai/adapters/retained_cargo_test_execution.py",
+      "SHA256": "03e27678fa08f06b4d04b9b76bf5be70700cf17b451ef8f20faf258e7833370f"
+    },
+    {
+      "path": "src/literate_ai/adapters/retained_project_inputs.py",
+      "SHA256": "f12c347618d3344f697d157c2d9939e3f9a776710bae929bd86c67eca0f7c3e7"
+    }
+  ],
+  "diff_SHA256": "74b2fbe003b20c3c92332ec9af0fbef05f99e65520d3c7d3b2de06a3cbd4e4ee",
+  "pinned_identity": "sha256:d7bccf1673f8b38bd9b130a3f8c60509f29231ee67e90b2fe0da62f4f96d3cad",
+  "computed_identity": "sha256:48d32a780c8dc7c995579159141a5af0202a30b4335006e258da717e50fccc76",
+  "validation": {
+    "CI_run": 47447492487,
+    "Python_selected": 3121,
+    "Python_passed": 3007,
+    "Python_skipped": 114,
+    "Python_failed": 0,
+    "Python_seconds": 3081.765,
+    "lint": "passed",
+    "format": "passed",
+    "openspec": "passed",
+    "documentation_tools": "passed",
+    "driver_review": "stale",
+    "whole_CI": "failed"
+  },
+  "review_recorded": true,
+  "release_qualified": false,
+  "reviewer": "operator (independent human review)",
+  "approval": "Approve independent driver review",
+  "approval_scope": "The exact two source files and computed identity in the request; no release or downstream documentation approval.",
+  "record_command": "make driver-review-record",
+  "recorded_identity": "sha256:48d32a780c8dc7c995579159141a5af0202a30b4335006e258da717e50fccc76"
+}

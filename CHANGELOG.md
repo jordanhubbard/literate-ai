@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Refuse stale lifecycle-driver, runner and documentation reviews before costly
+  validation gates, including parallel Make, while retaining the complete gate
+  list and later driver/runner checks.
+
 - Refresh documentation-tool dependency locks to cross-spawn 7.1.1, DOMPurify
   3.5.0 and ws 8.23.0, retaining the complete audit without exceptions.
 

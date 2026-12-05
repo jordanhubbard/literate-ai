@@ -12,6 +12,89 @@ from pathlib import Path
 
 @unittest.skipUnless(shutil.which("make"), "requires the native Make entry point")
 class ReleasePreflightTests(unittest.TestCase):
+    def _validate(self, *, failing: str | None, jobs: int):
+        root = Path(__file__).resolve().parents[2]
+        gates = (
+            "repository-layout-check",
+            "python-check",
+            "lint",
+            "format-check",
+            "openspec-check",
+            "documentation-check",
+            "driver-review",
+            "runner-review",
+            "skills-check",
+            "installed-e2e",
+        )
+        reviews = ("driver-review", "runner-review", "documentation-review")
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            override = directory / "gates.mk"
+            trace = directory / "trace"
+            bodies = []
+            for gate in dict.fromkeys((*reviews, *gates)):
+                code = (
+                    "import pathlib,sys;"
+                    f"p=pathlib.Path(bytes.fromhex('{str(trace).encode().hex()}').decode());"
+                    f"p.open('a').write('{gate}\\n');"
+                    f"sys.exit({7 if gate == failing else 0})"
+                )
+                bodies.append(f'{gate}:\n\t$(PYTHON) -c "{code}"\n')
+            override.write_text("\n".join(bodies), encoding="utf-8")
+            make = shutil.which("make")
+            result = subprocess.run(
+                [
+                    make,
+                    "-j",
+                    str(jobs),
+                    "-f",
+                    str(root / "Makefile"),
+                    "-f",
+                    str(override),
+                    "validate",
+                    f'PYTHON="{sys.executable}"',
+                    f"OBJ_DIR={directory}",
+                    "RUNTIME_PREREQUISITE=",
+                    "DEV_PREREQUISITE=",
+                    "OPENSPEC_TOOL_STAMP=",
+                    f'MAKE="{make}" -f "{root / "Makefile"}" -f "{override}"',
+                ],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            observed = trace.read_text().splitlines() if trace.exists() else []
+            return result, observed, gates, reviews
+
+    def test_stale_authority_refuses_before_validate_expensive_gates(self):
+        for jobs in (1, 4):
+            for failing in ("driver-review", "runner-review", "documentation-review"):
+                with self.subTest(jobs=jobs, failing=failing):
+                    result, observed, gates, reviews = self._validate(
+                        failing=failing, jobs=jobs
+                    )
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(failing, observed, result.stderr)
+                    self.assertFalse(
+                        set(observed) & (set(gates) - set(reviews)), observed
+                    )
+
+    def test_validate_after_preflight_retains_every_original_gate(self):
+        for jobs in (1, 4):
+            with self.subTest(jobs=jobs):
+                result, observed, gates, reviews = self._validate(
+                    failing=None, jobs=jobs
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(set(observed), set(gates) | set(reviews))
+                expensive_start = next(
+                    i for i, gate in enumerate(observed) if gate not in reviews
+                )
+                self.assertEqual(set(observed[:expensive_start]), set(reviews))
+                self.assertEqual(observed.count("driver-review"), 2)
+                self.assertEqual(observed.count("runner-review"), 2)
+
     def test_stale_authority_refuses_before_release_gate_runner(self):
         root = Path(__file__).resolve().parents[2]
         for failing in ("driver-review", "runner-review", "documentation-review"):
