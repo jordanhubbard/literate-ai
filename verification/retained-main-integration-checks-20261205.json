@@ -1,0 +1,92 @@
+{
+  "schema": "literate-ai/retained-main-integration-checks@1",
+  "candidate_source_commit": "bd5b5ed8553d65b191981e4a7252aa5726d3a8e7",
+  "source_parents": {
+    "qualified": "1f97adf0195fb74331cae8682cb1a1689df62809",
+    "main": "fb26382c4057d4b3789d7670b141c62fd3c8aae8"
+  },
+  "conflicts_resolved": 8,
+  "release14_goal_union": 83,
+  "maintained_test_summary": {
+    "selected": 104,
+    "executed": 104,
+    "passed": 104,
+    "failed": 0,
+    "known_failed": 0,
+    "skipped": 0
+  },
+  "test_scope": "Cargo critical custody/runtime, public retained packaging, native bootstrap/removal, harness inventory, Cargo lifecycle and retained-package frontend. These are selected local Linux source controls, not the complete Python matrix.",
+  "cohort_summaries": [
+    {
+      "executed": 50,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 50,
+      "selected": 50,
+      "skipped": 0
+    },
+    {
+      "executed": 10,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 10,
+      "selected": 10,
+      "skipped": 0
+    },
+    {
+      "executed": 12,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 12,
+      "selected": 12,
+      "skipped": 0
+    },
+    {
+      "executed": 23,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 23,
+      "selected": 23,
+      "skipped": 0
+    },
+    {
+      "executed": 8,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 8,
+      "selected": 8,
+      "skipped": 0
+    },
+    {
+      "executed": 1,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 1,
+      "selected": 1,
+      "skipped": 0
+    }
+  ],
+  "lint_and_format": "passed",
+  "documentation": {
+    "dependency_audit_vulnerabilities": 0,
+    "maintained_tool_tests": 22,
+    "mermaid_diagrams": 181,
+    "markdown_files": 1960,
+    "strict_OpenSpec_passed": 4,
+    "strict_OpenSpec_failed": 0
+  },
+  "driver_review": {
+    "state": "stale",
+    "pinned_identity": "sha256:5289afc8cab910721f90f46151fa32813816b16329ee7619bc8bc461e9795d97",
+    "computed_identity": "sha256:794deb4ba2a613f645402dd49b2f8338dc2dbbd58144f28d5179620d01fb8b42",
+    "recorded": false
+  },
+  "earlier_followup_setup_failure": "Controller initially selected an already existing result directory and stopped before executing cases. Corrected controller uses a separate result directory and the same managed environment; original failure retained.",
+  "process_closure": {
+    "groups_checked": 8,
+    "all_groups_terminal": true,
+    "new_source_changes_during_checks": false
+  },
+  "complete_matrix_installed_native_and_main_landing": "pending",
+  "qualification_claimed": false
+}

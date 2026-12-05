@@ -1,0 +1,109 @@
+{
+  "schema": "literate-ai/retained-main-composition-review-request@1",
+  "status": "independent-non-author-review-required",
+  "candidate_source_commit": "bd5b5ed8553d65b191981e4a7252aa5726d3a8e7",
+  "driver_identity": "sha256:794deb4ba2a613f645402dd49b2f8338dc2dbbd58144f28d5179620d01fb8b42",
+  "previous_reviewed_source_references": {
+    "qualified": {
+      "commit": "1f97adf0195fb74331cae8682cb1a1689df62809",
+      "driver_identity": "sha256:48d32a780c8dc7c995579159141a5af0202a30b4335006e258da717e50fccc76"
+    },
+    "main": {
+      "commit": "fb26382c4057d4b3789d7670b141c62fd3c8aae8",
+      "driver_identity": "sha256:5289afc8cab910721f90f46151fa32813816b16329ee7619bc8bc461e9795d97"
+    }
+  },
+  "origin_counts": {
+    "both": 1183,
+    "main": 8,
+    "qualified": 69,
+    "composed": 5
+  },
+  "complete_origin_inventory_SHA256": "9f587a2e71bf54caebb48808d79d53580137c13e2d82caed11dfbdf7bb86c2b9",
+  "newly_composed_driver_files": [
+    {
+      "path": "src/literate_ai/adapters/harness_inventory.py",
+      "origin": "composed",
+      "candidate": {
+        "mode": "100644",
+        "blob": "ff5f01742f01b2eb38de8f0adb0d0ba52ad1b0c4"
+      },
+      "qualified": {
+        "mode": "100644",
+        "blob": "8b7c6755d324b8721645c4221108f5397d0eaf59"
+      },
+      "main": {
+        "mode": "100644",
+        "blob": "51b9d2b4d61dbf172c04635c69ec292b900ed9b7"
+      }
+    },
+    {
+      "path": "src/literate_ai/adapters/lifecycle/standard_cargo.py",
+      "origin": "composed",
+      "candidate": {
+        "mode": "100644",
+        "blob": "68345ce8515f5214b29c1ffab7e06034bea078e2"
+      },
+      "qualified": {
+        "mode": "100644",
+        "blob": "05953ee5eaf7eb45813c1c96af6244401f879ded"
+      },
+      "main": {
+        "mode": "100644",
+        "blob": "f4334c86f0995f3114c0c6a3a7a217a18155fd56"
+      }
+    },
+    {
+      "path": "src/literate_ai/adapters/project_initialization.py",
+      "origin": "composed",
+      "candidate": {
+        "mode": "100644",
+        "blob": "1c367274625c0bd3a384de1e001d594195b3eb68"
+      },
+      "qualified": {
+        "mode": "100644",
+        "blob": "cc469f587ac76cc1139427b51ea67f0947da9b32"
+      },
+      "main": {
+        "mode": "100644",
+        "blob": "cd3527d2bc3506556ee043e0034154a3eaeb0881"
+      }
+    },
+    {
+      "path": "src/literate_ai/cli/dispatch.py",
+      "origin": "composed",
+      "candidate": {
+        "mode": "100644",
+        "blob": "ea3a94800cda49e81cc441a7cfdce7463092e0d5"
+      },
+      "qualified": {
+        "mode": "100644",
+        "blob": "444754e9e4c1f8d594c9a480999d2a28e163472b"
+      },
+      "main": {
+        "mode": "100644",
+        "blob": "71c03234d4d55c8fa28b68ccc28bb8bd7313ce4d"
+      }
+    },
+    {
+      "path": "src/literate_ai/cli/operator.py",
+      "origin": "composed",
+      "candidate": {
+        "mode": "100644",
+        "blob": "1a25d20730e95d26d3019d3e3b99787241077b9a"
+      },
+      "qualified": {
+        "mode": "100644",
+        "blob": "1f07542ab146f52fd7b3dc40c287b6492ee6857b"
+      },
+      "main": {
+        "mode": "100644",
+        "blob": "411a385cf7696c814e0616565b6a79c865c74639"
+      }
+    }
+  ],
+  "review_scope": "Inspect the complete composed TCB against both source parents; the file-origin census isolates five newly combined files. Check their cross-module contracts and automatic merge behavior, plus retained inherited safety/refusal/ownership boundaries. Origin equality and selected tests do not themselves constitute independent review.",
+  "local_checks": "104 maintained cases pass without skips/failures, lint/format pass, dependency audit0,181 rendered diagrams and4 strict OpenSpec items pass. Full source/wheel/native/resulting-main qualification remains open.",
+  "pin_renewed": false,
+  "reviewer_approval": null
+}
