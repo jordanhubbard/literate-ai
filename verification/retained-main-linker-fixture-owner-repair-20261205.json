@@ -1,0 +1,32 @@
+{
+  "schema": "literate-ai/retained-main-linker-fixture-owner-repair@1",
+  "baseline_source": "b25cbc202c5c39d32001a8db3e65f7d3a692d865",
+  "baseline_full_repair_summary": {
+    "selected": 3193,
+    "passed": 1703,
+    "failed": 1,
+    "skipped": 85
+  },
+  "failure": "Windows linker path control searched the library test for the seed prefix after the qualified branch extracted seed setup into fixtures_rust_library_harness.prepare_native_verifier_class.",
+  "repair": "Check the unchanged seed prefix in its shared helper and explicitly require the library fixture to call that helper.",
+  "preserved": [
+    "259-character path bound",
+    "All five existing modeled Cargo output paths",
+    "Original temporary prefixes and crate names",
+    "Production implementation bytes",
+    "Existing original case assertions and deadlines"
+  ],
+  "focused_controls": {
+    "selected": 5,
+    "executed": 5,
+    "passed": 5,
+    "failed": 0,
+    "skipped": 0
+  },
+  "lint_and_format": "passed",
+  "computed_driver_identity": "sha256:794deb4ba2a613f645402dd49b2f8338dc2dbbd58144f28d5179620d01fb8b42",
+  "driver_identity_changed": false,
+  "driver_review_recorded": false,
+  "complete_fresh_matrix": "pending",
+  "native_and_release_qualified": false
+}
