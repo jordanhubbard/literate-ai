@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Refuse stale lifecycle-driver, runner and documentation reviews before costly
+  validation gates, including parallel Make, while retaining the complete gate
+  list and later driver/runner checks.
+
+- Refresh documentation-tool dependency locks to cross-spawn 7.1.1, DOMPurify
+  3.5.0 and ws 8.23.0, retaining the complete audit without exceptions.
+
+- Preserve the reviewed Cargo artifact-path runtime capture and cache-fixture
+  discovery when composing the shared v1/v2 native-test preparer and streamed
+  output custody.
+
 - Existing repositories default to a contained native adoption profile under
   `litai/`, preserving source, build tools, CI and custom instructions. Explicit
   `--profile convert` retains conversion. Native policy updates use three-way

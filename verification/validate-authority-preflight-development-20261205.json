@@ -1,0 +1,100 @@
+{
+  "schema": "literate-ai/validate-authority-preflight-development@1",
+  "issue": 535,
+  "status": "passed-serial-parallel-real-Make-controls",
+  "scope": "Validate scheduling only; no driver source, authority rule, deadline or original assertion is changed.",
+  "files": {
+    "Makefile": "5966d7f45829a87ad768289b8cb1a24b7582fc7c14ad27f60306be512db866ab",
+    "tests/smoke/test_release_preflight.py": "e499df5ae66d81af0ad4366e8883ef7e91c32d70ff3db16e6e9e4cdf07b42efa"
+  },
+  "original_validate_gates": [
+    "repository-layout-check",
+    "python-check",
+    "lint",
+    "format-check",
+    "openspec-check",
+    "documentation-check",
+    "driver-review",
+    "runner-review",
+    "skills-check",
+    "installed-e2e"
+  ],
+  "preflight_gates": [
+    "driver-review",
+    "runner-review",
+    "documentation-review"
+  ],
+  "baseline": {
+    "tests": 3,
+    "failures": 8,
+    "production_Makefile": "b9809d9566e8f71b913f72871dbc014c3e53f2d0"
+  },
+  "repaired": {
+    "tests": 3,
+    "failures": 0,
+    "seconds": 1.431,
+    "serial_and_parallel_cases": true,
+    "stale_review_cases": 6,
+    "successful_preflight_cases": 2,
+    "original_release_preflight_cases": 3,
+    "original_release_test_AST_unchanged": true,
+    "complete_original_gate_sequence_unchanged": true,
+    "later_driver_and_runner_checks_retained": true
+  },
+  "actual_stale_source_entry": {
+    "command": "make -j4 validate",
+    "exit": 2,
+    "driver_refused_before_Python_suite": true,
+    "runner_review": "current",
+    "documentation_review": "current"
+  },
+  "independent_driver_review": {
+    "reviewer": "operator",
+    "subject_commit": "b9809d9566e8f71b913f72871dbc014c3e53f2d0",
+    "identity": "sha256:48d32a780c8dc7c995579159141a5af0202a30b4335006e258da717e50fccc76",
+    "supported_record_command_passed": true
+  },
+  "whole_CI": "pending on next candidate",
+  "installed_verified": false,
+  "native_verified": false,
+  "release_qualified": false,
+  "packet": {
+    "manifest_SHA256": "36b456cb808af6824fb6ffbc3718a6b9dd13ad1b3028d3b81ec45611bbb5787e",
+    "members": 63,
+    "bytes": 1423870,
+    "readbacks": [
+      {
+        "status": "passed-validate-preflight-development-custody",
+        "reader": "independent-reader-1",
+        "manifest_SHA256": "36b456cb808af6824fb6ffbc3718a6b9dd13ad1b3028d3b81ec45611bbb5787e",
+        "members": 63,
+        "original_CI_ledger_failures": [
+          [
+            "steps/driver-review",
+            "failed"
+          ]
+        ],
+        "all_original_CI_output_digests_verified": true,
+        "whole_CI_passed": false,
+        "native_qualified": false,
+        "release_qualified": false
+      },
+      {
+        "status": "passed-validate-preflight-development-custody",
+        "reader": "independent-reader-2",
+        "manifest_SHA256": "36b456cb808af6824fb6ffbc3718a6b9dd13ad1b3028d3b81ec45611bbb5787e",
+        "members": 63,
+        "original_CI_ledger_failures": [
+          [
+            "steps/driver-review",
+            "failed"
+          ]
+        ],
+        "all_original_CI_output_digests_verified": true,
+        "whole_CI_passed": false,
+        "native_qualified": false,
+        "release_qualified": false
+      }
+    ]
+  }
+}

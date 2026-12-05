@@ -735,7 +735,10 @@ def verify_retained_project_inputs(
 ) -> None:
     """Reject any extra, missing, redirected or changed input, including empty dirs."""
     root = _root(root)
-    with _directory_access(root) as access:
+    # Reuse only bounded pure path parsing within this verification. All file
+    # contents, membership and directory identities are still observed afresh.
+    lexical_budget = min(32 * 1024**2, manifest.limits.max_entries * 4096)
+    with _directory_access(root, lexical_cache_bytes=lexical_budget) as access:
         _verify_inputs(root, manifest, access)
 
 

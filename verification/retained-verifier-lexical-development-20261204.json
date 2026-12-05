@@ -1,0 +1,187 @@
+{
+  "schema": "literate-ai/retained-verifier-lexical-development@1",
+  "status": "source-development-only",
+  "base_commit": "a5709da778b542b6adf83b70fe4d950e3b434d12",
+  "depends_on_review": 457,
+  "issues": [
+    432,
+    117
+  ],
+  "production_source_SHA256": "f12c347618d3344f697d157c2d9939e3f9a776710bae929bd86c67eca0f7c3e7",
+  "change": "Enable the existing operation-local bounded pure lexical cache for the general verifier; cap its budget at min(32 MiB, max_entries * 4096). No filesystem observation, payload hash, namespace guard or success result survives an operation.",
+  "baseline": {
+    "report": {
+      "executed": 2,
+      "failed": 1,
+      "known_failed": 0,
+      "passed": 1,
+      "selected": 6,
+      "skipped": 0
+    },
+    "failure": "Unchanged baseline uses zero lexical budget; the new positive-budget control fails under original fail-fast selection. Unexecuted cases are not counted as failures."
+  },
+  "related_controls": {
+    "project-inputs": {
+      "summary": {
+        "executed": 18,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 18,
+        "selected": 19,
+        "skipped": 1
+      },
+      "make_exit": 0,
+      "report_SHA256": "3f3fbe9530d8557969ac5a9303fa17bb02244bcda937fea16c3064ef0b9b1571"
+    },
+    "path-inputs": {
+      "summary": {
+        "executed": 26,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 26,
+        "selected": 26,
+        "skipped": 0
+      },
+      "make_exit": 0,
+      "report_SHA256": "b0fb8317914ddae7576e60a17bf760355d057d60b88062bb489c32f31e099583"
+    },
+    "symlink-inputs": {
+      "summary": {
+        "executed": 11,
+        "failed": 0,
+        "known_failed": 0,
+        "passed": 11,
+        "selected": 12,
+        "skipped": 1
+      },
+      "make_exit": 0,
+      "report_SHA256": "64a5104ab16567481c246c2918065869fbede17f674103d9a53e046db8f31bc1"
+    }
+  },
+  "measurement": {
+    "schema": "literate-ai/retained-verifier-parsing-measurement@1",
+    "status": "passed-local-fixture-comparison",
+    "source_SHA256": "f12c347618d3344f697d157c2d9939e3f9a776710bae929bd86c67eca0f7c3e7",
+    "corpus_files": 512,
+    "corpus_payload_bytes": 5632,
+    "manifest_identity": "e212e01faa905221b575dba546608a47285e4ca9a1dba4ba32ba0621c6996e26",
+    "counts": [
+      {
+        "cache_enabled": false,
+        "seconds": 0.21036595100304112,
+        "instrumented": true,
+        "native_calls": {
+          "stat": 37102,
+          "lstat": 6,
+          "fstat": 1352,
+          "open": 841,
+          "close": 329,
+          "scandir": 130,
+          "read": 0,
+          "readlink": 0
+        },
+        "lexical_calls": 2950,
+        "payload_checks": 512
+      },
+      {
+        "cache_enabled": true,
+        "seconds": 0.19513578398618847,
+        "instrumented": true,
+        "native_calls": {
+          "stat": 37102,
+          "lstat": 6,
+          "fstat": 1352,
+          "open": 841,
+          "close": 329,
+          "scandir": 130,
+          "read": 0,
+          "readlink": 0
+        },
+        "lexical_calls": 577,
+        "payload_checks": 512
+      }
+    ],
+    "ABBA_samples": [
+      {
+        "cache_enabled": false,
+        "seconds": 0.06428541700006463,
+        "instrumented": false
+      },
+      {
+        "cache_enabled": true,
+        "seconds": 0.04730401100823656,
+        "instrumented": false
+      },
+      {
+        "cache_enabled": true,
+        "seconds": 0.04720240901224315,
+        "instrumented": false
+      },
+      {
+        "cache_enabled": false,
+        "seconds": 0.06481535898637958,
+        "instrumented": false
+      },
+      {
+        "cache_enabled": false,
+        "seconds": 0.0653296539967414,
+        "instrumented": false
+      },
+      {
+        "cache_enabled": true,
+        "seconds": 0.04767268800060265,
+        "instrumented": false
+      },
+      {
+        "cache_enabled": true,
+        "seconds": 0.04755606199614704,
+        "instrumented": false
+      },
+      {
+        "cache_enabled": false,
+        "seconds": 0.06464111799141392,
+        "instrumented": false
+      }
+    ],
+    "CPU_affinity": [
+      19
+    ],
+    "nice": 19,
+    "comparison": "Same source and corpus; existing lexical budget forced to zero only for baseline observations. Every fresh file/hash/native call remains.",
+    "native_qualified": false,
+    "installed_distribution_qualified": false,
+    "full_provider_or_release_speedup_claimed": false
+  },
+  "prior_failure": {
+    "suite": "test_retained_input_*.py",
+    "cause": "Existing legacy context-manager doubles accepted only root and rejected the existing optional lexical_cache_bytes argument. Two signatures now accept that keyword, still yield None; all original body/assertion ASTs match.",
+    "report": {
+      "executed": 19,
+      "failed": 1,
+      "known_failed": 0,
+      "passed": 18,
+      "selected": 26,
+      "skipped": 0
+    }
+  },
+  "scope_limits": [
+    "Local controller Make-managed Python source tests only.",
+    "No installed-wheel, FreeBSD, full-provider or release-speedup qualification.",
+    "Existing native suites, original assertions, deadlines and downstream runtime pins unchanged.",
+    "Upstream issues remain open; this dependent contribution cannot land independently of PR 457."
+  ],
+  "new_controls": {
+    "summary": {
+      "executed": 6,
+      "failed": 0,
+      "known_failed": 0,
+      "passed": 6,
+      "selected": 6,
+      "skipped": 0
+    },
+    "make_exit": 0,
+    "test_SHA256": "f9eeeb96eff9eb155b95293e548798e36a86233750f2bb23a12da567c5ffd2a4",
+    "report_SHA256": "e08718ad5fe7061b630c446c514f0d4a45736ebc1fb2a9faa5ed7271c6c2d085",
+    "final_fixture_correction": "Membership control restores the actual original mode and successfully re-verifies before adding a new member, so a restrictive caller umask cannot mask membership refusal."
+  }
+}
