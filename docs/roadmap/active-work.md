@@ -16339,6 +16339,21 @@ Upstream: [issue #22](https://github.com/jordanhubbard/literate-ai/issues/22), r
       host PATH. Preserve default profile identities; reject undeclared,
       redirected or non-directory selections and qualify actual subprocess lookup.
   - [ ] Bind package and release custody to retained origin without conversion advancement
+    - [ ] Expose the existing exact ZIP provider through the public package CLI,
+      consuming the live complete Standard retained admission in its existing
+      callback. The selected provider must belong to a current Component lock;
+      read-only intent grants no package admission. Preserve original authority,
+      full original tests/docs, stale-input rejection and separate release consent.
+      Qualify real deterministic archives plus public dispatch and failure controls
+      before claiming this missing composition under accepted ADR 0048 / issue #22.
+      The public noneditable fixture now passes the full authored profile and exact
+      ZIP at `d768237c`, using its existing seven-kind policy. Read-only source
+      identity, complete Component specifications and stale-source refusal are
+      covered without mocking discovery or admission. Eight handler boundary
+      checks and five real archive checks also pass. See
+      [the scoped evidence](../../verification/retained-zip-public-cli-20261128.json).
+      Real adopted-project compiler/SDK producers, stronger initialized receipt
+      policy consumption and full program repeat/relocation acceptance stay open.
 - **Evidence:**
   - [ ] Public installed CLI mixed source and binary fixture passes complete build, test, docs and deterministic package lifecycle with repeat, invalidation and relocation checks
   - [ ] Adversarial stale inputs, unsafe custody, missing stages, substituted artifacts, worker identity drift and authority transfer fail closed; existing modes remain green
@@ -20224,6 +20239,50 @@ hosted CI and canonical tree worker/live SDK integration remain open.
 
 ### [ ] RETAINED-SDK-PUBLIC-001 — Connect public retained execution to live native SDK producers
 
+- **Public retained ZIP review follow-up:** Independent source review finds the
+  package planner omitted from the actual CLI's deferred read-only dispatch and
+  typed current-lock errors escaping JSON handling. The corrected frontdoor
+  defers host side effects until canonical parsing identifies full or abbreviated
+  planning flags, refuses discovery/debug-file options in that scope, and
+  preserves typed lock-owner error codes. Eleven focused frontend checks, full
+  formatting and lint pass. Renew exact-source review, complete CI and installed
+  CLI qualification; prior package journey evidence does not cover these fixes.
+
+- **Cargo layout follow-up:** [GitHub issue #515](https://github.com/jordanhubbard/literate-ai/issues/515).
+  The unchanged native standard-harness fixture fails on Cargo 1.100.1 after
+  successful no-run compilation because `debug/deps` no longer exists. A separate
+  read-only observation confirms Cargo reports each actual intermediate artifact
+  beneath package-specific build directories. The official Cargo contract marks
+  that layout internal; infer no runtime directory from its historical spelling.
+  - [x] Reproduce the original CI failure with unchanged source/assertions and
+        retain successful compiler JSON plus the failed directory observation.
+  - [x] Derive bounded loader directories from validated compiler artifact paths,
+        retaining explicit build-script link paths and all ownership/currentness checks.
+  - [x] Qualify old/current layouts, malformed/escaping/missing output and mutation
+        refusals and the unchanged native standard harness: fresh canonical 12-case
+        runs pass on Rust/Cargo 1.100.1 (74.842 seconds) and 1.99.0 (74.637 seconds).
+        Preserve the initial jobserver-environment refusal and repaired checkpoint;
+        neither supplies fresh-suite evidence. Only task-local inherited jobserver
+        hints were reconciled; original assertions, compiler commands and budgets
+        are unchanged. See the [scoped evidence](../../verification/retained-cargo-layout-compatibility.json).
+  - [ ] Complete full canonical regression, installed and exact-commit CI qualification.
+        The first full run completes 2,708 tests with 110 existing skips and one
+        error in the native incremental-cache fixture's historical library lookup.
+        Its corrected lookup requires exactly one actual fixture library beneath
+        its dedicated target. All 28 Cargo cases pass on 1.100.1 (83.969 seconds)
+        and 1.99.0 (142.544 seconds), retaining every existing no-op/relevant-edit
+        byte and timestamp assertion. Renew the complete regression at the next
+        exact source identity. Installed wheel qualification separately stops
+        during repository refresh; its control environment's Git 2.34 explicitly
+        rejects the required `worktree list --porcelain -z` operation. Preserve
+        that failed qualification and use a capable declared environment.
+        At `daa0de2f`, the full unit suite passes 2,867 tests with 113 reported
+        skips in 1,398.314 seconds; CI then refuses its stale lifecycle-driver
+        review pin. An independent reviewer accepts the exact adapter hash before
+        the supported re-pin. The fresh non-editable exact-source wheel also
+        passes the seven-kind retained ZIP journey; this is scoped package
+        admission, with full wheel smoke, KSE eleven-kind and release gates pending.
+
 - **GitHub issue:** [#22](https://github.com/jordanhubbard/literate-ai/issues/22)
 
 - **Release target:** 1.4.0
@@ -20673,6 +20732,25 @@ complete; final 1.3.1 candidate and broader FreeBSD qualification remain separat
 - **Native platform renewal (2026-11-10):** PR [#395](https://github.com/jordanhubbard/literate-ai/pull/395) lands the maintained installed startup/MAC hook. Exact source `8a57eeb68` passes all 27 full-matrix jobs in run `42873720744`. Both maintained cases pass without skips on native macOS 3.11/3.14 and Windows 3.12 noneditable wheels; each probe verifies all 500 framework-module origins. Downloaded wheel archives, exact source manifests and both dispatcher/MAC adapter hashes independently match the candidate and actual probe output. [Native platform evidence](../../verification/project-command-imports-installed-platforms.json) preserves this scope alongside the Linux proof. Resulting-main and final lifecycle/receipt renewal remain open; this does not close the complete release gate.
 
 ### [ ] WIN-GATE-001 — Retain native Windows wheel timing evidence
+
+**Release recovery follow-up (PR #524):** Preserve the reviewed shorter Cargo
+paths and early closure of inherited gate log handles. Before integration, reject
+nonregular existing workspace keys without blocking on a FIFO, and close the
+first parent log stream if opening the second stream fails. These are bounded
+resource-admission repairs; they do not waive Windows native qualification,
+change deadlines or retry failed tests.
+
+- [x] Verify FIFO-key refusal and preservation through the real Cargo workspace
+  claim, alongside the existing collision and lifecycle tests.
+- [x] Verify partial log-open failure closes the first stream and releases the
+  process owner without starting a child; retain existing gate cleanup controls.
+
+Local Linux source evidence: the Windows-focused cohort passes 24 cases with
+three existing platform skips; all ten Cargo lifecycle cases pass. Both new
+resource controls execute and pass. The pre-fix real FIFO claim reached its
+read and exceeded the eight-second observation bound without changing the FIFO.
+See `verification/windows-gate-resource-admission.json`. Full native Windows
+and resulting-release qualification remain open.
 
 **Native cleanup repair:** Candidate `707108a15` reaches the isolated live test's
 assertion result, then pytest session cleanup raises Windows error 1463 while
@@ -21565,6 +21643,33 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
 
 ### [ ] RELEASE-INTEGRATION-005 — Resolve the outstanding tracker backlog and publish 1.4.0
 
+- **Windows kernel-wait repair batch (landed; exact-main CI passed):** Main run
+  [46965714638](https://github.com/jordanhubbard/literate-ai/actions/runs/46965714638)
+  fails the watchdog fixture's final directory cleanup. Existing development
+  commit `8fb9b192e` fixes a related confirmed mechanism: after successful Job
+  Object termination, a redundant `Popen.kill()` can cache a CPython exit code
+  before the kernel process object signals, making the caller's later wait
+  return too early. Port the bounded early return to main's shipped process
+  helper, retain all missing/failed-job fallbacks and existing timeouts, and
+  exercise the counterexample plus an independent native root-handle signal
+  check and unchanged watchdog/descendant controls. Do not infer that this root
+  race explains every cleanup failure. Prefer the aligned supplied Windows
+  worker; retain raw failures and exact source identities. The broader local
+  release draft and every outstanding release goal remain separate and required.
+  The portable cohort passes 27 cases with four existing platform skips. On the
+  aligned supplied Windows worker, Python 3.12.10 passes all 19 watchdog and
+  exit-cache controls without skips, including the original cleanup case and the
+  independent zero-time root-handle signal assertion. Source hashes remain
+  unchanged before and after native execution. An initial PowerShell logging
+  interruption is retained separately from the completed native result. See
+  [scoped source/native evidence](../../verification/windows-kernel-wait-source-native.json).
+  PR #527 landed at `2ced372afff2273d6bd3c1ab00d7bd8df537d56f`;
+  exact resulting-main CI [46994622289](https://github.com/jordanhubbard/literate-ai/actions/runs/46994622289)
+  passes all 25 jobs, including all three Windows test shards and the Windows
+  lint/OpenSpec/wheel job. [Current-main reconciliation](../../verification/release14-current-main-reconciliation.json)
+  binds the dependency repair and full job inventory. No complete release or
+  historical-cleanup closure is claimed; PR #528 remains a separate proposal.
+
 - **Repaired bootstrap evidence admitted:** Independent non-author [admission](../../verification/bootstrap-successor-independent-admission.json)
   verifies the original source/wheel evidence-owner states and retained hashes,
   all 3,032 unique source outcomes, 202 macOS and 213 Linux installed controls,
@@ -21750,7 +21855,7 @@ feedback. Canonical curriculum and generated lifecycle admission remain open.
   All 1.4.0 readiness goals, issue/review closure, native qualification and release
   checks remain prerequisites through the release policy. Its own publication
   outcome is recorded after synchronization rather than required before publication.
-- **Next action in progress:** Observe exact resulting-main CI 42975999062 at `25bf15477` after PR411, while qualifying the reviewed policy CLI successor in PR415. Reconcile newly arrived native repair PR414 with accepted repair authority and the proposed ADR before acceptance; continue every remaining included 1.4 goal.
+- **Next action in progress:** Repair the website deployment under PAGES-DEPLOY-001, preserve the successful exact-main software CI at `2ced372af`, and reconcile the current contribution sweep. Fresh native/full release qualification and every remaining included 1.4 goal remain required.
 
 - **Priority:** P0
 - **Owner:** framework integration and release engineering; PROJECT Goals 1, 3, 4, 5 and 6
@@ -23817,6 +23922,7 @@ implementation, policy weakening, qualification or issue closure is recorded her
 - **Completion prerequisites:** none
 - **Release target:** 1.4.0
 - **Plan:** [1.4 release documentation and collateral refresh](1.4-release-collateral.md)
+- **Current-main link repair:** Extract the already-reviewed canonical GitHub link from PR #458 for the static existing-repository review. Its relative Markdown link is copied unchanged into the HTML site and breaks website CI. Verify the complete rendered site; keep all other final-candidate collateral work open.
 - **Next action:** On the final 1.4 candidate, finish the per-surface inventory and replace current 1.3.1 or AI Unprompted introductions, media and slides with reviewed 1.4 material before release preparation.
 - **Implementation:**
   - [x] Add the reusable release-project checklist gate and the 1.4 inventory covering release notes, root and user READMEs, getting-started and introduction pages, tutorials, video scripts and rendered media, captions, slides, speaker notes, download pages and linked collateral. Keep the generated-project release skill byte-identical to the framework catalog copy (#340).
@@ -24564,6 +24670,61 @@ implementation, policy weakening, qualification or issue closure is recorded her
 - **Evidence:**
   - [ ] Retain the real installed force-regeneration counterexample and unchanged verifier oracles; generated consumer uses the exact declared variable.
   - [ ] Pass focused collision, ambient-variable, phase/consumer scoping and stale-authority controls, complete source gates, independent non-author review before driver repin, and an actual corrected installed generated graph journey plus native/exact-head/main verification.
+
+
+### [x] RELEASE-MANIFEST-001 — Reconcile the landed optional contribution-manifest fix
+
+- **Priority:** P1
+- **Owner:** release policy parser and release contribution closure
+- **GitHub issue:** [#441](https://github.com/jordanhubbard/literate-ai/issues/441)
+- **Pull request:** [#442](https://github.com/jordanhubbard/literate-ai/pull/442)
+- **Release target:** 1.4.0
+- **Goal:** PROJECT.md Goal 1, reliable native repository delivery and release policy.
+- **Direction:** Accept omission or null for the optional roadmap goal manifest while preserving required milestone, unknown-key and safe relative-path checks. Reconcile the original review after the fix lands through integration.
+- **Conclusion:** Commit `d90d8704c` already incorporates the parser correction and the original four-case regression file on main. Preserve that implementation instead of merging the conflicting stale review or its old lifecycle pin. Prove the source/test match, run the maintained release-policy cohort and retain a portable reconciliation record before closing the issue/review. This does not upgrade downstream SDKs or complete release qualification.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [x] Integrate the optional-field parser and original regression coverage through `d90d8704c`.
+  - [x] Verify parser-symbol equivalence, unchanged original tests and current-main ancestry.
+  - [x] Run the maintained release-policy tests and retain the scoped evidence.
+  - **Evidence:** The parser class is source- and AST-identical to PR #442, and all four original regression methods are byte-identical. The maintained current-main release-policy cohort passes all 31 cases with no skips or failures. Commit `d90d8704c` is an ancestor of current `origin/main`. [Portable source and test reconciliation](../../verification/release-manifest-main-reconciliation.json) retains the exact source identities and scope. The extracted static link repair also passes complete site verification: 1,742 pages and 14,114 local links, no findings.
+- **Integration refresh:** Merge the reviewed PR #524 repair without rewriting either branch; preserve both parents' goal entries and all source-bound receipts. The merged tree passes all 31 release-policy cases and complete site verification; see `verification/release-fix-integration.json`. Fresh exact-head CI and resulting-main verification remain open.
+- **Next action:** Land this evidence record, then close superseded PR #442 and fixed issue #441 with the current-main implementation proof. Full release acceptance and downstream SDK upgrades remain separate.
+
+### [x] DOC-DEPENDENCIES-004 — Update documentation dependencies for December security advisories
+
+- **Priority:** P1
+- **Release target:** 1.4.0
+- **Owner:** documentation tooling
+- **Direction:** Keep the documentation dependency audit passing with patched packages for release 1.4.0.
+- **Conclusion:** Exact-head PR 524 CI reports GHSA-ghv9-86vm-4v8m in cross-spawn and GHSA-37g9-w4hg-h9qr in ws; patched compatible releases are available.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [x] Scope an OpenSpec cross-spawn override to 7.1.0 and refresh ws to 8.23.1 within its existing supported range; retain the dependency audit policy.
+- **Evidence:**
+  - [x] Fresh staged npm ci and audit report zero vulnerabilities; maintained documentation checks pass, rendering 181 diagrams across 1957 Markdown files, and all four strict OpenSpec items pass. Source identities and portable results: `verification/documentation-dependencies-december.json`.
+  - [x] PR #525 landed the repair at `4afcdd1bb`; exact review CI `46956055993` and resulting-main CI `46994622289` pass. The dependency files match the original qualified hashes; [source and terminal job evidence](../../verification/release14-current-main-reconciliation.json) records the bounded closure.
+
+### [ ] PAGES-DEPLOY-001 — Separate website build and deployment to preserve uploaded artifacts on retry
+
+- **Release target:** 1.4.0
+
+- **Priority:** P1
+- **Owner:** Conference documentation workflow
+- **Direction:** Restore the failing current-main documentation publication as part of 1.4 release readiness.
+- **Conclusion:** The artifact upload succeeds but immediate deploy lookup returns no match; retrying the combined job uploads duplicate named artifacts. Separate build/upload from dependent deployment so deploy-only retries preserve the one original artifact. Preserve all build and link gates, pinned actions, deployment permissions and environment protections.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [x] Separate build/upload and dependent deploy jobs; give Pages write and OIDC permissions only to deployment.
+- **Evidence:**
+  - [x] Workflow structure checks preserve every pinned action and gate, dependency order, concurrency and deployment environment. Local site verification passes 1,742 pages and 14,114 links with no findings; project validation and documentation review pass.
+  - [ ] Require fresh exact-head CI and a successful website deployment on the landed workflow before closure.
+
+PAGES-DEPLOY-001 retains failed website run `46994622286`: attempt 1 finalized artifact `15666127130` before an empty lookup; attempt 2 uploaded another artifact and failed on two matches. [Upstream report #451](https://github.com/actions/deploy-pages/issues/451) corroborates the lookup race and duplicate retry failure. Separating jobs permits deployment-only retry without re-upload; a fresh landed deployment remains required.
+
 
 ## 1.5 preparation
 

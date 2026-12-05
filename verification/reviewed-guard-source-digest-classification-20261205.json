@@ -40,7 +40,17 @@
     "qualified_head": "1f97adf0195fb74331cae8682cb1a1689df62809",
     "observed_live_main": "fb26382c4057d4b3789d7670b141c62fd3c8aae8",
     "three_way_conflicts": 8,
-    "working_branch_preserved": true
+    "working_branch_preserved": true,
+    "status": "conflicts-resolved-qualification-pending",
+    "release14_union_goals": 83,
+    "qualified_runtime_conflict_resolution": "byte-identical to qualified1f97adf0",
+    "dependency_resolution": {
+      "cross-spawn": "7.1.1",
+      "dompurify": "3.5.0",
+      "ws": "8.23.1"
+    },
+    "driver_pin": "retained current-main pin; not renewed for the composed source",
+    "documentation_marker": "retained current-main marker; no combined review attested"
   },
   "qualification_claimed": false
 }

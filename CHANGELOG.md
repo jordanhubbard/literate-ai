@@ -7,11 +7,43 @@
   list and later driver/runner checks.
 
 - Refresh documentation-tool dependency locks to cross-spawn 7.1.1, DOMPurify
-  3.5.0 and ws 8.23.0, retaining the complete audit without exceptions.
+  3.5.0 and ws 8.23.1, retaining the complete audit without exceptions.
 
 - Preserve the reviewed Cargo artifact-path runtime capture and cache-fixture
   discovery when composing the shared v1/v2 native-test preparer and streamed
   output custody.
+
+- Separate website artifact construction from deployment so failed deployments
+  can be retried without uploading duplicate Pages artifacts.
+
+- Windows process cleanup preserves the caller's kernel completion wait after
+  successful Job Object termination, while retaining failed-job fallbacks.
+
+- Release policy accepts an omitted optional contribution roadmap manifest,
+  including its serialized default, while retaining milestone and path checks.
+  The static delivery review links to the canonical current program on both
+  GitHub and the published documentation site.
+
+- Update documentation tooling to patched `cross-spawn` and `ws` releases while
+  retaining the dependency audit and existing Node.js version requirement.
+
+- Cargo workspace admission rejects nonregular key files without waiting for a
+  FIFO writer. The Windows gate closes an already-opened parent log stream if
+  opening its companion stream fails, while preserving owned-process cleanup.
+
+- Retained Cargo native tests follow validated compiler-reported artifact paths
+  across Cargo's intermediate layout changes, preserving runtime byte and
+  namespace custody, original target accounting and existing limits.
+  The native incremental-cache fixture likewise locates its actual library
+  while preserving byte and timestamp reuse/invalidation assertions.
+
+- Expose complete retained-project ZIP packaging through the public CLI using
+  the existing Standard admission and selected ZIP provider. Preserve original
+  authority, exact retained provenance and independent archive verification;
+  read-only intent and parsed receipts grant no package or release authority.
+  Public read-only plans avoid implicit host configuration and telemetry;
+  invalid current locks retain bounded typed CLI errors.
+  Installed native-project qualification remains open under issue #22.
 
 - Existing repositories default to a contained native adoption profile under
   `litai/`, preserving source, build tools, CI and custom instructions. Explicit

@@ -754,6 +754,11 @@ def _parser() -> JsonArgumentParser:
         "convert explicitly relocates source",
     )
     onboard_adopt.add_argument(
+        "--provider-delegate",
+        choices=("cursor",),
+        help="install one explicit discovery delegate; omitted by default",
+    )
+    onboard_adopt.add_argument(
         "--root-plan",
         metavar="SELECTION.json",
         help="review and apply explicit monorepo Component ownership and commands",
@@ -3441,7 +3446,12 @@ def main(
         and "test-receipt" in arguments
         and "promote-retained" in arguments
     )
-    deferred_retained_frontdoor = command in {"build", "test", "rebuild"}
+    deferred_retained_frontdoor = command in {
+        "build",
+        "test",
+        "rebuild",
+        "package.retained-project",
+    }
     scoped_retained_cargo = command == "project.retained-cargo"
     scoped_worker_health = command == "worker.health"
     scoped_agent_entrypoints = command == "project.agent-entrypoints"
