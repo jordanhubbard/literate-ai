@@ -1,0 +1,33 @@
+{
+  "schema": "literate-ai/validate-managed-environment-development@1",
+  "issue": 535,
+  "status": "passed-single-environment-and-complete-preflight-controls",
+  "previous_subject": "73d0112c2948dff4d9f808a0f42f70aedd9273c8",
+  "finding": "The first preflight composition let recursive Make derive a new managed-environment key when no session ID or explicit Python was configured.",
+  "baseline": {
+    "tests": 1,
+    "failures": 1,
+    "actual_distinct_environment_keys": 2
+  },
+  "repair": "Forward the outer LITAI_SESSION_KEY to the recursive Make invocation; explicit Python and managed modes keep the complete original gate list.",
+  "repaired": {
+    "test_methods": 4,
+    "failures": 0,
+    "complete_original_gate_list_unchanged": true,
+    "original_release_test_AST_unchanged": true,
+    "existing_serial_parallel_refusal_assertions_unchanged": true,
+    "distinct_managed_environment_keys": 1
+  },
+  "source": {
+    "Makefile": "6d9f1f733b00ec07b221a6f056dc8b316528a388b2e0fe8402c1cedb955cf571",
+    "tests/smoke/test_release_preflight.py": "c94e4a66f569ea2c6617bbd5e60d8be7cecf59eb55d3e7aafff935129d059894"
+  },
+  "private_evidence_SHA256": {
+    "validate-managed-key-baseline-20261205.stderr": "d0e3ef1d2b87ec46cfb4616605cd0a0e996cf8676f949087e0a8dd7994347858",
+    "validate-managed-key-repaired-20261205.stderr": "24a50096f71824941465557aa13c2e1673f3c5c2daabb995c1d52b253ecf9c8b"
+  },
+  "driver_identity_unchanged": "sha256:48d32a780c8dc7c995579159141a5af0202a30b4335006e258da717e50fccc76",
+  "full_CI": "pending on new candidate",
+  "native_qualified": false,
+  "release_qualified": false
+}

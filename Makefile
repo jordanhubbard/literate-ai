@@ -309,7 +309,7 @@ runner-review-record: python-version $(RUNTIME_PREREQUISITE) ## Re-pin the revie
 # Complete authority preflight before scheduling any costly gates, even under -j.
 # A separate Make invocation retains the later driver/runner drift checks.
 validate: driver-review runner-review documentation-review ## Preflight authority, then run every current repository gate.
-	+$(MAKE) repository-layout-check python-check lint format-check openspec-check documentation-check driver-review runner-review skills-check installed-e2e
+	+$(MAKE) LITAI_SESSION_KEY="$(LITAI_SESSION_KEY)" repository-layout-check python-check lint format-check openspec-check documentation-check driver-review runner-review skills-check installed-e2e
 
 release: python-version $(RUNTIME_PREREQUISITE) ## Check the exact plan in RELEASE_PLAN; publication remains an explicit litai release publish command.
 	PYTHONPATH=src $(RUN_PYTHON_COMMAND) -m literate_ai.cli release check "$(RELEASE_PLAN)" --project . --output "$(RELEASE_PREPARED)"
