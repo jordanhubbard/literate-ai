@@ -4,9 +4,9 @@
 
 - JavaScript generation guidance now requires an explicit grammar/package-context
   decision and nonexecuting valid/invalid carrier controls before syntax admission.
-  Guarded standalone and Rust/JavaScript builders now adopt these controls and
-  preserve owned package context; remaining generated-driver/npm callers and full
-  qualification remain open under #536.
+  Guarded standalone/Rust-JavaScript builders and the Standard npm lifecycle now
+  adopt these controls and preserve owned package context; generated-driver caller
+  integration and full qualification remain open under #536.
 
 - Documentation tooling: patch the two high-severity advisories detected during
   gate qualification with cross-spawn 7.1.1 and DOMPurify 3.5.0, preserving the
