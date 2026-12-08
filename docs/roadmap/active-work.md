@@ -24189,3 +24189,57 @@ The separate website build and publication also passed as recorded above. Origin
 failed runs, focused checker/setup failures, security findings and review
 corrections remain retained in #538. This completes the gate audit; unrelated
 native SDK, release, installation and product acceptance obligations remain open.
+
+### [ ] JAVASCRIPT-SYNTAX-001 — Bind JavaScript syntax admission to explicit grammar and package context
+
+- **GitHub issue:** [#536](https://github.com/jordanhubbard/literate-ai/issues/536)
+- **Priority:** P1
+- **Owner:** JavaScript portable application skill and maintained syntax-check callers; PROJECT Goals1/4/5
+- **Direction:** Resolve upstream GitHub issue536, exposed by Aviation640: ambiguous JavaScript filename checks can report success without proving intended grammar.
+- **Conclusion:** Require authoritative module grammar/package context and bounded nonexecuting valid/invalid controls; refuse unknown context or dishonest carriers. Preserve source/tool custody, normal build/test/smoke/acceptance and immutable historical evidence. Scope descendant pin updates separately.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [x] Update the owning skill with explicit artifact grammar, effective package context and selected-carrier control requirements.
+  - [ ] Audit maintained callers and bind corresponding checks without changing application module type or source-custody contracts.
+- **Evidence:**
+  - [ ] Qualify CommonJS and ESM valid/invalid nonexecuting controls, an always-success carrier, unchanged source/tool pins and bounded failures.
+  - [ ] Pass skill identity/template, focused regression and required review/lifecycle/CI/delivery; report unresolved callers and no descendant pin change.
+
+Current bounded candidate: skill1.4.13 and its byte-identical initialized copy
+replace ambiguous filename syntax guidance with explicit CommonJS/ESM context,
+nonexecuting opposite-grammar controls and a shared finite budget. Maintained
+reference-fixture controls distinguish actual parsing from target execution and
+reject a dishonest always-success carrier. These fixtures do not certify
+production caller adoption.
+
+The literal current-source audit identifies five maintained production routes
+still issuing filename-only Node checks: `adapters/builders/javascript.py`,
+`adapters/builders/rust_javascript.py`, `adapters/multi_entrypoint_build.py`, the
+generated command in `adapters/standard_project.py`, and the npm path in
+`adapters/lifecycle/standard_local.py` (all beneath `src/literate_ai/`). Their
+module/package-context and shared process/custody integration remain unchecked;
+the current patch does not describe them as qualified. The validation-pipeline
+reference is a docstring, and CLI format/migration `--check` flags are not Node
+syntax calls. This literal inventory is not a proof about dynamically composed,
+external/private, generated or immutable historical callers. Preserve those
+unknowns and the original downstream Node22 result. No descendant Standard pin,
+historical promotion record, global tool or installed runtime is changed.
+
+Focused evidence: the repository-managed `make python-check` selection
+`test_javascript_generation_self_check.py` passes all seven methods on native
+Node26.8.1, including the two explicit grammars, opposite-grammar controls, invalid
+JSX and dishonest-carrier witness. Ruff formatting/lint and the manually requested
+`make skills-check` pass for canonical/initialized skill copies. These are selected
+fixture and static skill results, not production caller/native-matrix or full
+lifecycle acceptance. The initial ambient-Ruff command-not-found127 is retained
+as missing setup; repository-managed session prerequisites then passed unchanged.
+
+Verification reconciliation: an ambient installed CLI reports two failures,
+`authority` and `receipt`, both from its obsolete mandatory narrative-marker
+expectation. The candidate-managed CLI instead passes structural authority with
+the narrative marker advisory and reports only genuine `project.test_receipt_stale`.
+The owner-approved gate simplification is preserved; no marker, gate policy or
+receipt is rewritten. Selected seven-test evidence does not renew the configured
+full project receipt. Broader regression, current receipt, independent review,
+CI/delivery and the five production caller integrations remain open.

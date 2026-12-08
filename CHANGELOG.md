@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- JavaScript generation guidance now requires an explicit grammar/package-context
+  decision and nonexecuting valid/invalid carrier controls before syntax admission.
+  Corresponding maintained filename-check caller adoption remains open under #536.
+
 - Documentation tooling: patch the two high-severity advisories detected during
   gate qualification with cross-spawn 7.1.1 and DOMPurify 3.5.0, preserving the
   dependency-audit gate and existing platform metadata.
