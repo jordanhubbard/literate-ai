@@ -54,7 +54,7 @@
     "implementation_identity": {
       "schema": "urn:literate-ai:schema:v1:content-identity",
       "algorithm": "sha256",
-      "digest": "e7bbb143649079efdf3b35ed9ca232db63ada40275e40b492dbd24d48dc16984"
+      "digest": "bd6ed04173a1303986ebf899c5ab30374241958fc288d7d61703f8e5bc0107a7"
     },
     "argv": [
       "{python}",
