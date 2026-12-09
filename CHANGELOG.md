@@ -13,6 +13,11 @@
   in private invocation state, preserving authentication, selected models and
   finite file limits (#365).
 
+- Fresh single-node Rust libraries can replace a candidate after an exact native
+  public-result rejection within the existing three-candidate budget. Private
+  oracle content stays out of feedback, custody drift remains terminal, and final
+  packaged acceptance still runs (#405).
+
 - Documentation tooling: patch the two high-severity advisories detected during
   gate qualification with cross-spawn 7.1.1 and DOMPurify 3.5.0, preserving the
   dependency-audit gate and existing platform metadata.
