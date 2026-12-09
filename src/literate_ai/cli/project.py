@@ -106,8 +106,6 @@ from literate_ai.application.project_update_work_items import (
 from literate_ai.application.project_updates import ProjectUpdateService
 from literate_ai.application.repository_lineage import resolve_repository_lineage
 from literate_ai.application.repository_parent_follow import (
-    is_exact_git_object_id,
-    next_release_line,
     parent_selector_kind,
 )
 from literate_ai.contracts import (
@@ -475,12 +473,64 @@ def init_project_from_args(args) -> dict[str, Any]:
     }
 
 
-def validate_project_from_args(args) -> dict[str, Any]:
+def composed_documentation_runner(purpose_argument: str | None):
+    """The ADR 0081 composed runner for this operation, or ``None`` (canonical).
+
+    The operation purpose is resolved, reconciled with the environment nested
+    calls inherit, and propagated BEFORE any validation; only the reconciled
+    value decides. ``release-fresh`` from any source (argument, environment,
+    CI) is canonical, and so is every purpose while no composition profile is
+    reviewed (``REVIEWED_COMPOSITION_PROFILES`` is empty). The runner is
+    created at route entry, so its ONE deadline covers every composed phase.
+    """
+
+    from literate_ai.adapters.documentation_authority_run import (
+        configured_composition_profile,
+        production_composed_runner,
+    )
+    from literate_ai.adapters.documentation_composition import (
+        documentation_review_route,
+    )
+    from literate_ai.operation_purpose import (
+        OperationPurposeError,
+        propagate_operation_purpose,
+        resolve_operation_purpose,
+    )
+
     try:
+        purpose = resolve_operation_purpose(purpose_argument)
+        purpose = propagate_operation_purpose(purpose)
+    except OperationPurposeError as exc:
+        raise CliFailure("project.operation_purpose_invalid", str(exc)) from exc
+    route = documentation_review_route(
+        purpose, profile_hint=configured_composition_profile
+    )
+    return production_composed_runner() if route.composed else None
+
+
+def validate_project_from_args(args) -> dict[str, Any]:
+    """``litai project validate``: the Standard lifecycle's validation command.
+
+    TEST-CACHE-001 row 3 adoption: its documentation semantic checks (roadmap
+    and documentation graph, about 2 s of every validation) take the same
+    reviewed composed route as ``documentation-review`` (ADR 0081), under the
+    same purpose and profile rules, and are canonical otherwise. A composed
+    FAIL is the verdict; a composed Unknown refuses; nothing else changes.
+    """
+
+    composed = composed_documentation_runner(getattr(args, "purpose", None))
+    try:
+        if composed is None:
+            return validate_project(
+                Path(args.path),
+                require_authority_review=True,
+                synchronize_source_intelligence=False,
+            )
         return validate_project(
             Path(args.path),
-            require_authority_review=False,
+            require_authority_review=True,
             synchronize_source_intelligence=False,
+            composed=composed,
         )
     except ProjectValidationError as exc:
         raise CliFailure(exc.code, exc.message) from exc
@@ -540,44 +590,18 @@ def _parent_selector_reports(lineage) -> list[dict[str, object]]:
 def _requested_follow_revision(
     args, parent, provider: GitRepositorySnapshotProvider
 ) -> str:
-    follow_ref = getattr(args, "follow_ref", None)
-    unpin = bool(getattr(args, "unpin", False))
-    allow_major = bool(getattr(args, "allow_major", False))
-    selected = sum(bool(item) for item in (follow_ref, unpin, allow_major))
-    if selected == 0:
-        return parent.requested_revision
-    if selected > 1:
-        raise CliFailure(
-            "cli.usage",
-            "use only one of --follow-ref, --unpin, or --allow-major",
+    from literate_ai.adapters.repository_updates import requested_follow_revision
+
+    try:
+        return requested_follow_revision(
+            parent,
+            provider,
+            follow_ref=getattr(args, "follow_ref", None),
+            unpin=bool(getattr(args, "unpin", False)),
+            allow_major=bool(getattr(args, "allow_major", False)),
         )
-    if unpin:
-        if not is_exact_git_object_id(parent.requested_revision):
-            raise CliFailure(
-                "repository_update.parent_not_pinned",
-                "parent requested_revision is already a moving selector; "
-                "use --follow-ref to change it",
-            )
-        return "HEAD"
-    if follow_ref:
-        try:
-            return RepositoryParentReference(
-                parent.repository_url, str(follow_ref)
-            ).requested_revision
-        except ValueError as exc:
-            raise CliFailure(
-                "repository_lineage.source_invalid",
-                "follow-ref is not a safe Git revision selector",
-            ) from exc
-    heads = provider.list_remote_heads(parent.repository_url)
-    chosen = next_release_line(parent.requested_revision, heads)
-    if chosen is None:
-        raise CliFailure(
-            "repository_update.no_newer_release_line",
-            "no newer release/X.Y.x line is available; already at the moving tip "
-            "or no release branches were advertised",
-        )
-    return chosen
+    except RepositoryUpdateError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
 
 
 def _attach_update_conflict_evidence(
@@ -609,13 +633,22 @@ def _attach_update_conflict_evidence(
         raise CliFailure(exc.code, exc.message) from exc
 
 
-def _update_native_project(args, project) -> dict[str, Any]:
-    """Use the ordinary three-way update owner for the minimal native profile."""
-    from literate_ai.adapters.lifecycle_lock import project_lifecycle_lock
+def _update_contained_root_project(args, project) -> dict[str, Any]:
+    """Update contained root templates through the ordinary three-way owner."""
+    from literate_ai.adapters.lifecycle_lock import (
+        borrow_project_lifecycle_lock,
+        current_lifecycle_owner,
+        project_lifecycle_lock,
+        project_lifecycle_lock_path,
+    )
     from literate_ai.adapters.project_initialization import INITIALIZATION_BASELINE_FILE
-    from literate_ai.adapters.project_update_apply import apply_project_update
+    from literate_ai.adapters.project_update_apply import (
+        _require_native_update_git_boundary,
+        _selected_update_paths,
+        apply_project_update,
+    )
     from literate_ai.adapters.project_updates import _read_contract
-    from literate_ai.adapters.update_merge import load_resolutions
+    from literate_ai.adapters.update_merge import CHECKPOINT, load_resolutions
     from literate_ai.contracts import ProjectInitializationBaseline, canonical_identity
     from literate_ai.projects import ProjectConfigurationStore
 
@@ -625,29 +658,46 @@ def _update_native_project(args, project) -> dict[str, Any]:
         "record_work_items",
         "review_conflicts",
         "follow",
+        "follow_ref",
+        "unpin",
         "allow_minor",
         "allow_major",
     )
     if any(getattr(args, name, None) for name in unsupported):
         raise CliFailure(
             "project.native_update_options",
-            "Native template updates do not change parent selectors "
+            "Contained template updates do not change parent selectors "
             "or create generation work",
         )
     try:
         baseline = _read_contract(
             project.root, INITIALIZATION_BASELINE_FILE, ProjectInitializationBaseline
         )
-        if baseline.profile != "native":
-            raise ProjectUpdateError(
-                "project.native_profile_required",
-                "Contained root updates require the native bootstrap profile",
-            )
         adapter = FilesystemProjectUpdateAdapter()
         plan = adapter.plan(project.root)
+        apply = bool(getattr(args, "apply", False))
+        adopt_added = bool(getattr(args, "adopt_added", False))
+        resolutions = (
+            load_resolutions(getattr(args, "resolutions", None), plan.files)
+            if apply
+            else {}
+        )
+        lifecycle_path = project_lifecycle_lock_path(project.root)
+        paths = (
+            *_selected_update_paths(
+                plan, adopt_added=adopt_added, resolutions=resolutions
+            ),
+            project.framework_root / CHECKPOINT,
+            lifecycle_path,
+        )
+        _require_native_update_git_boundary(project.root, paths)
         identity = canonical_identity(plan.to_dict()).uri
         value: dict[str, Any] = {
-            "schema": "literate-ai/native-project-update@1",
+            "schema": (
+                "literate-ai/native-project-update@1"
+                if baseline.profile == "native"
+                else "literate-ai/initialized-project-update@1"
+            ),
             "mode": "read-only-plan",
             "framework": plan.to_dict(),
             "plan_identity": identity,
@@ -655,37 +705,419 @@ def _update_native_project(args, project) -> dict[str, Any]:
             "source_moved": False,
             "authority_review_required": False,
         }
-        if not getattr(args, "apply", False):
+        if not apply:
             return value
-        resolutions = load_resolutions(getattr(args, "resolutions", None), plan.files)
-        with (
-            ProjectConfigurationStore.layout_lock(project.root),
-            project_lifecycle_lock(project.root, operation="native-update"),
-        ):
-            current = adapter.plan(project.root)
-            if canonical_identity(current.to_dict()).uri != identity:
-                raise ProjectUpdateError(
-                    "project.update_plan_changed",
-                    "Native update inputs changed before apply",
-                )
-            applied = apply_project_update(
-                plan,
-                project.root,
-                adopt_added=bool(getattr(args, "adopt_added", False)),
-                resolutions=resolutions,
-                validator=lambda root: FilesystemProjectValidationAdapter().validate(
-                    root,
-                    require_authority_review=False,
-                    include_test_receipt=False,
-                ),
+
+        def require_lock_path(path):
+            _require_native_update_git_boundary(project.root, (path,))
+
+        with ProjectConfigurationStore.layout_lock(project.root):
+            _require_native_update_git_boundary(project.root, paths)
+            operation = (
+                "native-update" if baseline.profile == "native" else "framework-update"
             )
+            # S7: inside an UPDATE envelope the composer already holds L2;
+            # nested owners borrow it instead of a second OS acquisition.
+            lifecycle = (
+                borrow_project_lifecycle_lock(project.root, operation=operation)
+                if current_lifecycle_owner(project.root) is not None
+                else project_lifecycle_lock(
+                    project.root,
+                    operation=operation,
+                    require_path=require_lock_path,
+                    layout_locked=True,
+                )
+            )
+            with lifecycle:
+                current = adapter.plan(project.root)
+                if canonical_identity(current.to_dict()).uri != identity:
+                    raise ProjectUpdateError(
+                        "project.update_plan_changed",
+                        "Contained update inputs changed before apply",
+                    )
+                applied = apply_project_update(
+                    plan,
+                    project.root,
+                    adopt_added=adopt_added,
+                    resolutions=resolutions,
+                    native_lock=lifecycle_path,
+                    validator=lambda root: (
+                        FilesystemProjectValidationAdapter().validate(
+                            root,
+                            require_authority_review=False,
+                            include_test_receipt=False,
+                        )
+                    ),
+                )
         value.update(
             mode="applied",
             application=applied.to_dict(),
-            authority_review_required=False,
+            authority_review_required=bool(applied.applied or applied.adopted),
         )
         return value
     except ProjectUpdateError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+
+
+_LAYOUT_FLAGS = (
+    "acknowledge",
+    "expect_plan",
+    "recover",
+    "declare_application",
+    "rewrite_reference",
+    "provenance_time",
+)
+
+
+# Content flags the combined layout plan does NOT bind (refused, typed).
+_LAYOUT_UNBOUND_CONTENT_FLAGS = (
+    ("follow", "--follow"),
+    ("allow_minor", "--allow-minor"),
+    ("review_conflicts", "--review-conflicts"),
+)
+
+
+def _layout_apply_command(args, root, identity: str, stamp: str | None) -> str:
+    """The exact acknowledged apply invocation for a reviewed layout plan:
+    every bound decision and content choice repeated, the identity and, when
+    the plan binds one, the reviewed provenance instant."""
+    import shlex
+
+    # The DISCOVERED project root, so the command is the same from any
+    # directory the plan was requested from.
+    words = ["litai", "update", str(root)]
+    for flag, name in (
+        ("--rewrite-reference", "rewrite_reference"),
+        ("--declare-application", "declare_application"),
+        ("--take-upstream", "take_upstream"),
+        ("--keep-local", "keep_local"),
+    ):
+        for value in getattr(args, name, None) or ():
+            words += [flag, str(value)]
+    # The reviewed resolutions coordinate is resolved against THIS
+    # invocation's working directory, so the command reads the same file
+    # from the root, a subdirectory or another shell.
+    if getattr(args, "resolutions", None):
+        words += ["--resolutions", os.path.abspath(str(args.resolutions))]
+    if getattr(args, "follow_ref", None):
+        words += ["--follow-ref", str(args.follow_ref)]
+    for flag, name in (
+        ("--adopt-added", "adopt_added"),
+        ("--unpin", "unpin"),
+        ("--allow-major", "allow_major"),
+        ("--record-work-items", "record_work_items"),
+    ):
+        if getattr(args, name, False):
+            words.append(flag)
+    # The queue is bound only with --record-work-items (project-relative).
+    if getattr(args, "record_work_items", False) and getattr(args, "queue", None):
+        words += ["--queue", str(args.queue)]
+    # Explicit fetch deadlines: leaving one out would select the framework
+    # default on the separate apply invocation.
+    for flag, name in (
+        ("--repository-fetch-total-seconds", "repository_fetch_total_seconds"),
+        (
+            "--repository-fetch-no-progress-seconds",
+            "repository_fetch_no_progress_seconds",
+        ),
+        ("--repository-fetch-connect-seconds", "repository_fetch_connect_seconds"),
+    ):
+        if getattr(args, name, None) is not None:
+            words += [flag, str(getattr(args, name))]
+    words += ["--apply", "--acknowledge", "--expect-plan", identity]
+    if stamp is not None:
+        words += ["--provenance-time", stamp]
+    return shlex.join(words)
+
+
+# int19 (F-1): operator guidance for an envelope-less owner chain whose
+# journals carry no owner-issued custody witness. It states the found state,
+# that it is not recoverable automatically and that the refusal came before
+# any recovery/compensation payload write (the public recover still takes the
+# standard layout/lifecycle coordination). It is NOT a supported resolution
+# and does not narrow, defer or amend any recovery contract.
+_LEGACY_LADDER_LIMIT = 4096
+
+
+def _legacy_ladder_guidance(legacy) -> str:
+    if not legacy:
+        return ""
+    found = "; ".join(
+        f"{row.get('owner')} {row.get('kind')} journal {row.get('journal')} "
+        f"(schema {row.get(str(row.get('kind')) + '_schema')})"
+        for row in legacy
+    )
+    return (
+        ". Found owner journals left without an update envelope by an "
+        "unreleased Literate AI 1.4 development build, without owner-issued "
+        f"custody witnesses: {found}. litai update cannot prove custody of "
+        "these journals, so this state is not recoverable automatically in "
+        "this release. Nothing was recovered or compensated: the refusal "
+        "came before any owner journal, placed file or source was written, "
+        "moved or removed. Keep litai/.literate/ unchanged as evidence and "
+        "report this state to the Literate AI maintainers"
+    )
+
+
+def _layout_failure(exc) -> CliFailure:
+    """A layout refusal as a CLI failure; an envelope-less refusal that
+    classified unwitnessed journals gains the operator guidance (int19)."""
+    legacy = getattr(exc, "legacy", None)
+    if not legacy:
+        return CliFailure(exc.code, exc.message)
+    return CliFailure(
+        exc.code,
+        exc.message + _legacy_ladder_guidance(legacy),
+        message_limit=_LEGACY_LADDER_LIMIT,
+    )
+
+
+def _update_layout_stage(args) -> dict[str, Any] | None:
+    """Run the layout stage first (PROJECT-LAYOUT-001 §5.1, §6).
+
+    Not-derived, native and contained projects return None and keep today's
+    update behaviour. Legacy and partial projects get the combined
+    owner-planned layout plan, applied only as one acknowledged envelope;
+    recovery-required projects resume through ``--recover``.
+    """
+    from literate_ai.adapters import project_layout_update as composer
+    from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+    decisions = {
+        key: tuple(getattr(args, key, None) or ())
+        for key in ("rewrite_reference", "declare_application")
+    }
+    decisions = {key: value for key, value in decisions.items() if value}
+    expected = getattr(args, "expect_plan", None)
+
+    def content():
+        # Only a legacy/partial combined plan binds the content choices; other
+        # states keep today's content-update contract (read lazily).
+        try:
+            return composer.content_decisions(
+                take_upstream=tuple(getattr(args, "take_upstream", None) or ()),
+                keep_local=tuple(getattr(args, "keep_local", None) or ()),
+                resolutions=getattr(args, "resolutions", None),
+                adopt_added=getattr(args, "adopt_added", False),
+                unpin=getattr(args, "unpin", False),
+                follow_ref=getattr(args, "follow_ref", None),
+                allow_major=getattr(args, "allow_major", False),
+                record_work_items=getattr(args, "record_work_items", False),
+                queue=getattr(args, "queue", None),
+            )
+        except OSError as exc:
+            raise CliFailure(
+                "repository_update.resolutions_unreadable", str(exc)
+            ) from exc
+
+    try:
+        state = composer.detect_layout_state(
+            Path(args.path), declared=decisions.get("declare_application", ())
+        )
+    except ProjectLayoutPlanError as exc:
+        if exc.code == "project.layout.project_missing":
+            return None
+        raise CliFailure(exc.code, exc.message) from exc
+    except ProjectError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+    try:
+        if getattr(args, "recover", False):
+            if not getattr(args, "acknowledge", False) or not expected:
+                raise CliFailure(
+                    "project.layout.acknowledgement_required",
+                    "--recover requires --acknowledge and --expect-plan",
+                )
+            return composer.recover_update_layout(state.root, expected)
+        if state.state in {composer.NOT_DERIVED, composer.NATIVE, composer.CONTAINED}:
+            declared = set(decisions.get("declare_application", ()))
+            if declared and state.state != composer.NOT_DERIVED:
+                # Declaring an UNDECIDED root member application-owned is the
+                # only layout decision a contained project accepts (§5.5).
+                if declared - set(composer.undecided_root_members(state.root)):
+                    raise CliFailure(
+                        "project.layout.decision_not_applicable",
+                        "a decision names a path that is not a listed blocker",
+                    )
+            elif declared:
+                raise CliFailure(
+                    "project.layout.decision_not_applicable",
+                    "layout decisions apply only to a derived project",
+                )
+            if any(
+                getattr(args, name, None)
+                for name in _LAYOUT_FLAGS
+                if name != "declare_application"
+            ):
+                raise CliFailure(
+                    "project.layout.decision_not_applicable",
+                    "layout decisions and acknowledgement apply only to a project "
+                    "that still needs containment",
+                )
+            return None
+        if state.state == composer.BLOCKED:
+            detail = (
+                " (undecided: " + ", ".join(state.unknown) + "; review and use "
+                "--declare-application PATH for application-owned members)"
+                if state.unknown
+                else ""
+            )
+            if state.legacy:
+                raise CliFailure(
+                    state.reasons[0],
+                    "the project layout is blocked"
+                    + _legacy_ladder_guidance(state.legacy),
+                    message_limit=_LEGACY_LADDER_LIMIT,
+                )
+            raise CliFailure(
+                state.reasons[0] if state.reasons else "project.layout.blocked",
+                "the project layout is blocked; resolve the reported state first"
+                + detail,
+            )
+        if state.state == composer.RECOVERY_REQUIRED:
+            value = {
+                "schema": composer.UPDATE_SCHEMA,
+                "mode": "recovery-required",
+                "layout": state.to_dict(),
+                "writes": False,
+                "exit_status": 1,
+            }
+            if state.update_plan_identity is not None:
+                # The retained envelope's, or the canonical owner-recovery
+                # plan's (§7.3), identity: never a placeholder.
+                value["recover"] = (
+                    "litai update --recover --acknowledge --expect-plan "
+                    + state.update_plan_identity
+                )
+            else:
+                value["recover_unavailable"] = {
+                    "code": "project.layout.recovery_unavailable",
+                    "reason": (
+                        "no retained update envelope or canonical owner-recovery "
+                        "plan binds this state; resolve the reported state first"
+                    ),
+                }
+            return value
+        from literate_ai.adapters.project_layout_content_step import content_inputs
+
+        # Every content flag is either bound into the ONE plan identity
+        # (``content_decisions``) or refused here, typed, before planning:
+        # never silently ignored. TEMPORARY: --review-conflicts (advisory,
+        # non-deterministic proposals that must never gain write authority;
+        # only the reviewed mechanical resolution bytes are bound) is not yet
+        # attached to the combined plan's conflict evidence. ``follow`` and
+        # ``allow_minor`` are legacy attributes, not registered public flags.
+        unbound = [
+            flag
+            for name, flag in _LAYOUT_UNBOUND_CONTENT_FLAGS
+            if getattr(args, name, None)
+        ]
+        if unbound:
+            raise CliFailure(
+                "project.layout.update_option_unsupported",
+                "a project that still needs containment does not accept "
+                + ", ".join(unbound)
+                + ": the combined containment update does not bind it yet",
+            )
+        choices = content()
+        resolutions = getattr(args, "resolutions", None)
+        try:
+            # The content owner joins the bound choices with the exact reviewed
+            # resolution bytes (its digest must equal the bound choice).
+            raw = None if resolutions is None else Path(resolutions).read_bytes()
+        except OSError as exc:
+            raise CliFailure(
+                "repository_update.resolutions_unreadable", str(exc)
+            ) from exc
+        # The repository fetch provider (its deadline policy) for the
+        # composite content of a project with parents; it fetches only parent
+        # snapshots whose identities the plans bind.
+        provider = _repository_fetch_provider(args)
+        # ONE import provenance instant per invocation (bound in the plan
+        # identity through the content owner's provenance row): the reviewed
+        # plan's instant when the operator repeats it, else now.
+        stamp = getattr(args, "provenance_time", None)
+        if stamp is None:
+            from datetime import UTC, datetime
+
+            stamp = datetime.now(UTC).isoformat()
+        with content_inputs(choices, raw, provider=provider, provenance_time=stamp):
+            plan = composer.plan_update_layout(
+                state.root, decisions, state=state, content=choices
+            )
+        for key, paths in decisions.items():
+            # A decision flag must name a listed blocker (cli precedent).
+            listed = {row.get("path") for row in plan["blockers"]}
+            if key == "rewrite_reference":
+                # Reference edits are the METADATA owner's rows (kind "edit",
+                # proof D); every owner's rows keep their own schema (content
+                # rows carry no kind), so only that owner's are read here.
+                listed |= {
+                    effect["path"]
+                    for row in plan["steps"]
+                    if row["owner"] == "metadata"
+                    for effect in row["effects"]
+                    if effect["kind"] == "edit"
+                }
+            if set(paths) - listed:
+                raise CliFailure(
+                    "project.layout.decision_not_applicable",
+                    "a decision names a path that is not a listed blocker",
+                )
+        value = {
+            "schema": composer.UPDATE_SCHEMA,
+            "mode": "read-only-plan",
+            "layout": plan,
+            "update_plan_identity": plan["update_plan_identity"],
+            "applicable": plan["applicable"],
+            "writes": False,
+            "exit_status": 0 if plan["applicable"] else 1,
+        }
+        binds_instant = any(
+            effect.get("proof") == "provenance"
+            for row in plan["steps"]
+            if row["owner"] == "content"
+            for effect in row["effects"]
+        )
+        if binds_instant:
+            # The plan binds this instant; apply must repeat it exactly.
+            value["provenance_time"] = stamp
+        value["apply_command"] = _layout_apply_command(
+            args,
+            state.root,
+            plan["update_plan_identity"],
+            stamp if binds_instant else None,
+        )
+        if not getattr(args, "apply", False):
+            return value
+        if not getattr(args, "acknowledge", False) or not expected:
+            raise CliFailure(
+                "project.layout.acknowledgement_required",
+                "containing the project requires --acknowledge and --expect-plan",
+            )
+        if binds_instant and getattr(args, "provenance_time", None) is None:
+            # Never a silent stale loop: a plan that binds a provenance
+            # instant cannot be reproduced without the reviewed one.
+            raise CliFailure(
+                "project.layout.provenance_time_required",
+                "this plan binds an import provenance instant; repeat the reviewed "
+                "plan's provenance_time with --provenance-time (the reviewed plan "
+                "output shows it and its apply_command)",
+            )
+        if binds_instant and plan["update_plan_identity"] != expected:
+            raise CliFailure(
+                "project.layout.plan_stale",
+                f"with --provenance-time {stamp} the plan identity is "
+                f"{plan['update_plan_identity']}, not the reviewed {expected}: the "
+                "instant differs from the reviewed plan's provenance_time, or the "
+                "inputs changed after review; plan again",
+            )
+        with content_inputs(choices, raw, provider=provider, provenance_time=stamp):
+            return composer.apply_update_layout(
+                state.root, expected, decisions, content=choices
+            )
+    except ProjectLayoutPlanError as exc:
+        raise _layout_failure(exc) from exc
+    except ProjectError as exc:
         raise CliFailure(exc.code, exc.message) from exc
 
 
@@ -699,6 +1131,12 @@ def update_project_from_args(args) -> dict[str, Any]:
 
     take_upstream = frozenset(getattr(args, "take_upstream", ()) or ())
     keep_local = frozenset(getattr(args, "keep_local", ()) or ())
+    # Legacy/partial projects get ONE combined plan that binds these content
+    # choices into its update_plan_identity (reviewed before apply), so the
+    # layout stage runs first; every other state keeps today's contract.
+    layout = _update_layout_stage(args)
+    if layout is not None:
+        return layout
     if (
         take_upstream or keep_local or getattr(args, "resolutions", None)
     ) and not getattr(args, "apply", False):
@@ -708,6 +1146,12 @@ def update_project_from_args(args) -> dict[str, Any]:
             "transaction decisions "
             "and require --apply",
         )
+    return _update_project(args, take_upstream, keep_local)
+
+
+def _update_project(args, take_upstream, keep_local) -> dict[str, Any]:
+    from literate_ai.adapters.repository_updates import composite_protected_paths
+
     try:
         project = discover_project(Path(args.path))
         if project is None:
@@ -721,7 +1165,7 @@ def update_project_from_args(args) -> dict[str, Any]:
     except RepositoryLineageStoreError as exc:
         raise CliFailure(exc.code, exc.message) from exc
     if project.definition.framework_directory == "litai" and not selection.parents:
-        return _update_native_project(args, project)
+        return _update_contained_root_project(args, project)
     if not selection.parents:
         provider = _repository_fetch_provider(args)
         return {
@@ -797,50 +1241,13 @@ def update_project_from_args(args) -> dict[str, Any]:
             )
         else:
             lineage_update = repository_updates.plan(Path(args.path))
-        conflict_paths = frozenset(
-            item.path
-            for item in lineage_update.contract.files
-            if item.classification is ProjectUpdateClassification.CONFLICT
-        )
-        invalid_take_upstream = tuple(sorted(take_upstream - conflict_paths))
-        if invalid_take_upstream:
-            raise RepositoryUpdateError(
-                "repository_update.take_upstream_not_conflict",
-                "take-upstream paths must be planned inherited-catalog conflicts: "
-                + ", ".join(invalid_take_upstream),
-            )
-        removable_paths = frozenset(
-            item.path
-            for item in lineage_update.contract.files
-            if item.classification is ProjectUpdateClassification.UPSTREAM_ONLY
-            and item.upstream_identity is None
-        )
-        invalid_keep_local = tuple(sorted(keep_local - removable_paths))
-        if invalid_keep_local:
-            raise RepositoryUpdateError(
-                "repository_update.keep_local_not_removal",
-                "keep-local paths must be planned inherited-catalog removals: "
-                + ", ".join(invalid_keep_local),
-            )
-        protected_paths = frozenset(
-            item.path
-            for item in lineage_update.contract.files
-            if (
-                (
-                    item.classification
-                    in {
-                        ProjectUpdateClassification.LOCAL_ONLY,
-                        ProjectUpdateClassification.CONFLICT,
-                        ProjectUpdateClassification.PRESERVED_DYNAMIC,
-                    }
-                    and item.path not in take_upstream
-                )
-                or (
-                    item.classification is ProjectUpdateClassification.UPSTREAM_ADDED
-                    and not getattr(args, "adopt_added", False)
-                )
-                or item.path in keep_local
-            )
+        # The ONE take-upstream / keep-local validation and protected-path
+        # derivation, shared with the layout content owner (predecessor mode).
+        protected_paths = composite_protected_paths(
+            lineage_update.contract.files,
+            take_upstream=take_upstream,
+            keep_local=keep_local,
+            adopt_added=getattr(args, "adopt_added", False),
         )
         report_progress("Classifying framework templates")
         # Resolve reviewed text choices before projecting the one complete
@@ -1045,7 +1452,7 @@ def update_project_from_args(args) -> dict[str, Any]:
     if recorded.recorded:
         # The queue is a declared document, so appending to it invalidates the review
         # marker by design. Say so here rather than let the next gate surprise anyone.
-        value["work_items_recorded"]["authority_review_required"] = False
+        value["work_items_recorded"]["authority_review_required"] = True
     return value
 
 
@@ -1062,6 +1469,33 @@ def reparent_project_from_args(args) -> dict[str, Any]:
             )
         except GitRepositoryLineageError as exc:
             raise CliFailure(exc.code, exc.message) from exc
+    from literate_ai.adapters import project_layout_update as composer
+    from literate_ai.adapters.project_layout_planning import ProjectLayoutPlanError
+
+    try:
+        layout = composer.detect_layout_state(Path(args.project))
+    except ProjectLayoutPlanError as exc:
+        # Only "no project here" falls through to the adapter's own typed
+        # not-found refusal; every other layout failure is preserved.
+        if exc.code != "project.layout.project_missing":
+            raise CliFailure(exc.code, exc.message) from exc
+        layout = None
+    except ProjectError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+    if layout is not None and layout.state == composer.BLOCKED:
+        raise CliFailure(
+            layout.reasons[0] if layout.reasons else "project.layout.blocked",
+            "the project layout is blocked; resolve it before reparenting",
+        )
+    if layout is not None and layout.state in {
+        composer.LEGACY,
+        composer.PARTIAL,
+        composer.RECOVERY_REQUIRED,
+    }:
+        raise CliFailure(
+            "project.layout.update_required",
+            "contain this project with litai update before reparenting it",
+        )
     provider = _repository_fetch_provider(args)
     adapter = FilesystemRepositoryReparentAdapter(
         resolver=lambda selection: resolve_repository_lineage(selection, provider)
@@ -1124,6 +1558,194 @@ def project_source_intelligence_from_args(args) -> dict[str, Any]:
         raise CliFailure(exc.code, exc.message) from exc
 
 
+def project_layout_from_args(args) -> dict[str, Any]:
+    """Dispatch read-only inspection and explicitly acknowledged placement."""
+    from literate_ai.adapters.project_layout_migration import (
+        apply_legacy_layout_migration,
+        plan_legacy_layout_migration,
+        recover_legacy_layout_migration,
+    )
+    from literate_ai.adapters.project_layout_planning import (
+        ProjectLayoutPlanError,
+        plan_project_layout,
+    )
+
+    try:
+        project = Path(args.project)
+        if args.layout_command in {"renew", "finalize"}:
+            framework_scope = bool(getattr(args, "place_framework_authority", False))
+            catalog_scope = bool(getattr(args, "place_imported_catalogs", False))
+            if framework_scope == catalog_scope or any(
+                getattr(args, name, False)
+                for name in (
+                    "rewrite_reference",
+                    "place_forward_skills",
+                    "place_release_policy",
+                )
+            ):
+                raise ProjectLayoutPlanError(
+                    "framework_scope_conflict",
+                    "select exactly one original Component placement scope",
+                )
+            if (
+                framework_scope
+                and getattr(args, "successor_plan_identity", None) is not None
+            ):
+                raise ProjectLayoutPlanError(
+                    "framework_scope_conflict",
+                    "successor identity belongs to the catalog Component scope",
+                )
+            if args.layout_command == "finalize":
+                from .layout_component_commands import finalize_layout_from_args
+
+                return finalize_layout_from_args(args)
+            if catalog_scope:
+                from .layout_component_commands import renew_catalog_from_args
+
+                return renew_catalog_from_args(args)
+        if getattr(args, "place_framework_authority", False):
+            if getattr(args, "successor_plan_identity", None) is not None:
+                raise ProjectLayoutPlanError(
+                    "framework_scope_conflict",
+                    "successor identity belongs to catalog recovery",
+                )
+            approved_references = tuple(getattr(args, "rewrite_reference", ()))
+            if (
+                approved_references
+                and (
+                    approved_references != ("litai/literate.release.json",)
+                    or args.layout_command not in {"plan", "apply"}
+                )
+            ) or any(
+                getattr(args, field, False)
+                for field in (
+                    "place_forward_skills",
+                    "place_imported_catalogs",
+                    "place_release_policy",
+                )
+            ):
+                raise ProjectLayoutPlanError(
+                    "framework_scope_conflict",
+                    "framework authority scope cannot mix other placements",
+                )
+            from literate_ai._filesystem import require_safe_directory
+            from literate_ai.adapters.project_layout_framework_ingress import (
+                close_observed_framework_selection,
+                read_existing_framework_authority,
+            )
+            from literate_ai.adapters.project_layout_framework_transaction import (
+                apply_framework_authority,
+                journal_path,
+                recover_framework_authority,
+            )
+            from literate_ai.projects import ProjectConfigurationStore
+
+            if args.layout_command == "plan":
+                if not args.migration:
+                    raise ProjectLayoutPlanError(
+                        "framework_scope_conflict",
+                        "framework authority placement requires --migration",
+                    )
+                plan, selected = read_existing_framework_authority(
+                    project,
+                    **(
+                        {"approved_references": approved_references}
+                        if approved_references
+                        else {}
+                    ),
+                )
+                try:
+                    return plan
+                finally:
+                    close_observed_framework_selection(selected)
+            if not args.acknowledge:
+                raise ProjectLayoutPlanError(
+                    "acknowledgement_required",
+                    "acknowledge the exact framework authority migration plan",
+                )
+            if args.layout_command == "renew":
+                from .layout_framework_renewal import renew_framework_from_args
+
+                return renew_framework_from_args(args)
+            if args.layout_command == "recover":
+                # Recovery owns exact original native facts, even while the
+                # manifest is backed up. Do not reconstruct a live source owner.
+                root = project.absolute()
+                require_safe_directory(journal_path(root, args.plan_identity))
+                with ProjectConfigurationStore.layout_lock(root):
+                    return recover_framework_authority(root, args.plan_identity)
+            snapshot = ProjectConfigurationStore.discover(project)
+            if (
+                snapshot is None
+                or ProjectConfigurationStore.context(snapshot.root).framework_root
+                != snapshot.root / "litai"
+            ):
+                raise ProjectLayoutPlanError(
+                    "framework_migration_profile",
+                    "framework authority requires existing contained project metadata",
+                )
+            with ProjectConfigurationStore.layout_lock(snapshot.root):
+                plan, selected = read_existing_framework_authority(
+                    snapshot.root,
+                    **(
+                        {"approved_references": approved_references}
+                        if approved_references
+                        else {}
+                    ),
+                )
+                try:
+                    return apply_framework_authority(selected, args.plan_identity)
+                finally:
+                    close_observed_framework_selection(selected)
+        if args.layout_command == "apply":
+            return apply_legacy_layout_migration(
+                project,
+                args.plan_identity,
+                acknowledge=args.acknowledge,
+                references=tuple(args.rewrite_reference),
+                place_forward_skills=args.place_forward_skills,
+                place_imported_catalogs=args.place_imported_catalogs,
+                place_release_policy=args.place_release_policy,
+            )
+        if args.layout_command == "recover":
+            return recover_legacy_layout_migration(
+                project,
+                args.plan_identity,
+                acknowledge=args.acknowledge,
+                **(
+                    {"successor_plan_identity": args.successor_plan_identity}
+                    if getattr(args, "successor_plan_identity", None) is not None
+                    else {}
+                ),
+            )
+        if args.migration:
+            return plan_legacy_layout_migration(
+                project,
+                tuple(args.rewrite_reference),
+                place_forward_skills=args.place_forward_skills,
+                place_imported_catalogs=args.place_imported_catalogs,
+                place_release_policy=args.place_release_policy,
+            )
+        if (
+            args.rewrite_reference
+            or args.place_forward_skills
+            or args.place_imported_catalogs
+            or args.place_release_policy
+        ):
+            raise ProjectLayoutPlanError(
+                "reference_authority",
+                "reference and Skill placement require --migration",
+            )
+        return plan_project_layout(project)
+    except (ProjectLayoutPlanError, ProjectError, ProjectUpdateError) as exc:
+        raise CliFailure(exc.code, str(exc)) from exc
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise CliFailure(
+            "project.layout.invalid",
+            "project containment inputs could not be inspected safely",
+        ) from exc
+
+
 def agent_entrypoints_from_args(args) -> dict[str, Any]:
     """Audit owned delegates without changing source or adoption authority."""
     from literate_ai.adapters.agent_entrypoints import audit_agent_entrypoints
@@ -1178,12 +1800,51 @@ def parent_readme_from_args(args) -> dict[str, Any]:
 
 
 def documentation_review_from_args(args) -> dict[str, Any]:
-    """Calculate or atomically record the validated current review marker."""
+    """Calculate or atomically record the validated current review marker.
 
+    The operation purpose (ADR 0081) is resolved, reconciled with the
+    environment nested calls inherit, and propagated before any validation
+    runs. The reconciled value decides the route; every route is canonical
+    while no composition profile is reviewed.
+    """
+
+    from literate_ai.adapters.documentation_authority_run import (
+        configured_composition_profile,
+        production_composed_runner,
+    )
+    from literate_ai.adapters.documentation_composition import (
+        documentation_review_route,
+    )
+    from literate_ai.operation_purpose import (
+        OperationPurposeError,
+        propagate_operation_purpose,
+        resolve_operation_purpose,
+    )
+
+    try:
+        purpose = resolve_operation_purpose(getattr(args, "purpose", None))
+        purpose = propagate_operation_purpose(purpose)
+    except OperationPurposeError as exc:
+        raise CliFailure("project.operation_purpose_invalid", str(exc)) from exc
+    route = documentation_review_route(
+        purpose, profile_hint=configured_composition_profile
+    )
+    # ONE operation deadline, created at route entry, for every composed phase.
+    composed = production_composed_runner() if route.composed else None
+    if composed is not None and getattr(args, "record", False):
+        raise CliFailure(
+            "project.documentation_composition_unavailable",
+            "recording authority stays canonical; refusing the composed route",
+        )
     try:
         selected = Path(args.path)
         if not getattr(args, "record", False):
-            review = FilesystemProjectValidationAdapter().documentation_review(selected)
+            adapter = FilesystemProjectValidationAdapter()
+            review = (
+                adapter.documentation_review(selected)
+                if composed is None
+                else adapter.documentation_review(selected, composed=composed)
+            )
             if (
                 getattr(args, "require_current", False)
                 and review.get("state") != "current"
@@ -1319,6 +1980,12 @@ def project_test_receipt_from_args(args) -> dict[str, Any]:
 
         return publish_evidence_from_args(args)
 
+    if args.test_receipt_command == "promote-retained":
+        from literate_ai.adapters.readonly_authority import strict_readonly_authority
+
+        with strict_readonly_authority():
+            return _project_test_receipt_from_args(args)
+
     if args.test_receipt_command in {"run-retained", "update"}:
         from literate_ai.adapters.lifecycle_lock import (
             ProjectLifecycleLockError,
@@ -1340,13 +2007,13 @@ def project_test_receipt_from_args(args) -> dict[str, Any]:
 def _project_test_receipt_from_args(args) -> dict[str, Any]:
     selected = Path(args.project)
     try:
-        authority_options = (
-            {"synchronize_source_intelligence": False}
+        project_revision_identity = (
+            adapter_project_authority_identity(
+                selected,
+                synchronize_source_intelligence=False,
+            )
             if args.test_receipt_command == "promote-retained"
-            else {}
-        )
-        project_revision_identity = adapter_project_authority_identity(
-            selected, **authority_options
+            else adapter_project_authority_identity(selected)
         )
     except ProjectValidationError as exc:
         raise CliFailure(exc.code, exc.message) from exc
@@ -1648,6 +2315,19 @@ def parent_checkout_from_args(args) -> dict[str, Any]:
         raise CliFailure(exc.code, exc.message) from None
 
 
+def project_ci_verify_from_args(args) -> dict[str, Any]:
+    """Observe the base policy's native CI contract without executing jobs."""
+    from literate_ai.adapters.native_ci import NativeCIError, verify_project_ci
+    from literate_ai.adapters.original_project_adoption import (
+        OriginalProjectAdoptionError,
+    )
+
+    try:
+        return verify_project_ci(Path(args.path), pull_request=args.pr)
+    except (NativeCIError, ProjectError, OriginalProjectAdoptionError) as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+
+
 __all__ = [
     "agent_entrypoints_from_args",
     "PROJECT_INITIALIZATION_SCHEMA",
@@ -1658,7 +2338,9 @@ __all__ = [
     "parent_checkout_from_args",
     "parent_readme_from_args",
     "project_ci_plan_from_args",
+    "project_ci_verify_from_args",
     "project_guidance_from_args",
+    "project_layout_from_args",
     "project_peer_work_from_args",
     "project_source_intelligence_from_args",
     "project_test_receipt_from_args",
