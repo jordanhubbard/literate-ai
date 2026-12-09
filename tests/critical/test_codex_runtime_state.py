@@ -92,6 +92,11 @@ class CodexRuntimeStateTests(unittest.TestCase):
             with (
                 mock.patch.object(tempfile, "tempdir", str(state_parent)),
                 mock.patch.object(cli.shutil, "which", return_value=sys.executable),
+                mock.patch.object(
+                    cli,
+                    "_require_codex_linux_workspace_write_prerequisite",
+                    return_value=None,
+                ),
                 mock.patch.object(cli, "_run_bounded", side_effect=execute),
             ):
                 for failed in (False, True):
