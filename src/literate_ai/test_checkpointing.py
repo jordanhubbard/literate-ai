@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import TextIO
 
 from literate_ai.application.pinned_test_dispatch import (
-    DispatchAction,
     MemoryTestedTagStore,
     Pin,
     PinDispatchService,
@@ -38,20 +37,36 @@ from literate_ai.contracts.known_test_failures import (
     KnownTestFailureSummary,
     TestOutcomeStatus,
 )
-from literate_ai.contracts.testing import ProjectTestReceipt
 from literate_ai.diagnostics import report_progress
 from literate_ai.evidence_ledger import (
     EvidenceNode,
     EvidenceRun,
+    ProcessSpawnError,
     attach_run,
     open_run,
     record_subprocess,
+)
+from literate_ai.gate_attempts import (
+    CONSUMER_BUSY_STATUS,
+    INFRASTRUCTURE_EXHAUSTED_STATUS,
+    MAX_GATE_ATTEMPTS,
+    CheckpointConsumerBusy,
+    GateAttempt,
+    InfrastructureFailure,
+    checkpoint_consumer,
+    new_runner_nonce,
+    retain_attempt,
+    source_match,
+    source_observation,
+    spawn_failure,
+    utc_now,
 )
 
 SCHEMA_VERSION = 1
 PYTHON_SCHEMA_VERSION = 4
 PIN_CHECKPOINT_VERSION = PYTHON_SCHEMA_VERSION
 GateRunner = Callable[..., int]
+MAKE_GATE_SPAWN_PRODUCER = "literate_ai.test_checkpointing/make-gate-spawn@1"
 
 
 def _run_gate(runner: GateRunner, gate: str, node: EvidenceNode | None) -> int:
@@ -130,9 +145,14 @@ class CheckpointMarkerStore:
         )
 
     def annotate(self, annotation: KnownTestFailureAnnotation) -> None:
-        self.annotations[(annotation.pin_identity.uri, annotation.test_key)] = (
-            annotation
-        )
+        key = (annotation.pin_identity.uri, annotation.test_key)
+        replaced = self.annotations.get(key)
+        if replaced is not None:
+            # A pending request for the replaced annotation must not outlive it:
+            # the loader refuses requests without an annotation, which would
+            # discard every retained annotation in this checkpoint.
+            self.revalidate.discard(replaced.identity.uri)
+        self.annotations[key] = annotation
         self.revalidate.discard(annotation.identity.uri)
         self._store()
 
@@ -191,7 +211,8 @@ class CheckpointMarkerStore:
         self.node_ids.clear()
         self.completion_order.clear()
         if not self.annotations:
-            reset_checkpoint(self.state_path)
+            # Called by the consumer that already holds the state's lock.
+            self.state_path.unlink(missing_ok=True)
             return
         self._store()
 
@@ -440,14 +461,14 @@ def _try_framework_pins(root: Path) -> tuple[Pin, Pin] | None:
     )
 
 
-def _resolve_gate_pins(
-    root: Path, suite: str, gates: Sequence[str]
-) -> tuple[dict[str, Pin], bool]:
+def _resolve_gate_pins(root: Path, suite: str, gates: Sequence[str]) -> dict[str, Pin]:
+    """Report coordinates for each gate; they never establish input coverage."""
+
     framework = _try_framework_pins(root)
     if framework is None:
         pin = suite_fallback_pin(suite, gates)
-        return {gate: pin for gate in gates}, False
-    return bind_gates_to_pins(gates, tcb=framework[0], docs=framework[1]), True
+        return {gate: pin for gate in gates}
+    return bind_gates_to_pins(gates, tcb=framework[0], docs=framework[1])
 
 
 def _unittest_source_members(
@@ -494,7 +515,9 @@ def _resolve_unittest_pin(
     root: Path,
     steps: Sequence[str],
     tests: Sequence[unittest.TestCase],
-) -> tuple[Pin, bool]:
+) -> Pin:
+    """Report coordinate for one suite; it never establishes input coverage."""
+
     framework = _try_framework_pins(root)
     if framework is None:
         base = suite_fallback_pin("python-unittest", steps)
@@ -520,40 +543,7 @@ def _resolve_unittest_pin(
         pipeline=tuple(steps),
         declared_inputs=(*base.declared_inputs, "python-test-sources"),
         own_identity=base.identity,
-    ), complete and framework is not None
-
-
-def _optional_receipts(root: Path) -> MemoryTestedTagStore:
-    try:
-        from literate_ai.contracts.testing import (
-            PROJECT_TEST_RECEIPT_FINALIZED_CANDIDATE_SCHEMA,
-            PROJECT_TEST_RECEIPT_SCHEMA,
-            ProjectTestReceiptFinalizedCandidate,
-        )
-        from literate_ai.projects import discover_project
-    except ImportError:
-        return MemoryTestedTagStore()
-    try:
-        project = discover_project(root)
-        relative = None if project is None else project.definition.test_receipt
-        if project is None or relative is None:
-            return MemoryTestedTagStore()
-        target = project.root.joinpath(*Path(relative).parts)
-        if target.is_symlink() or not target.is_file():
-            return MemoryTestedTagStore()
-        value = json.loads(target.read_text(encoding="utf-8"))
-        schema = value.get("schema") if isinstance(value, dict) else None
-        if schema == PROJECT_TEST_RECEIPT_FINALIZED_CANDIDATE_SCHEMA:
-            receipt = ProjectTestReceiptFinalizedCandidate.from_dict(value).receipt
-        elif schema == PROJECT_TEST_RECEIPT_SCHEMA:
-            receipt = ProjectTestReceipt.from_dict(value)
-        else:
-            return MemoryTestedTagStore()
-    except (OSError, UnicodeError, TypeError, ValueError, json.JSONDecodeError):
-        return MemoryTestedTagStore()
-    if not isinstance(receipt, ProjectTestReceipt):
-        return MemoryTestedTagStore()
-    return MemoryTestedTagStore((receipt,))
+    )
 
 
 def plan_identity(suite: str, tests: Sequence[str]) -> str:
@@ -640,7 +630,13 @@ def _store_completed_with_nodes(
 
 
 def reset_checkpoint(state_path: Path) -> None:
-    state_path.unlink(missing_ok=True)
+    """Remove repair progress; refused while a consumer holds the state.
+
+    Retained infrastructure attempt records are not progress and are kept.
+    """
+
+    with checkpoint_consumer(state_path):
+        state_path.unlink(missing_ok=True)
 
 
 def run_gates(
@@ -654,106 +650,341 @@ def run_gates(
     project_root: Path | None = None,
     gate_pins: Mapping[str, Pin] | None = None,
     dispatch: PinDispatchService | None = None,
+    required_gates: Sequence[str] = (),
+    max_attempts: int = MAX_GATE_ATTEMPTS,
 ) -> int:
+    """Run every gate in order and stop at the first failure.
+
+    A Make recipe can read any file, environment variable, tool or remote state,
+    and nothing here enforces or verifies those reads. Gate input coverage is
+    therefore unknown (TEST-CACHE-001 row 1), and unknown means execution: there is
+    no repair resume and no stored-receipt skip. A pin, whether resolved here or
+    supplied by the caller, is a report coordinate, not proof of coverage, so
+    ``gate_pins`` and the receipts or trust of ``dispatch`` never skip a gate.
+
+    One consumer holds ``state_path`` for the whole run, and a source change
+    observed between the start and the end fails the run (row 6). Only a typed
+    :class:`InfrastructureFailure` from the runner is retried, at most
+    ``max_attempts`` times in all, and every attempt is retained (row 7).
+    """
+
     if not gates or len(set(gates)) != len(gates):
         raise ValueError("gates must be a non-empty sequence of unique names")
+    if len(set(required_gates)) != len(required_gates) or any(
+        gate not in gates for gate in required_gates
+    ):
+        raise ValueError("required gates must be unique members of the selected plan")
+    if not 1 <= max_attempts <= MAX_GATE_ATTEMPTS:
+        raise ValueError(f"max_attempts must be between 1 and {MAX_GATE_ATTEMPTS}")
     root = project_root or Path.cwd()
+    try:
+        with checkpoint_consumer(state_path):
+            return _run_gates_held(
+                suite=suite,
+                gates=gates,
+                state_path=state_path,
+                runner=runner,
+                evidence_run=evidence_run,
+                evidence_parent=evidence_parent,
+                root=root,
+                gate_pins=gate_pins,
+                max_attempts=max_attempts,
+            )
+    except CheckpointConsumerBusy as exc:
+        print(f"checkpoint: refused; {exc}", file=sys.stderr, flush=True)
+        return CONSUMER_BUSY_STATUS
+
+
+def _gate_attempt(
+    *,
+    state_path: Path,
+    suite: str,
+    gate: str,
+    pin: Pin,
+    attempt: int,
+    runner: GateRunner,
+    evidence_run: EvidenceRun | None,
+    evidence_parent: str | None,
+) -> tuple[GateAttempt, int | None, str | None]:
+    nonce = new_runner_nonce()
+    job = f"{suite}/{gate}"
+    started = utc_now()
+    node_id = None
+    producer = "gate-runner"
+    try:
+        if evidence_run is None:
+            result = runner(gate)
+        else:
+            path = f"release/gate/{suite}/{gate}"
+            context = evidence_run.node(
+                path if attempt == 1 else f"{path}/attempt-{attempt}",
+                operation="release.gate.checkpoint",
+                parent=evidence_parent,
+                pins={
+                    "gate": gate,
+                    "pin": pin.identity.uri,
+                    "attempt": attempt,
+                    "runner_nonce": nonce,
+                    "job": job,
+                },
+            )
+            with context as node:
+                node_id = node.node_id
+                result = _run_gate(runner, gate, node)
+    except InfrastructureFailure as exc:
+        return (
+            GateAttempt(
+                job,
+                attempt,
+                nonce,
+                exc.producer,
+                "infrastructure",
+                exc.reason,
+                started,
+                utc_now(),
+            ),
+            None,
+            node_id,
+        )
+    except Exception as exc:
+        # Not infrastructure: retain the attempt as failed, then propagate.
+        retain_attempt(
+            state_path,
+            GateAttempt(
+                job,
+                attempt,
+                nonce,
+                producer,
+                "failed",
+                f"exception:{type(exc).__name__}",
+                started,
+                utc_now(),
+            ),
+        )
+        raise
+    return (
+        GateAttempt(
+            job,
+            attempt,
+            nonce,
+            producer,
+            "passed" if result == 0 else "failed",
+            None if result == 0 else f"exit:{result}",
+            started,
+            utc_now(),
+        ),
+        result,
+        node_id,
+    )
+
+
+def _run_gates_held(
+    *,
+    suite: str,
+    gates: Sequence[str],
+    state_path: Path,
+    runner: GateRunner,
+    evidence_run: EvidenceRun | None,
+    evidence_parent: str | None,
+    root: Path,
+    gate_pins: Mapping[str, Pin] | None,
+    max_attempts: int,
+) -> int:
     if evidence_run is None:
         evidence_run = attach_run(root)
-    catalog, source_complete = (
-        (dict(gate_pins), True)
+    catalog = (
+        dict(gate_pins)
         if gate_pins is not None
         else _resolve_gate_pins(root, suite, gates)
     )
     missing = [gate for gate in gates if gate not in catalog]
     if missing:
         raise ValueError(f"gate {missing[0]!r} has no pin")
+    source_before = source_observation(root)
     markers = CheckpointMarkerStore(state_path, suite)
-    if not source_complete:
-        # A suite name is a diagnostic coordinate, not a dependency identity.
-        markers.reset_repair_progress()
-    if not markers.repair_progress_matches_gate_prefix(gates, catalog):
-        print("checkpoint: gate plan changed; reset repair progress", flush=True)
-        markers.reset_repair_progress()
-    resumed_repair = bool(markers.completion_order)
-    receipts = dispatch.receipts if dispatch is not None else _optional_receipts(root)
-    if not source_complete:
-        receipts = MemoryTestedTagStore()
-    service = PinDispatchService(markers=markers, receipts=receipts)
-    unique_pins: dict[str, Pin] = {}
+    # Earlier progress cannot be reused when gate inputs are not covered.
+    markers.reset_repair_progress()
+    service = PinDispatchService(markers=markers, receipts=MemoryTestedTagStore())
     for gate in gates:
         pin = catalog[gate]
-        unique_pins.setdefault(pin.identity.uri, pin)
-    decisions = {
-        item.pin.identity.uri: item
-        for item in service.evaluate(tuple(unique_pins.values()))
-    }
-    for gate in gates:
-        pin = catalog[gate]
-        scheduled = decisions[pin.identity.uri]
-        skip_tested = scheduled.action is DispatchAction.SKIP
-        skip_marker = gate in scheduled.completed_steps
-        if skip_tested or skip_marker:
-            reason = (
-                "pin tested at current hash"
-                if skip_tested
-                else "passed earlier in this repair run"
-            )
-            print(f"checkpoint: skip {gate} ({reason})", flush=True)
-            if evidence_run is not None:
-                context = evidence_run.node(
-                    f"release/gate/{suite}/{gate}",
-                    operation="release.gate.checkpoint",
-                    parent=evidence_parent,
-                    pins={"gate": gate, "pin": pin.identity.uri},
-                )
-                with context as node:
-                    node.skip(reason, evidence_node_id=markers.node_ids.get(gate))
-            continue
         print(f"checkpoint: run {gate}", flush=True)
-        if evidence_run is None:
-            result = runner(gate)
-        else:
-            context = evidence_run.node(
-                f"release/gate/{suite}/{gate}",
-                operation="release.gate.checkpoint",
-                parent=evidence_parent,
-                pins={"gate": gate, "pin": pin.identity.uri},
+        attempt = 1
+        while True:
+            record, result, node_id = _gate_attempt(
+                state_path=state_path,
+                suite=suite,
+                gate=gate,
+                pin=pin,
+                attempt=attempt,
+                runner=runner,
+                evidence_run=evidence_run,
+                evidence_parent=evidence_parent,
             )
-            with context as node:
-                result = _run_gate(runner, gate, node)
-        if result != 0:
-            reusable = (
-                sum(len(item.completed_steps) for item in decisions.values())
-                if source_complete
-                else 0
-            )
+            retain_attempt(state_path, record)
+            if record.outcome != "infrastructure":
+                break
             print(
-                "checkpoint: stop after "
-                f"{gate} failed; {reusable} gate(s) remain reusable",
+                f"checkpoint: {gate} attempt {attempt} did not start "
+                f"({record.producer}: {record.reason}); retained as infrastructure",
+                file=sys.stderr,
+                flush=True,
+            )
+            if attempt >= max_attempts:
+                print(
+                    f"checkpoint: stop; {gate} infrastructure retries exhausted "
+                    f"after {attempt} attempt(s); no gate result exists",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return INFRASTRUCTURE_EXHAUSTED_STATUS
+            attempt += 1
+        if result != 0:
+            print(
+                f"checkpoint: stop after {gate} failed; gate input coverage is "
+                "unknown, so the next run starts at gate one",
                 file=sys.stderr,
                 flush=True,
             )
             return result
+        if attempt > 1:
+            print(
+                f"checkpoint: {gate} passed on attempt {attempt} after "
+                f"{attempt - 1} retained infrastructure failure(s)",
+                flush=True,
+            )
+        # Progress of this run only: the next run resets it before any gate.
         marker = service.record_step(pin, gate)
-        decisions[pin.identity.uri] = replace(
-            scheduled,
-            action=DispatchAction.RESUME,
-            completed_steps=marker.completed_steps,
-        )
-        if evidence_run is not None:
-            markers.node_ids[gate] = node.node_id
+        if evidence_run is not None and node_id is not None:
+            markers.node_ids[gate] = node_id
             markers.save(marker)
+    if not _closing_source_check(
+        root, source_before, suite, evidence_run, evidence_parent
+    ):
+        return 1
     markers.reset_repair_progress()
-    if resumed_repair:
-        print(
-            "checkpoint: repaired gate plan completed; reset and rerun from "
-            "gate one for release evidence",
-            flush=True,
-        )
-        return 2
     print("checkpoint: complete; reset to the beginning for the next run", flush=True)
     return 0
+
+
+def _closing_source_check(
+    root: Path,
+    before: str,
+    suite: str,
+    evidence_run: EvidenceRun | None,
+    evidence_parent: str | None,
+) -> bool:
+    """Fail a run whose Git subject changed while it ran (TEST-CACHE-001 row 6)."""
+
+    after = source_observation(root)
+    match = source_match(before, after)
+    if evidence_run is not None:
+        with evidence_run.node(
+            f"release/gate/{suite}/closing-source-check",
+            operation="release.gate.closing-source-check",
+            parent=evidence_parent,
+            pins={
+                "source_before": before,
+                "source_after": after,
+                "source_match": match,
+            },
+        ) as node:
+            if match in {"changed-during-run", "unknown"}:
+                node.fail(f"closing source check: {match}")
+    if match in {"changed-during-run", "unknown"}:
+        print(
+            f"checkpoint: FAILED; closing source check is {match} "
+            f"(before {before}, after {after}), so no result is bound to one "
+            "source state",
+            file=sys.stderr,
+            flush=True,
+        )
+        return False
+    return True
+
+
+def _suite_selection(
+    suite: unittest.TestSuite,
+) -> tuple[tuple[unittest.TestCase, ...], tuple[str, ...]]:
+    """The runner's exact ordered tests and their unique report keys."""
+
+    tests = tuple(_flatten(suite))
+    test_ids = tuple(test.id() for test in tests)
+    if not test_ids:
+        raise ValueError("test discovery must return at least one test")
+    totals = Counter(test_ids)
+    occurrences: Counter[str] = Counter()
+    test_keys: list[str] = []
+    for test_id in test_ids:
+        occurrences[test_id] += 1
+        test_keys.append(
+            test_id if totals[test_id] == 1 else f"{test_id}#{occurrences[test_id]}"
+        )
+    return tests, tuple(test_keys)
+
+
+UNITTEST_SELECTION_SCHEMA = "literate-ai/python-unittest-selection@1"
+
+
+def unittest_selection(
+    root: Path,
+    *,
+    start_directory: str = "tests",
+    pattern: str = "test*.py",
+) -> dict[str, object]:
+    """Discover exactly what the runner would run, before running anything.
+
+    Uses the runner's own discovery, ordering, keys, source members and pin, so a
+    later report from the same head, platform and selection must carry this pin and
+    exactly these keys. Nothing here executes a test.
+    """
+
+    root = root.resolve()
+    start = Path(start_directory)
+    suite = unittest.defaultTestLoader.discover(
+        str(start if start.is_absolute() else root / start),
+        pattern=pattern,
+        top_level_dir=str(root),
+    )
+    tests, test_keys = _suite_selection(suite)
+    framework = _try_framework_pins(root)
+    authority = (
+        suite_fallback_pin("python-unittest", test_keys)
+        if framework is None
+        else replace(
+            framework[0],
+            pipeline=test_keys,
+            declared_inputs=("python-unittest",),
+        )
+    ).identity
+    members, complete = _unittest_source_members(root, tests, test_keys)
+    pin = _resolve_unittest_pin(root, test_keys, tests)
+    return {
+        "schema": UNITTEST_SELECTION_SCHEMA,
+        "start_directory": start_directory,
+        "pattern": pattern,
+        "keys": list(test_keys),
+        "authority": authority.uri,
+        "members": list(members),
+        "complete": complete,
+        "pin": pin.identity.uri,
+    }
+
+
+def unittest_selection_pin(
+    authority: ContentIdentity,
+    members: Sequence[Mapping[str, str]],
+    complete: bool,
+) -> ContentIdentity:
+    """Recompute the runner's source pin from an authority and source members."""
+
+    return canonical_identity(
+        {
+            "schema": "literate-ai/python-unittest-source-pin@1",
+            "authority": authority.uri,
+            "tests": [dict(item) for item in members],
+            "complete": complete,
+        }
+    )
 
 
 def _flatten(suite: unittest.TestSuite) -> Iterable[unittest.TestCase]:
@@ -989,112 +1220,71 @@ def run_unittest_suite(
     workers: str | int = 1,
     worker_timeout: float = 3600,
 ) -> int:
-    from literate_ai.parallel_unittests import ParallelSuite, available_workers
+    from literate_ai.parallel_unittests import available_workers
 
     worker_count = available_workers(workers)
     if not 0 < worker_timeout < float("inf"):
         raise ValueError("worker timeout must be positive and finite")
     state_path = state_path.resolve()
-    tests = tuple(_flatten(suite))
+    try:
+        with checkpoint_consumer(state_path):
+            return _run_unittest_suite_held(
+                suite,
+                state_path=state_path,
+                stream=stream,
+                verbosity=verbosity,
+                pin=pin,
+                project_root=project_root,
+                context_identity=context_identity,
+                release_evidence=release_evidence,
+                report_path=report_path,
+                worker_count=worker_count,
+                worker_timeout=worker_timeout,
+            )
+    except CheckpointConsumerBusy as exc:
+        print(f"checkpoint: refused; {exc}", file=stream, flush=True)
+        return CONSUMER_BUSY_STATUS
+
+
+def _run_unittest_suite_held(
+    suite: unittest.TestSuite,
+    *,
+    state_path: Path,
+    stream: TextIO,
+    verbosity: int,
+    pin: Pin | None,
+    project_root: Path | None,
+    context_identity: ContentIdentity | None,
+    release_evidence: bool,
+    report_path: Path | None,
+    worker_count: int,
+    worker_timeout: float,
+) -> int:
+    from literate_ai.parallel_unittests import (
+        ParallelSuite,
+        requires_native_cargo_custody,
+    )
+
+    tests, test_keys_tuple = _suite_selection(suite)
     test_ids = tuple(test.id() for test in tests)
-    if not test_ids:
-        raise ValueError("test discovery must return at least one test")
-    totals = Counter(test_ids)
-    occurrences: Counter[str] = Counter()
-    test_keys: list[str] = []
-    for test_id in test_ids:
-        occurrences[test_id] += 1
-        test_keys.append(
-            test_id if totals[test_id] == 1 else f"{test_id}#{occurrences[test_id]}"
-        )
+    test_keys: list[str] = list(test_keys_tuple)
     test_key_by_object: dict[int, list[str]] = {}
     for test, key in zip(tests, test_keys, strict=True):
         test_key_by_object.setdefault(id(test), []).append(key)
     root = project_root or Path.cwd()
-    if pin is None:
-        bound, source_complete = _resolve_unittest_pin(root, test_keys, tests)
-    else:
-        bound, source_complete = pin, True
+    source_before = source_observation(root)
+    bound = pin if pin is not None else _resolve_unittest_pin(root, test_keys, tests)
     if bound.pipeline != tuple(test_keys):
         bound = replace(bound, pipeline=tuple(test_keys))
     markers = CheckpointMarkerStore(state_path, "python-unittest")
-    if not source_complete:
-        markers.reset_repair_progress()
-    receipts = dispatch.receipts if dispatch is not None else _optional_receipts(root)
-    if not source_complete:
-        receipts = MemoryTestedTagStore()
-    service = PinDispatchService(markers=markers, receipts=receipts)
-    scheduled = service.evaluate((bound,))[0]
-    if scheduled.action is DispatchAction.SKIP and not release_evidence:
-        print(
-            f"checkpoint: skip {len(test_keys)} Python test(s) (pin tested at "
-            f"{bound.identity.uri})",
-            file=stream,
-        )
-        return 0
-    passed = (
-        []
-        if release_evidence
-        else [key for key in test_keys if key in scheduled.completed_steps]
-    )
-    passed_set = set(passed)
-    annotations = {
-        key: annotation
-        for key in test_keys
-        if source_complete
-        and not release_evidence
-        and (
-            annotation := markers.matching_annotation(
-                bound.identity, key, context_identity, now=now
-            )
-        )
-        is not None
-    }
-    remaining = unittest.TestSuite(
-        test
-        for test, key in zip(tests, test_keys, strict=True)
-        if key not in passed_set and key not in annotations
-    )
-    if passed:
-        print(
-            f"checkpoint: skip {len(passed)} previously passing Python test(s)",
-            file=stream,
-        )
-    for key, annotation in annotations.items():
-        print(
-            "checkpoint: known-failure "
-            f"{key} ({annotation.cause.value}; {annotation.reason})",
-            file=stream,
-        )
-
-    completed_set = set(passed)
-    previous_outcomes = (
-        {item.test_key: item for item in markers.last_report.outcomes}
-        if markers.last_report is not None
-        and markers.last_report.pin_identity == bound.identity
-        else {}
-    )
-    outcomes = {
-        key: (
-            previous_outcomes[key]
-            if key in previous_outcomes
-            and previous_outcomes[key].status
-            in {TestOutcomeStatus.PASSED, TestOutcomeStatus.SKIPPED}
-            else KnownTestFailureOutcome(key, TestOutcomeStatus.PASSED)
-        )
-        for key in passed
-    }
-    outcomes.update(
-        {
-            key: KnownTestFailureOutcome(
-                key,
-                TestOutcomeStatus.KNOWN_FAILURE,
-                failure_identity=annotation.failure_identity,
-                annotation_identity=annotation.identity,
-            )
-            for key, annotation in annotations.items()
-        }
-    )
+    # Python test code can read any file, environment variable or tool, and
+    # nothing here enforces or verifies those reads. Input coverage is therefore
+    # unknown (TEST-CACHE-001 row 1), and unknown means execution: earlier
+    # progress, stored receipts and known-failure annotations are never reused.
+    # A caller-supplied pin is a report coordinate, not proof of coverage.
+    markers.reset_repair_progress()
+    service = PinDispatchService(markers=markers, receipts=MemoryTestedTagStore())
+    outcomes: dict[str, KnownTestFailureOutcome] = {}
 
     def make_report() -> KnownTestFailureReport:
         ordered_outcomes = tuple(outcomes[key] for key in test_keys if key in outcomes)
@@ -1118,7 +1308,6 @@ def run_unittest_suite(
         )
 
     def record(test_key: str) -> None:
-        completed_set.add(test_key)
         markers.last_report = make_report()
         service.record_step(bound, test_key)
 
@@ -1133,7 +1322,6 @@ def run_unittest_suite(
 
     def invalidate_keys(invalid_keys: Sequence[str]) -> None:
         invalid = set(invalid_keys)
-        completed_set.difference_update(invalid)
         for key in invalid:
             if key in outcomes and outcomes[key].status is not TestOutcomeStatus.FAILED:
                 outcomes.pop(key)
@@ -1154,32 +1342,20 @@ def run_unittest_suite(
         def __init__(self, *args: object, **kwargs: object) -> None:
             super().__init__(
                 *args,
-                passed=passed,
-                test_keys={
-                    identity: [
-                        key
-                        for key in keys
-                        if key not in passed_set and key not in annotations
-                    ]
-                    for identity, keys in test_key_by_object.items()
-                },
-                case_ids={
-                    key: name
-                    for key, name in zip(test_keys, test_ids, strict=True)
-                    if key not in passed_set and key not in annotations
-                },
+                passed=[],
+                test_keys=test_key_by_object,
+                case_ids=dict(zip(test_keys, test_ids, strict=True)),
                 invalidate_keys=invalidate_keys,
                 record=record,
                 record_outcome=record_outcome,
                 **kwargs,
             )
 
-    if worker_count > 1:
-        selected = [
-            (test, key)
-            for test, key in zip(tests, test_keys, strict=True)
-            if key not in passed_set and key not in annotations
-        ]
+    remaining: unittest.TestSuite = unittest.TestSuite(tests)
+    # Native Cargo custody is owned by the module worker launcher alone, so a
+    # single-worker selection containing such a module uses that same owner.
+    if worker_count > 1 or requires_native_cargo_custody(tests):
+        selected = list(zip(tests, test_keys, strict=True))
 
         def worker_outcome(index: int, event: Mapping[str, object]) -> None:
             key = selected[index][1]
@@ -1197,7 +1373,7 @@ def run_unittest_suite(
             invalidate_keys([selected[index][1] for index in indices])
 
         remaining = ParallelSuite(
-            [test for test, _key in selected],
+            list(tests),
             root=root,
             directory=state_path.parent / "workers",
             workers=worker_count,
@@ -1214,36 +1390,17 @@ def run_unittest_suite(
         failfast=True,
         resultclass=Result,
     ).run(remaining)
-    for key, outcome in tuple(outcomes.items()):
-        if outcome.status is not TestOutcomeStatus.PASSED:
-            continue
-        markers.clear_successful_annotation(
-            bound.identity,
-            key,
-            context_identity,
-            release_evidence=release_evidence,
-            now=now,
-        )
+    # Retained known-failure debt is never cleared here. A success observed under
+    # unknown input coverage may come from a mixed candidate; only the explicit
+    # clear operation removes an annotation.
     report = make_report()
     _write_known_failure_report(report_path, report)
     markers.record_report(report)
     if not result.wasSuccessful():
         return 1
-    if annotations:
-        print(
-            "checkpoint: repair remains non-passing with "
-            f"{len(annotations)} known failure(s)",
-            file=stream,
-        )
+    if not _closing_source_check(root, source_before, "python-unittest", None, None):
         return 1
     markers.reset_repair_progress()
-    if passed_set:
-        print(
-            "checkpoint: repaired Python suite completed; reset and rerun from "
-            "test one for release evidence",
-            file=stream,
-        )
-        return 2
     return 0
 
 
@@ -1309,6 +1466,7 @@ def _parser() -> argparse.ArgumentParser:
     gates.add_argument("--suite", default="release-check")
     gates.add_argument("--make", default=os.environ.get("MAKE", "make"))
     gates.add_argument("--reset", action="store_true")
+    gates.add_argument("--require-gate", action="append", default=[])
     gates.add_argument("gates", nargs="*")
     return parser
 
@@ -1366,12 +1524,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
     if arguments.reset:
-        reset_checkpoint(state_path)
+        try:
+            reset_checkpoint(state_path)
+        except CheckpointConsumerBusy as exc:
+            print(f"checkpoint: reset refused; {exc}", file=sys.stderr)
+            return CONSUMER_BUSY_STATUS
         print(f"checkpoint: reset {state_path}")
         return 0
     if not arguments.gates:
         raise SystemExit("at least one gate is required unless --reset is used")
 
+    required_gates = tuple(getattr(arguments, "require_gate", ()))
+    if len(set(required_gates)) != len(required_gates) or any(
+        gate not in arguments.gates for gate in required_gates
+    ):
+        raise SystemExit("required gates must be unique members of the selected plan")
     project_root = Path.cwd()
     evidence_run = attach_run(project_root)
     owns_evidence_run = evidence_run is None
@@ -1381,20 +1548,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         report_progress(f"Release evidence root: {evidence_run.root}")
 
     def run_make(gate: str, *, evidence_node: EvidenceNode | None = None) -> int:
-        if evidence_run is None:
-            return subprocess.run(
-                [arguments.make, "--no-print-directory", gate], check=False
-            ).returncode
-        completed = record_subprocess(
-            [arguments.make, "--no-print-directory", gate],
-            cwd=project_root,
-            run=evidence_run,
-            parent=evidence_node.node_id if evidence_node is not None else None,
-            path=f"release/gate/{arguments.suite}/{gate}",
-            operation="release.gate",
-            node=evidence_node,
-            tee=True,
-        )
+        # The owning producer of infrastructure retry: only a transient failure
+        # to spawn the gate process (before any gate work) is infrastructure.
+        try:
+            if evidence_run is None:
+                return subprocess.run(
+                    [arguments.make, "--no-print-directory", gate], check=False
+                ).returncode
+            completed = record_subprocess(
+                [arguments.make, "--no-print-directory", gate],
+                cwd=project_root,
+                run=evidence_run,
+                parent=evidence_node.node_id if evidence_node is not None else None,
+                path=f"release/gate/{arguments.suite}/{gate}",
+                operation="release.gate",
+                node=evidence_node,
+                tee=True,
+            )
+        except OSError as exc:
+            # subprocess.run raises OSError only from its spawn; the ledger path
+            # types its spawn failure, so log or transcript errors never qualify.
+            if evidence_run is not None and not isinstance(exc, ProcessSpawnError):
+                raise
+            failure = spawn_failure(MAKE_GATE_SPAWN_PRODUCER, exc)
+            if failure is None:
+                raise
+            raise failure from exc
         return completed.returncode
 
     evidence_context = (
@@ -1412,6 +1591,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 state_path=state_path,
                 runner=run_make,
                 project_root=project_root,
+                **({"required_gates": required_gates} if required_gates else {}),
             )
         else:
             with evidence_context as node:
@@ -1426,6 +1606,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         evidence_node.node_id if evidence_node is not None else None
                     ),
                     project_root=project_root,
+                    **({"required_gates": required_gates} if required_gates else {}),
                 )
                 if result != 0 and isinstance(evidence_node, EvidenceNode):
                     evidence_node.fail(
@@ -1436,6 +1617,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     finally:
         if evidence_run is not None and owns_evidence_run:
             evidence_run.close(state)
+            # worker-evidence-handoff: the ONE producer call. It acts only when
+            # the controller requested a handoff for this reserved worker gate,
+            # and never changes the exit status or the gate results.
+            from literate_ai.worker_evidence_handoff import produce_for_run
+
+            produce_for_run(
+                evidence_run,
+                suite=arguments.suite,
+                gates=tuple(arguments.gates),
+                run_state=state,
+            )
 
 
 if __name__ == "__main__":

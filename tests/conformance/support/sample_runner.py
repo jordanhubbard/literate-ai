@@ -337,14 +337,25 @@ from literate_ai.workflows import (
 )
 from literate_ai.workspace import WorkspaceTreeStore
 from tests.conformance.support.runtime_oracles import (
+    _backend_base_result,
     _critical_path_result,
     _dependency_plan_result,
     _framework_readiness_result,
+    _frontend_base_result,
     _ledger_result,
+    _linux_cgroup_budget_result,
+    _loan_risk_gate_result,
     _log_tally_result,
+    _macos_launch_agent_result,
+    _playback_controller_result,
+    _python_service_example_result,
+    _react_dashboard_example_result,
+    _regenerative_roundtrip_result,
     _release_analysis_result,
     _release_dashboard_from_analysis,
     _release_dashboard_result,
+    _webmcp_page_result,
+    _windows_path_auditor_result,
     create_post_build_probe,
 )
 
@@ -2435,6 +2446,7 @@ def _shared_flavor_input_closure(
 def _shared_flavors(samples_root: Path) -> tuple[_SharedFlavor, ...]:
     flavors: list[_SharedFlavor] = []
     keys: set[tuple[FlavorAxis, str]] = set()
+    coordinates: set[str] = set()
     project = discover_project(samples_root)
     catalog_roots = (
         project.roots("flavor") if project is not None else (samples_root / "_flavors",)
@@ -2460,8 +2472,10 @@ def _shared_flavors(samples_root: Path) -> tuple[_SharedFlavor, ...]:
             raise SampleFailure(f"shared Flavor must select one target: {root.name}")
         axis_value = definition.supported_targets[0]
         key = (definition.primary_axis, axis_value)
-        if key in keys:
-            raise SampleFailure(f"duplicate shared Flavor target: {root.name}")
+        coordinate = definition.coordinate.uri
+        if coordinate in coordinates:
+            raise SampleFailure(f"duplicate shared Flavor coordinate: {coordinate}")
+        coordinates.add(coordinate)
         keys.add(key)
         loaded = OpenSpecProvider().load(
             root, tuple(item.uri for item in definition.specification_fragments)
@@ -2636,30 +2650,29 @@ def _sample_runtime_recipe(
 def _ordered_selected_flavors(
     definition: ComponentDefinition,
     selected: Sequence[_SharedFlavor],
-    variant: _ExecutionVariant,
+    authority: LockedGenerationAuthority,
 ) -> tuple[_BoundSharedFlavor, ...]:
-    by_target = {
-        (item.definition.primary_axis, item.descriptor.axis_value): item
-        for item in selected
-    }
+    by_revision = {item.descriptor.revision_identity.uri: item for item in selected}
+    if len(by_revision) != len(selected):
+        raise SampleFailure("selected Flavor revisions must be distinct")
+    roots = tuple(
+        node
+        for node in authority.lock.nodes
+        if node.revision.identity == authority.lock.root_revision
+    )
+    if len(roots) != 1:
+        raise SampleFailure("sample recipe requires one exact root lock node")
     bindings: dict[str, tuple[_SharedFlavor, list[str]]] = {}
     axis_counts = Counter(slot.axis for slot in definition.flavor_slots)
-    for slot in definition.flavor_slots:
-        if not variant.has_value(slot.slot_id):
-            continue
-        for value in variant.values_for(slot.slot_id):
-            if slot.axis is FlavorAxis.PLATFORM_OS:
-                value = _host_os()
-            flavor = by_target.get((slot.axis, value))
+    for resolution in roots[0].target_flavor_selection.slots:
+        slot = resolution.slot
+        for selected_flavor in resolution.selected:
+            identity = selected_flavor.flavor_revision.uri
+            flavor = by_revision.get(identity)
             if flavor is None:
-                # An optional slot whose capability contract excludes all shared
-                # Flavors is legitimately zero-selected by the lock planner.
-                if slot.cardinality is FlavorCardinality.ZERO_OR_ONE:
-                    continue
                 raise SampleFailure(
                     f"resolved Flavor for slot {slot.slot_id!r} is unavailable"
                 )
-            identity = flavor.descriptor.revision_identity.uri
             existing = bindings.get(identity)
             if existing is None:
                 existing = (flavor, [])
@@ -4110,7 +4123,7 @@ def _run_host_e2e_once(
     ordered_flavors = _ordered_selected_flavors(
         definition,
         selected_flavors,
-        variant,
+        authority,
     )
     effective_toolchain_constraints = _effective_toolchain_constraints(
         ordered_flavors,
@@ -6432,6 +6445,166 @@ def _flavor_matrix(
     )
 
 
+def _feature_case(
+    root: Path, calculator: Callable[[dict[str, object]], object]
+) -> None:
+    _fixed_application_case(root, calculator)
+
+
+def _loan_risk_gate(
+    root: Path,
+    scratch: Path,
+    _executions: tuple[Mapping[str, object], ...],
+) -> tuple[str, ...]:
+    del scratch
+    _feature_case(root, _loan_risk_gate_result)
+    return (
+        "unique-dmn-table-selects-risk-category",
+        "pinned-income-band-selects-score-band",
+    )
+
+
+def _playback_controller(
+    root: Path,
+    scratch: Path,
+    _executions: tuple[Mapping[str, object], ...],
+) -> tuple[str, ...]:
+    del scratch
+    _feature_case(root, _playback_controller_result)
+    return (
+        "parallel-region-events-replay",
+        "deep-history-restores-leaves-after-power",
+    )
+
+
+def _linux_cgroup_budget(
+    root: Path,
+    scratch: Path,
+    _executions: tuple[Mapping[str, object], ...],
+) -> tuple[str, ...]:
+    del scratch
+    _feature_case(root, _linux_cgroup_budget_result)
+    return (
+        "quota-and-period-become-millicores",
+        "unlimited-values-are-negative-one",
+    )
+
+
+def _macos_launch_agent(
+    root: Path,
+    scratch: Path,
+    _executions: tuple[Mapping[str, object], ...],
+) -> tuple[str, ...]:
+    del scratch
+    _feature_case(root, _macos_launch_agent_result)
+    return (
+        "label-derives-plist-filename",
+        "program-is-the-first-argument",
+        "run-at-load-is-preserved",
+    )
+
+
+def _windows_path_auditor(
+    root: Path,
+    scratch: Path,
+    _executions: tuple[Mapping[str, object], ...],
+) -> tuple[str, ...]:
+    del scratch
+    _feature_case(root, _windows_path_auditor_result)
+    return (
+        "drive-unc-rooted-and-relative-kinds",
+        "separators-normalize-without-posix-folding",
+    )
+
+
+def _python_service_example(
+    root: Path,
+    scratch: Path,
+    _executions: tuple[Mapping[str, object], ...],
+) -> tuple[str, ...]:
+    del scratch
+    _feature_case(root, _python_service_example_result)
+    return (
+        "page-size-bounds-the-first-page",
+        "unknown-cluster-returns-404",
+    )
+
+
+def _react_dashboard_example(
+    root: Path,
+    scratch: Path,
+    _executions: tuple[Mapping[str, object], ...],
+) -> tuple[str, ...]:
+    del scratch
+    _feature_case(root, _react_dashboard_example_result)
+    return (
+        "deselect-keeps-the-fetched-dataset",
+        "fetch-count-stays-one",
+    )
+
+
+def _regenerative_roundtrip(
+    root: Path,
+    scratch: Path,
+    _executions: tuple[Mapping[str, object], ...],
+) -> tuple[str, ...]:
+    del scratch
+    _feature_case(root, _regenerative_roundtrip_result)
+    return (
+        "whitespace-normalizes-before-aggregation",
+        "repeated-order-lines-aggregate",
+        "manifest-identity-is-deterministic",
+    )
+
+
+def _backend_base(
+    root: Path,
+    scratch: Path,
+    _executions: tuple[Mapping[str, object], ...],
+) -> tuple[str, ...]:
+    del scratch
+    _feature_case(root, _backend_base_result)
+    return (
+        "known-resource-is-local",
+        "missing-resource-is-typed-404",
+        "request-path-records-zero-upstream-calls",
+    )
+
+
+def _frontend_base(
+    root: Path,
+    scratch: Path,
+    _executions: tuple[Mapping[str, object], ...],
+) -> tuple[str, ...]:
+    del scratch
+    _feature_case(root, _frontend_base_result)
+    harness = sample_harness_root(root) / "acceptance" / "execution.json"
+    target = json.loads(harness.read_text(encoding="utf-8"))["target"]
+    if FlavorAxis.IMPLEMENTATION_UI_FRAMEWORK.value in target:
+        raise SampleFailure("frontend base selected React in its default target")
+    languages = target[FlavorAxis.IMPLEMENTATION_LANGUAGE_ECOSYSTEM.value]
+    if languages != ["flavor://literate-ai/lang-javascript"]:
+        raise SampleFailure("frontend base did not pin JavaScript")
+    return (
+        "landmarks-render-in-order",
+        "react-stays-unselected",
+        "javascript-page-is-pinned",
+    )
+
+
+def _webmcp_page(
+    root: Path,
+    scratch: Path,
+    _executions: tuple[Mapping[str, object], ...],
+) -> tuple[str, ...]:
+    del scratch
+    _feature_case(root, _webmcp_page_result)
+    return (
+        "tool-field-updates-visible-title",
+        "missing-title-is-a-structured-error",
+    )
+
+
 def _framework_readiness(
     root: Path,
     scratch: Path,
@@ -6469,23 +6642,34 @@ HANDLERS: dict[
         tuple[str, ...],
     ],
 ] = {
+    "backend-base": _backend_base,
     "containerized-log-tally": _containerized_log_tally,
     "critical-path-scheduler": _critical_path_scheduler,
     "cuda-foundation": _cuda_foundation,
     "dependency-planner": _dependency_planner,
     "durable-split-service": _durable_split_service,
+    "frontend-base": _frontend_base,
     "full-stack-rust-js": _full_stack_rust_js,
     "hello": _hello,
     "javascript-ledger-workbench": _javascript_ledger_workbench,
     "generated-library": _generated_library,
+    "linux-cgroup-budget": _linux_cgroup_budget,
+    "loan-risk-gate": _loan_risk_gate,
+    "macos-launch-agent": _macos_launch_agent,
     "service-stack": _service_stack,
     "multi-repository": _multi_repository,
     "model-routing": _model_routing,
+    "playback-controller": _playback_controller,
     "publication": _publication,
+    "python-service-example": _python_service_example,
+    "react-dashboard-example": _react_dashboard_example,
+    "regenerative-roundtrip": _regenerative_roundtrip,
     "security": _security,
     "empty-cache-restart": _empty_cache_restart,
     "flavor-matrix": _flavor_matrix,
     "framework-readiness": _framework_readiness,
+    "webmcp-page": _webmcp_page,
+    "windows-path-auditor": _windows_path_auditor,
 }
 
 
@@ -8620,8 +8804,15 @@ def project_test_receipt(
     source_cache_control: RebuildSourceCacheControl | None = None,
     source_cache_decision: RebuildSourceCacheDecision | None = None,
     source_cache_lifecycle_path: Path | None = None,
+    tested_pin_binding_expectation: object | None = None,
 ) -> ProjectTestReceipt:
-    """Collapse one complete passing report into a tiny content-addressed receipt."""
+    """Collapse one complete passing report into a tiny content-addressed receipt.
+
+    With ``tested_pin_binding_expectation`` (the independently derived sample
+    scope, locks, plan and request) the receipt also names its conformance binding,
+    computed by the framework owner before the receipt bytes exist. Without it the
+    receipt is unchanged.
+    """
 
     policy = project_definition.test_receipt_policy
     if policy is None:
@@ -8834,6 +9025,20 @@ def project_test_receipt(
     if total < policy.minimum_test_count:
         raise SampleFailure(
             "conformance report contains fewer tests than project policy requires"
+        )
+    from literate_ai.application.sample_conformance_binding import (
+        sample_test_subject_members,
+        sample_test_suite_members,
+    )
+
+    # The framework-owned consumer recomputes this subject from the report; any
+    # divergence between the two constructions refuses here, in every real run.
+    if (
+        sample_test_subject_members(report) != subject_members
+        or sample_test_suite_members(report) != suite_members
+    ):
+        raise SampleFailure(
+            "conformance subject or suite members diverge from the framework owner"
         )
     suite_identity = canonical_identity(
         {"schema": "literate-ai/sample-test-suite@1", "members": suite_members}
@@ -9152,6 +9357,26 @@ def project_test_receipt(
         raise SampleFailure(
             "conformance receipt does not bind exact source-cache lifecycle membership"
         ) from exc
+    if tested_pin_binding_expectation is not None:
+        from literate_ai.application.sample_conformance_binding import (
+            sample_conformance_binding,
+        )
+
+        binding, _roots = sample_conformance_binding(
+            receipt, report, tested_pin_binding_expectation
+        )
+        receipt = replace(
+            receipt,
+            evidence=tuple(
+                sorted(
+                    (
+                        *receipt.evidence,
+                        ProjectTestEvidence("tested-pin-binding", binding.identity),
+                    ),
+                    key=lambda item: item.kind,
+                )
+            ),
+        )
     return receipt
 
 
@@ -9214,7 +9439,7 @@ def plan_recipes(root: Path) -> tuple[dict[str, object], ...]:
             ordered_flavors = _ordered_selected_flavors(
                 definition,
                 selected_flavors,
-                variant,
+                authority,
             )
             toolchain_constraints = _effective_toolchain_constraints(
                 ordered_flavors,
