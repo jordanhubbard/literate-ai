@@ -23800,20 +23800,20 @@ implementation, policy weakening, qualification or issue closure is recorded her
 ### [ ] CODEX-STATE-001 — Own per-invocation Codex SQLite and log state under finite limits
 
 - **Release target:** 1.4.0
-- **GitHub issue:** [#365](https://github.com/jordanhubbard/literate-ai/issues/365)
+- **GitHub issue:** [#365](https://github.com/jordanhubbard/literate-ai/issues/365), [#412](https://github.com/jordanhubbard/literate-ai/issues/412)
 
 - **Priority:** P0
 - **Owner:** Framework coding CLI process lifetime and provider command projection
-- **Direction:** Repair issue #365 without changing HOME, authentication, selected provider/model or finite resource limits.
-- **Conclusion:** Own provider-local SQLite and log state for each bounded Codex invocation. Preserve authentication, exact provider/model selection, caller resource ceilings and generated-output custody. Pending implementation and qualification remain in the existing worktree.
+- **Direction:** Repair issues #365 and #412 without changing HOME, authentication, selected provider/model or finite resource limits.
+- **Conclusion:** Own provider-local SQLite and log state and disable the optional remote plugin catalog for each bounded Codex invocation. Preserve authentication, exact provider/model selection, caller resource ceilings and generated-output custody.
 - **Depends on:** none
 - **Completion prerequisites:** none
 - **Implementation:**
-  - [ ] Own private Codex runtime-state directories across command, generation and diagnostic child lifetime.
-  - [ ] Bind supported sqlite_home and log_dir settings; preserve provider isolation, finite limits and cleanup.
+  - [x] Own private Codex runtime-state directories across command, generation and diagnostic child lifetime.
+  - [x] Bind supported `sqlite_home`, `log_dir`, and `features.remote_plugin=false` settings; preserve provider isolation, finite limits and cleanup.
 - **Evidence:**
-  - [ ] Retain the original finite-file-limit failure and prove supported CLI configuration, native private state routing, process lifetime and unchanged parent environment.
-  - [ ] Pass focused and full source gates, independent review before driver repin, installed/native finite-profile generation with an explicit operator model, and current-head integration gates.
+  - [x] Retain the original finite-file-limit failure and native catalog evidence (`verification/codex-private-runtime-development.json`, `verification/codex-catalog-native-development.json`, `verification/codex-state-integration-linux.json`), proving supported CLI configuration, native private state routing, process lifetime and unchanged parent environment.
+  - [ ] Complete confirming CI and resulting-main merge on the rebased candidate before closing this release-goal owner.
 
 ### [x] REMOTE-FILE-CEILING-001 — Preserve inherited file-size ceilings in remote evidence transport
 
