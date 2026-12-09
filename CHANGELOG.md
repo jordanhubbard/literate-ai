@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Automated Codex invocations avoid optional remote catalog downloads that can
+  exceed a caller's finite file-size limit (#412).
+
+- Coding CLI tasks and source generation keep Codex SQLite and diagnostic logs
+  in private invocation state, preserving authentication, selected models and
+  finite file limits (#365).
+
 - Documentation tooling: patch the two high-severity advisories detected during
   gate qualification with cross-spawn 7.1.1 and DOMPurify 3.5.0, preserving the
   dependency-audit gate and existing platform metadata.
