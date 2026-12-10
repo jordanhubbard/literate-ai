@@ -11,6 +11,9 @@
   and promotion, expose the read-only runner diagnostic on `--retained-project-plan`,
   and bound full authority re-checks to historical phase edges.
 
+- Generated project agent instructions lead to a standard-library bootstrap check
+  before requiring LitAI, preserving the pinned runtime and custom instructions (#332).
+
 - JavaScript generation guidance now requires an explicit grammar/package-context
   decision and nonexecuting valid/invalid carrier controls before syntax admission.
   Guarded builders, the Standard npm lifecycle and standalone generated drivers
