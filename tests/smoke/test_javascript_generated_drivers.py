@@ -192,7 +192,9 @@ class JavaScriptGeneratedDriverTests(unittest.TestCase):
             ):
                 root = Path(temporary)
                 carrier = root / "always-success.py"
-                carrier.write_text("raise SystemExit(0)\n")
+                carrier.write_text(
+                    "import sys; sys.stdin.buffer.read(); raise SystemExit(0)\n"
+                )
                 result, _source, output, artifact = self.invoke(
                     root, variant, [sys.executable, str(carrier)], invalid=True
                 )

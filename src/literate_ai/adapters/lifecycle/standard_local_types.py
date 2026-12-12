@@ -125,11 +125,39 @@ _HOST_PROCESS_ENVIRONMENT_KEYS = (
 )
 
 
+_WINDOWS_HOST_PROCESS_ENVIRONMENT_KEYS = (
+    "ALLUSERSPROFILE",
+    "APPDATA",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "INCLUDE",
+    "LIB",
+    "LIBPATH",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "SYSTEMDRIVE",
+    "UCRTVERSION",
+    "UNIVERSALCRTSDKDIR",
+    "VCINSTALLDIR",
+    "VCTOOLSINSTALLDIR",
+    "VSINSTALLDIR",
+    "WINDOWSSDKDIR",
+    "WINDOWSSDKVERSION",
+)
+
+
 def _host_process_environment() -> dict[str, str]:
     """Host keys a child interpreter needs when the packaged environment is empty."""
 
     environment = {"PATH": os.environ.get("PATH") or os.defpath}
-    for name in _HOST_PROCESS_ENVIRONMENT_KEYS:
+    keys = (
+        (*_HOST_PROCESS_ENVIRONMENT_KEYS, *_WINDOWS_HOST_PROCESS_ENVIRONMENT_KEYS)
+        if os.name == "nt"
+        else _HOST_PROCESS_ENVIRONMENT_KEYS
+    )
+    for name in keys:
         value = os.environ.get(name)
         if value:
             environment[name] = value

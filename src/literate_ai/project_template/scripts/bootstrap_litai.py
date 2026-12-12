@@ -21,7 +21,7 @@ from contextlib import suppress
 from pathlib import Path
 
 _OUTPUT_LIMIT = 1024 * 1024
-_OWNER_DIGEST = "6781788975f8a7acd8cf86cf353a209f917a01034157dcc698e18ea875a67ceb"
+_OWNER_DIGEST = "2ecdb31ba72d245050510d647b50410fa86e76c5512fcfb36033706d5c8e6734"
 
 
 def _process_owner():

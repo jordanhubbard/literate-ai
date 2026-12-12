@@ -96,6 +96,7 @@ from literate_ai.projects import (
     discover_project,
     project_boundary,
     project_observation_pass,
+    read_only_project_configuration_parses,
 )
 from literate_ai.storage import FileSystemCAS
 
@@ -773,18 +774,19 @@ class FilesystemComponentLockPlanner:
     ) -> tuple[ComponentLockResolutionPlan, ComponentCatalogSnapshot]:
         """Plan from one catalog observation and return that exact observation."""
 
-        snapshot = self.snapshot(component_root, flavor_roots=flavor_roots)
-        plan = self.plan_snapshot(
-            snapshot,
-            target_name=target_name,
-            flavor_selectors=flavor_selectors,
-            **(
-                {"lineage_flavors": lineage_flavors}
-                if lineage_flavors is not None
-                else {}
-            ),
-        )
-        return plan, snapshot
+        with read_only_project_configuration_parses(), project_observation_pass():
+            snapshot = self.snapshot(component_root, flavor_roots=flavor_roots)
+            plan = self.plan_snapshot(
+                snapshot,
+                target_name=target_name,
+                flavor_selectors=flavor_selectors,
+                **(
+                    {"lineage_flavors": lineage_flavors}
+                    if lineage_flavors is not None
+                    else {}
+                ),
+            )
+            return plan, snapshot
 
     def plan_snapshot(
         self,

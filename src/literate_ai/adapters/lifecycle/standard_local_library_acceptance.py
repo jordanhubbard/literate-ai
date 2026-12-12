@@ -217,16 +217,20 @@ class _StandardLocalLibraryAcceptanceMixin:
         environment.pop("PYTHONPATH", None)
         environment.pop("NODE_PATH", None)
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
+        runner_temp = os.environ.get("RUNNER_TEMP") if os.name == "nt" else None
+        temp_parent = (
+            runner_temp if runner_temp and Path(runner_temp).is_dir() else None
+        )
         temporary = Path(
             tempfile.mkdtemp(
-                prefix="litai-library-acceptance-",
+                prefix="la-" if os.name == "nt" else "litai-library-acceptance-",
                 # Native metadata must name the same physical coordinates as
                 # the held v2 input observers (macOS commonly aliases /var).
                 # Resolve the parent BEFORE exclusively creating our new child;
                 # never resolve/adopt a possibly replaced temporary child.
-                dir=Path(tempfile.gettempdir()).resolve(strict=True)
+                dir=Path(temp_parent or tempfile.gettempdir()).resolve(strict=True)
                 if rust_v2
-                else None,
+                else temp_parent,
             )
         )
         rust_observation = None

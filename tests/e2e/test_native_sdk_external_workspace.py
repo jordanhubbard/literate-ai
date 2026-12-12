@@ -119,11 +119,14 @@ class NativeSdkExternalWorkspaceTests(unittest.TestCase):
             workspace.require_unchanged()
         f.remove_source()
 
-        def _remove_readonly(func, path, exc):
+        def _remove_readonly(func, path, _exc):
             os.chmod(path, stat.S_IWRITE)
             func(path)
 
-        shutil.rmtree(root, onexc=_remove_readonly)
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(root, onexc=_remove_readonly)
+        else:
+            shutil.rmtree(root, onerror=_remove_readonly)
         relocated = materialize_native_sdk(
             product.snapshot,
             expected_identity=product.snapshot.identity,
@@ -224,9 +227,7 @@ class NativeSdkExternalWorkspaceTests(unittest.TestCase):
                 source=source,
                 sdk_root="sdk",
             )
-            self.assertEqual(
-                expanded, (f"{source}/input", str(workspace.root / "sdk"))
-            )
+            self.assertEqual(expanded, (f"{source}/input", str(workspace.root / "sdk")))
 
     def test_ended_scope_refuses_an_existing_grant_before_execution(self):
         f = self.fixture

@@ -39,9 +39,23 @@ def process_tree_termination_wait_seconds(*, platform_name: str | None = None) -
 # job-object setup itself failed.
 
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS = 1
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_TERMINATE = 0x0001
+
+
+class _JobObjectBasicAccountingInformation(ctypes.Structure):
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_int64),
+        ("TotalKernelTime", ctypes.c_int64),
+        ("ThisPeriodTotalUserTime", ctypes.c_int64),
+        ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+        ("TotalPageFaultCount", ctypes.c_uint32),
+        ("TotalProcesses", ctypes.c_uint32),
+        ("ActiveProcesses", ctypes.c_uint32),
+        ("TotalTerminatedProcesses", ctypes.c_uint32),
+    ]
 
 
 class _IoCounters(ctypes.Structure):
@@ -120,6 +134,24 @@ class WindowsProcessTreeJob:
             with suppress(OSError):
                 self._kernel32.CloseHandle(process_handle)
         return bool(assigned)
+
+    def has_active_processes(self) -> bool:
+        """Report whether any process is still running inside this job."""
+
+        if self._closed:
+            return False
+        info = _JobObjectBasicAccountingInformation()
+        try:
+            queried = self._kernel32.QueryInformationJobObject(
+                self._handle,
+                _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+                None,
+            )
+        except OSError:
+            return False
+        return bool(queried) and info.ActiveProcesses > 0
 
     def terminate(self) -> bool:
         """Kill every process currently in the job, in one atomic call."""
@@ -219,6 +251,15 @@ class ProcessTreeOwnership:
                 return
             self.job = None
         job.close()
+
+    def has_live_processes(self) -> bool:
+        """Report whether the owned Windows Job Object still has live processes."""
+
+        with self._job_lock:
+            job = self.job
+            if job is None:
+                return False
+            return job.has_active_processes()
 
     def terminate(self) -> bool:
         """Return only confirmed Job termination, including repeated cleanup.
@@ -411,6 +452,20 @@ def _await_termination_or_give_up(process: subprocess.Popen[Any]) -> None:
         process.communicate(timeout=_TREE_KILL_GRACE_SECONDS)
 
 
+def _windows_popen_args(args: Sequence[str]) -> list[str] | str:
+    argv = list(args)
+    if (
+        os.name == "nt"
+        and argv
+        and str(argv[0]).lower().endswith((".cmd", ".bat"))
+        and not any('"' in item or "\r" in item or "\n" in item for item in argv)
+    ):
+        comspec = os.environ.get("COMSPEC", "cmd.exe")
+        inner = " ".join(f'"{item}"' for item in argv)
+        return f'"{comspec}" /d /s /c "{inner}"'
+    return argv
+
+
 def run_with_tree_kill(
     args: Sequence[str],
     *,
@@ -444,7 +499,7 @@ def run_with_tree_kill(
         if umask is not None and os.name != "nt":
             popen_kwargs["umask"] = umask
         process = subprocess.Popen(
-            args,
+            _windows_popen_args(args),
             cwd=cwd,
             env=dict(env) if env is not None else None,
             stdin=stdin,
