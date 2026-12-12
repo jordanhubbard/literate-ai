@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
 from unittest.mock import patch
 
@@ -348,6 +349,7 @@ def _author_diamond_provider_project(
     *,
     target_name: str,
     distribution: InstalledFrameworkDistribution,
+    environment: Mapping[str, str] | None = None,
 ) -> tuple[Path, list[str]]:
     """Create a canonical 3-library Rust diamond project (`beta`, `alpha`, `gamma`)."""
     init_flavors = [
@@ -598,7 +600,9 @@ def _author_diamond_provider_project(
     exec_plan = FilesystemStandardProjectPlanningAdapter().plan_for_coding_cli(
         authority.locked, coding_cli="claude"
     )
-    closure = project_locked_standard_toolchain_closure(authority.locked, exec_plan)
+    closure = project_locked_standard_toolchain_closure(
+        authority.locked, exec_plan, environment=environment
+    )
     contracts = {c.component_revision: c for c in closure.contracts}
 
     oracle_dir = root / "litai/verification/acceptance/diamond"
@@ -1149,14 +1153,45 @@ class AuthoredDiamondQualificationE2ETests(unittest.TestCase):
     def setUp(self) -> None:
         if shutil.which("cargo") is None or shutil.which("rustc") is None:
             self.skipTest("Cargo/rustc unavailable")
-        tmp = tempfile.TemporaryDirectory(prefix="litai-authored-diamond-")
+        # Use direct non-shim cargo/rustc dir on PATH (scrubbed HOME/RUSTUP_HOME)
+        # before toolchain closure projection observes host binaries on macOS.
+        host_path = os.environ.get("PATH", "")
+        rust_bin_dir: str | None = None
+        if shutil.which("rustup") is not None:
+            probe = subprocess.run(
+                ["rustup", "which", "cargo"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if probe.returncode == 0 and probe.stdout.strip():
+                candidate = Path(probe.stdout.strip()).resolve().parent
+                cargo_name = "cargo.exe" if os.name == "nt" else "cargo"
+                rustc_name = "rustc.exe" if os.name == "nt" else "rustc"
+                if (candidate / cargo_name).is_file() and (
+                    candidate / rustc_name
+                ).is_file():
+                    rust_bin_dir = str(candidate)
+        self.host_path = (
+            f"{rust_bin_dir}{os.pathsep}{host_path}" if rust_bin_dir else host_path
+        )
+        short_temp_dir = (
+            os.environ.get("RUNNER_TEMP") or None if os.name == "nt" else None
+        )
+        tmp = tempfile.TemporaryDirectory(
+            prefix="ad-" if os.name == "nt" else "litai-authored-diamond-",
+            dir=short_temp_dir,
+        )
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
         self.distribution = _test_distribution()
-        self.provider_root = self.base / "provider"
+        self.provider_root = self.base / ("p" if os.name == "nt" else "provider")
         self.provider_root.mkdir()
         self.gamma_root, self.flavors = _author_diamond_provider_project(
-            self.provider_root, target_name="host", distribution=self.distribution
+            self.provider_root,
+            target_name="host",
+            distribution=self.distribution,
+            environment={**os.environ, "PATH": self.host_path},
         )
 
         def resolver(driver):
@@ -1173,30 +1208,13 @@ class AuthoredDiamondQualificationE2ETests(unittest.TestCase):
             patcher = patch(target, side_effect=resolver)
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.cli_dir = self.base / "coding-cli"
+        self.cli_dir = self.base / ("c" if os.name == "nt" else "coding-cli")
         self.cli = AuthoredCodingCLI(self.cli_dir)
         self.cli.set_components(_diamond_component_files())
-        self.cargo_home = self.base / "cargo-home"
+        self.cargo_home = self.base / ("h" if os.name == "nt" else "cargo-home")
         self.cargo_home.mkdir()
-        self.scratch_parent = self.base / "scratch"
+        self.scratch_parent = self.base / ("s" if os.name == "nt" else "scratch")
         self.scratch_parent.mkdir()
-        # Use direct non-shim cargo/rustc dir on PATH (scrubbed HOME/RUSTUP_HOME).
-        host_path = os.environ.get("PATH", "")
-        rust_bin_dir: str | None = None
-        if shutil.which("rustup") is not None:
-            probe = subprocess.run(
-                ["rustup", "which", "cargo"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if probe.returncode == 0 and probe.stdout.strip():
-                candidate = Path(probe.stdout.strip()).resolve().parent
-                if (candidate / "cargo").is_file() and (candidate / "rustc").is_file():
-                    rust_bin_dir = str(candidate)
-        self.host_path = (
-            f"{rust_bin_dir}{os.pathsep}{host_path}" if rust_bin_dir else host_path
-        )
         self.producer_env = {
             **os.environ,
             "PATH": f"{self.cli_dir}{os.pathsep}{self.host_path}",

@@ -129,6 +129,9 @@ class ProjectLayoutMigrationWideIdTests(unittest.TestCase):
             with self.subTest(sample=sample), self.assertRaises(ValueError):
                 migration._decode_node(sample)
 
+    @unittest.skipIf(
+        os.name == "nt", "exclusive legacy migration requires POSIX custody"
+    )
     def test_wide_native_ids_roundtrip_through_plan_journal_and_guard(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve() / "repo"

@@ -171,6 +171,12 @@ class IssueWorkEndToEndCliTests(unittest.TestCase):
         gh_path.chmod(
             gh_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
         )
+        if os.name == "nt":
+            gh_cmd = bin_dir / "gh.cmd"
+            gh_cmd.write_text(
+                f'@echo off\r\n"{sys.executable}" "{gh_path}" %*\r\n',
+                encoding="utf-8",
+            )
 
         state_path = tmp / "github-state.json"
         state_path.write_text(

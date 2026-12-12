@@ -67,10 +67,14 @@ class FilesystemProjectUpdateAdapterTests(unittest.TestCase):
                 empty=True,
             )
             skill = target / "litai" / "SKILL.md"
-            skill.write_text(skill.read_text(encoding="utf-8") + "\nlocal\n")
+            skill.write_text(
+                skill.read_text(encoding="utf-8") + "\nlocal\n",
+                encoding="utf-8",
+            )
             conflict_target = target / "litai" / conflict_path
             conflict_target.write_text(
-                conflict_target.read_text(encoding="utf-8") + "\nlocal\n"
+                conflict_target.read_text(encoding="utf-8") + "\nlocal\n",
+                encoding="utf-8",
             )
             before = {
                 path.relative_to(target).as_posix(): path.read_bytes()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -288,7 +289,10 @@ class RetainedCommandRenewalE2ETests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(build_proc.returncode, 0, build_proc.stderr)
-            self.assertTrue((disposable / "build/app").is_file())
+            self.assertTrue(
+                (disposable / "build/app").is_file()
+                or (os.name == "nt" and (disposable / "build/app.exe").is_file())
+            )
             run_proc = subprocess.run(
                 [
                     "make",

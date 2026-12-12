@@ -757,13 +757,32 @@ def build_isolated_python_launcher(
         f"exec {shlex.quote(str(interpreter.executable))} -I -S -B "
         f'{shlex.quote(str(bootstrap_path))} "$@"\n'
     )
-    python3_shim = bin_dir / "python3"
-    python_shim = bin_dir / "python"
-    for shim in (python3_shim, python_shim):
+    python3_posix = bin_dir / "python3"
+    python_posix = bin_dir / "python"
+    for shim in (python3_posix, python_posix):
         with shim.open("xb") as handle:
             handle.write(shim_script.encode("utf-8"))
         if os.name != "nt":
             os.chmod(shim, 0o700)
+
+    if os.name == "nt":
+        clear_lines = "\r\n".join(
+            f'set "{name}="' for name in sorted(FORBIDDEN_AMBIENT_PYTHON_ENV_VARS)
+        )
+        cmd_script = (
+            "@echo off\r\n"
+            "setlocal\r\n"
+            f"{clear_lines}\r\n"
+            f'"{interpreter.executable}" -I -S -B "{bootstrap_path}" %*\r\n'
+            "exit /b %ERRORLEVEL%\r\n"
+        )
+        python3_shim = bin_dir / "python3.cmd"
+        python_cmd_shim = bin_dir / "python.cmd"
+        for shim in (python3_shim, python_cmd_shim):
+            with shim.open("xb") as handle:
+                handle.write(cmd_script.encode("utf-8"))
+    else:
+        python3_shim = python3_posix
 
     current_path = os.environ.get("PATH", "")
     env_overrides: dict[str, str] = {
@@ -828,9 +847,10 @@ def verify_sealed_python_import_origins(
 import importlib, json, sys
 from pathlib import Path
 
-targets = json.loads(sys.argv[1])
+payload = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+targets = payload["targets"]
 stdlib_roots = [
-    str(Path(p).resolve()) for p in json.loads(sys.argv[2]) if Path(p).exists()
+    str(Path(p).resolve()) for p in payload["stdlib_paths"] if Path(p).exists()
 ]
 
 # 1. Confirm ambient canary cannot be imported.
@@ -887,6 +907,22 @@ print(json.dumps({"observations": observations}))
             "raise RuntimeError('ambient shadow leaked')\n", encoding="utf-8"
         )
 
+        probe_dir = canary_root / ".litai-probe"
+        probe_dir.mkdir(mode=0o700)
+        probe_script = probe_dir / "probe.py"
+        probe_script.write_text(probe_code + "\n", encoding="utf-8", newline="\n")
+        probe_args = probe_dir / "args.json"
+        probe_args.write_text(
+            json.dumps(
+                {
+                    "targets": targets,
+                    "stdlib_paths": list(launcher.interpreter.stdlib_paths),
+                }
+            ),
+            encoding="utf-8",
+            newline="\n",
+        )
+
         probe_env = dict(os.environ)
         for key in launcher.removed_environment_keys:
             probe_env.pop(key, None)
@@ -897,10 +933,8 @@ print(json.dumps({"observations": observations}))
         completed = subprocess.run(
             [
                 str(launcher.python3_shim),
-                "-c",
-                probe_code,
-                json.dumps(targets),
-                json.dumps(list(launcher.interpreter.stdlib_paths)),
+                str(probe_script),
+                str(probe_args),
             ],
             capture_output=True,
             text=True,

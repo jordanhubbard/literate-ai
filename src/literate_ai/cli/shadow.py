@@ -120,6 +120,7 @@ def _bounded_git(
                 "git",
                 "--no-pager",
                 "--no-optional-locks",
+                *(("-c", "core.longpaths=true") if os.name == "nt" else ()),
                 "-c",
                 "core.fsmonitor=false",
                 "-c",

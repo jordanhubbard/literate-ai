@@ -58,7 +58,7 @@ def read_migration_file(path: Path, *, maximum_bytes, fail, stamp):
     # Ancestors are held before the first leaf metadata/read access. Keeping the
     # original leaf handle with no-write/no-delete sharing also excludes a
     # same-size, restored-timestamp writer, not merely name substitution.
-    with hold_qualification_workspace_namespace(path.parent, read_only=True) as current:
+    with hold_qualification_workspace_namespace(path.parent) as current:
         kernel = _Kernel32Windows()
         handle = kernel.open_reparse_aware(
             str(path), share_delete=False, share_write=False
@@ -153,5 +153,5 @@ def flush_migration_directory(directory: Path) -> None:
     # ordinary directory descriptor. Journal contents were fsynced separately.
     # Whole-operation admission must decide the supported crash-consistency
     # contract; this leaf helper cannot certify it by swallowing an OS error.
-    with hold_qualification_workspace_namespace(directory, read_only=True) as current:
+    with hold_qualification_workspace_namespace(directory) as current:
         current()

@@ -63,7 +63,12 @@ _PAYLOAD_FILE_RE = re.compile(
     r"^(?:manifest\.json|d-[0-9a-f]{64}-[0-9]+\.html|u-index-[0-9]+\.html|u-[0-9a-f]{64}-[0-9]+\.html)$"
 )
 _METADATA_FILE_RE = re.compile(r"^[0-9a-f]{64}\.json$")
-_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_DIR_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
 
 
 class _RerenderRecoverySourceCustody:

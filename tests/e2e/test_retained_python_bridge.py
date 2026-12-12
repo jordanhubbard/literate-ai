@@ -230,20 +230,21 @@ def _write_legacy_python_consumer(target: Path) -> None:
     target.mkdir(parents=True)
     (target / "calcapp").mkdir()
     (target / "tests").mkdir()
-    (target / "calcapp" / "__init__.py").write_text("", encoding="utf-8")
+    (target / "calcapp" / "__init__.py").write_text("", encoding="utf-8", newline="\n")
     (target / "calcapp" / "legacy_math.py").write_text(
-        _CONSUMER_LEGACY_MATH, encoding="utf-8"
+        _CONSUMER_LEGACY_MATH, encoding="utf-8", newline="\n"
     )
     (target / "calcapp" / "engine.py").write_text(
-        _CONSUMER_ENGINE_BEFORE, encoding="utf-8"
+        _CONSUMER_ENGINE_BEFORE, encoding="utf-8", newline="\n"
     )
-    (target / "tests" / "__init__.py").write_text("", encoding="utf-8")
+    (target / "tests" / "__init__.py").write_text("", encoding="utf-8", newline="\n")
     (target / "tests" / "test_engine.py").write_text(
-        _CONSUMER_TEST_SUITE, encoding="utf-8"
+        _CONSUMER_TEST_SUITE, encoding="utf-8", newline="\n"
     )
     (target / "Makefile").write_text(
         "test:\n\tpython3 -m unittest discover -s tests -v\n",
         encoding="utf-8",
+        newline="\n",
     )
 
 
@@ -868,7 +869,7 @@ class RetainedPythonBridgeE2ETests(unittest.TestCase):
             # Perform direct post-retirement setup to test every drift axis cleanly.
             (impl / "calcapp/legacy_math.py").unlink()
             (impl / "calcapp/engine.py").write_text(
-                _CONSUMER_ENGINE_AFTER, encoding="utf-8"
+                _CONSUMER_ENGINE_AFTER, encoding="utf-8", newline="\n"
             )
             _write_bridge_files(
                 consumer,

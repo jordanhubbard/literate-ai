@@ -353,7 +353,8 @@ class InitialMetadataActionTests(unittest.TestCase):
                     owner.publish_all()
                 self.assertTrue((owner.path / "files/d000000/data").is_file())
         self.assertEqual((self.root / "NEW/foreign").read_bytes(), b"keep")
-        self.assertFalse((self.root / "new").exists())
+        self.assertNotIn("new", {entry.name for entry in self.root.iterdir()})
+        self.assertFalse((self.root / "NEW/data").exists())
 
     def test_foreign_nested_staging_member_refuses_before_any_effect(self):
         self.metadata = (RetainedLayoutMetadataIntent("new/deep/data", b"new"),)

@@ -268,7 +268,12 @@ class ShadowPlanCliTests(unittest.TestCase):
                 self.assertEqual(shadow_module._directory_bytes(root), 5)
 
     def setUp(self) -> None:
-        temporary = tempfile.TemporaryDirectory(prefix="shadow test ")
+        short_temp_dir = (
+            os.environ.get("RUNNER_TEMP") or None if os.name == "nt" else None
+        )
+        temporary = tempfile.TemporaryDirectory(
+            prefix="shadow test ", dir=short_temp_dir
+        )
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.upstream = self.root / "upstream"

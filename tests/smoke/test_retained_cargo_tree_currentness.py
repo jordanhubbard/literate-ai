@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -88,6 +89,7 @@ class CargoTreeCurrentnessTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tree.require_unchanged()
 
+    @unittest.skipIf(os.name == "nt", "POSIX st_ctime_ns change-time identity")
     def test_write_and_restore_after_initial_census_refuses(self):
         original = subject._inventory
         calls = 0
@@ -98,6 +100,7 @@ class CargoTreeCurrentnessTests(unittest.TestCase):
             value = original(*args, **kwargs)
             calls += 1
             if calls == 1:
+                time.sleep(0.02)
                 self.payload.write_bytes(b"temporary change")
                 self.payload.write_bytes(b"original payload")
                 os.utime(self.payload, ns=(before.st_atime_ns, before.st_mtime_ns))
@@ -110,6 +113,11 @@ class CargoTreeCurrentnessTests(unittest.TestCase):
     def test_write_after_closing_census_is_still_checked(self):
         original = subject._inventory
         calls = 0
+        before = self.payload.stat()
+        os.utime(
+            self.payload,
+            ns=(before.st_atime_ns - 2_000_000_000, before.st_mtime_ns - 2_000_000_000),
+        )
 
         def census(*args, **kwargs):
             nonlocal calls

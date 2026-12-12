@@ -48,7 +48,9 @@ class ExclusiveCacheLockPosixTests(unittest.TestCase):
                     path,
                     _on_locked_creation=lambda _fd, created: observed.append(created),
                 ):
-                    self.assertEqual(path.read_bytes(), b"\0")
+                    if os.name != "nt":
+                        self.assertEqual(path.read_bytes(), b"\0")
+                self.assertEqual(path.read_bytes(), b"\0")
             self.assertEqual(observed, [True, False])
 
     def test_foreign_creation_winning_the_exclusive_open_is_not_attributed_to_us(self):

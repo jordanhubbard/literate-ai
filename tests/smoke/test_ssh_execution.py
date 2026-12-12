@@ -280,7 +280,7 @@ class LocalStubSshRunner:
         self.calls.append(tuple(argv))
         if argv[0] == "scp":
             source, destination = argv[-2], argv[-1]
-            if ":" in destination and not destination.startswith("/"):
+            if ":" in destination and not Path(destination).is_absolute():
                 remote_target = self._map_remote(destination.split(":", 1)[1])
                 remote_target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, remote_target)

@@ -47,7 +47,12 @@ from .html_tree_rerender_state import (
 from .repository_refresh import _local_identity_wire
 from .retained_project_inputs import _root
 
-_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_DIR_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
 _WRAPPER_RE = re.compile(r"^\.staging-[0-9a-f]{32}$")
 _GEN_RE = re.compile(r"^g-[0-9a-f]{64}$")
 _PAYLOAD_FILE_RE = re.compile(

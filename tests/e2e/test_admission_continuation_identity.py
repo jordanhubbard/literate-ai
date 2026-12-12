@@ -46,6 +46,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import unittest
 from dataclasses import dataclass, field
@@ -179,6 +180,10 @@ def observe_owners():
         yield seen
 
 
+@unittest.skipUnless(
+    shutil.which("make") and os.name == "posix",
+    "the starter Make build needs GNU make on a POSIX host",
+)
 class _PublicAdmissionContinuation(unittest.TestCase):
     """Generate-and-admit, then continue from accepted source, through `main`."""
 

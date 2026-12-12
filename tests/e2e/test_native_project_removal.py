@@ -287,10 +287,11 @@ class NativeProjectRemovalTests(unittest.TestCase):
 
         child = self.root / "litai"
         lock = ProjectConfigurationStore.lock_path(self.root)
-        self._late_git_boundary(child)
+        lock_bytes = lock.read_bytes() if lock.exists() else b"\0"
+        self._late_git_boundary(child, locked_files={lock: lock_bytes})
         self.assertEqual(lock.read_bytes(), git_at(child, "show", "HEAD:" + lock.name))
 
-    def _late_git_boundary(self, child):
+    def _late_git_boundary(self, child, *, locked_files=None):
         from literate_ai.adapters import native_project_removal as removal
         from literate_ai.cli.dispatch import main
 
@@ -303,7 +304,7 @@ class NativeProjectRemovalTests(unittest.TestCase):
             nonlocal injected
             result = original(root, *args, **kwargs)
             if args[0] == "diff" and not injected:
-                commit_independent_repository(child)
+                commit_independent_repository(child, locked_files=locked_files)
                 injected = True
             return result
 
