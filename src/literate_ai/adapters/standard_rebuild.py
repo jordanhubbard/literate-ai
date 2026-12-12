@@ -635,6 +635,8 @@ def assemble_filesystem_standard_rebuild_adapter(
     action_result_source=None,
     action_finalize_profile: ContentIdentity | None = None,
     action_finalize_verifier=None,
+    required_action_worker_id: str | None = None,
+    required_action_phases: tuple[LifecycleActionKind, ...] = (),
     binding: ResolvedStandardProjectLifecycleDriver | None = None,
     independent_acceptance_oracle: LocalIndependentAcceptanceOracle | None = None,
     pipeline_model: str | None = None,
@@ -723,6 +725,46 @@ def assemble_filesystem_standard_rebuild_adapter(
                 "action_execution.admission_failed",
                 "configured command indexing could not be admitted",
             ) from exc
+    if required_action_worker_id is not None or required_action_phases:
+        if action_workers is None:
+            raise FilesystemStandardRebuildError(
+                "action_execution.configuration_missing",
+                "selected action-protocol command worker requires private "
+                "action-execution.json configuration",
+            )
+        selected_action_worker = (
+            next(
+                (
+                    worker
+                    for worker in action_workers.workers
+                    if worker.worker_id == required_action_worker_id
+                ),
+                None,
+            )
+            if required_action_worker_id is not None
+            else None
+        )
+        if required_action_worker_id is not None and selected_action_worker is None:
+            raise FilesystemStandardRebuildError(
+                "action_admission.worker_unavailable",
+                f"selected action worker {required_action_worker_id!r} is not "
+                "admitted by action-execution.json",
+            )
+        for required_phase in required_action_phases:
+            targets = (
+                (selected_action_worker,)
+                if selected_action_worker is not None
+                else action_workers.workers
+            )
+            if not any(
+                action_workers.supports_phase(worker, required_phase)
+                for worker in targets
+            ):
+                raise FilesystemStandardRebuildError(
+                    f"action_{required_phase.value}.not_configured",
+                    f"{required_phase.value.upper()} is not configured on the "
+                    "selected action worker",
+                )
     remote_generate = action_workers is not None and any(
         action_workers.supports_phase(worker, LifecycleActionKind.GENERATE)
         for worker in action_workers.workers

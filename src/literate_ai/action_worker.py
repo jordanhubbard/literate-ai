@@ -292,6 +292,38 @@ def _observe_telemetry(args, telemetry_receiver) -> int:
     return 2
 
 
+def _config_passthrough(raw_argv: list[str] | None) -> tuple[str, list[str]] | None:
+    """Detect explicit ``--config`` delegation before argparse parses raw flags."""
+    tokens = list(sys.argv[1:] if raw_argv is None else raw_argv)
+    config_value = None
+    remaining: list[str] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--":
+            remaining.extend(tokens[index:])
+            break
+        if token == "--config":
+            if config_value is not None or index + 1 >= len(tokens):
+                raise ValueError("invalid --config option")
+            config_value = tokens[index + 1]
+            index += 2
+            continue
+        if token.startswith("--config="):
+            if config_value is not None:
+                raise ValueError("duplicate --config option")
+            config_value = token.split("=", 1)[1]
+            if not config_value:
+                raise ValueError("empty --config option")
+            index += 1
+            continue
+        remaining.append(token)
+        index += 1
+    if config_value is None:
+        return None
+    return config_value, remaining
+
+
 def main(
     argv=None,
     *,
@@ -306,7 +338,39 @@ def main(
     finalize_worker: ConfiguredFinalizeWorker | None = None,
     telemetry_receiver=None,
 ) -> int:
+    try:
+        delegated = _config_passthrough(argv)
+    except ValueError:
+        print("Invalid lifecycle-action request or receiver binding", file=sys.stderr)
+        return 2
+    if delegated is not None:
+        if any(
+            worker is not None
+            for worker in (
+                build_worker,
+                test_worker,
+                execute_worker,
+                accept_worker,
+                generate_worker,
+                package_worker,
+                finalize_worker,
+                telemetry_receiver,
+            )
+        ):
+            print(
+                "Invalid lifecycle-action request or receiver binding",
+                file=sys.stderr,
+            )
+            return 2
+        from literate_ai import standard_receiver
+
+        config_path, passthrough = delegated
+        return standard_receiver.main(["--config", config_path, *passthrough])
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--config",
+        help="private literate-ai/standard-receiver@1 JSON configuration file",
+    )
     parser.add_argument("--worker-identity-env", default="LITAI_ACTION_WORKER_IDENTITY")
     parser.add_argument("--cas", required=True, type=Path)
     parser.add_argument("--workspace", required=True, type=Path)
