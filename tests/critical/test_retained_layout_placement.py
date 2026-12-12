@@ -590,3 +590,33 @@ with se.acquire_initial_source_recovery_execution(
         self.assertEqual(
             (case.root / "new/retained/src/data").read_bytes(), b"original bytes\0"
         )
+
+    def test_prerequisites_refuse_before_native_fstat_inspection(self):
+        case, _original, metadata, plan = self.fixture()
+        with patch.object(
+            os, "fstat", side_effect=AssertionError("native fstat before prerequisite")
+        ):
+            with self.assertRaisesRegex(ValueError, "acknowledgement"):
+                driver.execute_initial_layout_placement(
+                    case.root,
+                    plan=plan,
+                    metadata=metadata,
+                    expected_plan_identity=plan.identity,
+                    acknowledge=False,
+                )
+            with self.assertRaisesRegex(TypeError, "Typed initial placement plan"):
+                driver.execute_initial_layout_placement(
+                    case.root,
+                    plan={"fake": "plan"},
+                    metadata=metadata,
+                    expected_plan_identity=plan.identity,
+                    acknowledge=True,
+                )
+            with self.assertRaisesRegex(ValueError, "acknowledgement differs"):
+                driver.execute_initial_layout_placement(
+                    case.root,
+                    plan=plan,
+                    metadata=metadata,
+                    expected_plan_identity="sha256:" + "0" * 64,
+                    acknowledge=True,
+                )

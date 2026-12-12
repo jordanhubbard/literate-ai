@@ -936,6 +936,53 @@ class RetainedInitialPlacementAndRelocationTests(unittest.TestCase):
         self.assertTrue(rec["recovered"])
         self.assertEqual(_snapshot_tree(root), snap_before)
 
+    def test_relocation_prerequisites_refuse_before_native_fstat_inspection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "no-fstat-project"
+            root.mkdir()
+            valid_id = "sha256:" + "a" * 64
+            with mock.patch.object(
+                os,
+                "fstat",
+                side_effect=AssertionError("native fstat before prerequisite"),
+            ):
+                with self.assertRaises(relocation.RetainedRelocationError) as ctx:
+                    relocation.apply_relocate_implementation(
+                        root,
+                        expected_plan_identity=valid_id,
+                        acknowledge=False,
+                        allow_host_execution=True,
+                    )
+                self.assertEqual(
+                    ctx.exception.code, "relocate.acknowledgement_required"
+                )
+
+                with self.assertRaises(relocation.RetainedRelocationError) as ctx:
+                    relocation.apply_relocate_implementation(
+                        root,
+                        expected_plan_identity=valid_id,
+                        acknowledge=True,
+                        allow_host_execution=False,
+                    )
+                self.assertEqual(ctx.exception.code, "relocate.host_execution_required")
+
+                with self.assertRaises(relocation.RetainedRelocationError) as ctx:
+                    relocation.apply_relocate_implementation(
+                        root,
+                        expected_plan_identity="not-a-sha256-uri",
+                        acknowledge=True,
+                        allow_host_execution=True,
+                    )
+                self.assertEqual(ctx.exception.code, "relocate.plan_invalid")
+
+                with self.assertRaises(relocation.RetainedRelocationError) as ctx:
+                    relocation.recover_relocate_implementation(
+                        root, acknowledge=False, allow_host_execution=True
+                    )
+                self.assertEqual(
+                    ctx.exception.code, "relocate.recovery_authorization_required"
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

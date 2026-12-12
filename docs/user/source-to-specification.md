@@ -269,14 +269,31 @@ semantics block project promotion instead of becoming a fabricated
 `portable-application/run`.
 
 For incremental conversion of an existing retained adopted project, use
-`--integrate-project path/to/adopted-root` instead of `--project-target`. Acceptance
-creates the same source-free project beneath `.literate/native-projects/` and atomically
-registers its exact path, project identifier, and project-definition identity in the
-adopted root. The conversion-stage gate reopens every registered child, rejects registry
-drift and duplicate Component coordinates, and verifies each projection in the child
-that owns its promotion evidence. The adopted root can therefore advance to `drafted`
-without copying generated authority files across project boundaries or rewriting the
-retained project configuration.
+`--integrate-project path/to/adopted-root` instead of `--project-target` while the
+adopted parent is still at `retained` (or `drafted` for `--replace-native-child`).
+Acceptance creates the same source-free project beneath `.literate/native-projects/`
+and atomically registers its exact path, project identifier, and project-definition
+identity in the adopted root. The conversion-stage gate reopens every registered
+child, rejects registry drift and duplicate Component coordinates, and verifies each
+projection in the child that owns its promotion evidence. The adopted root can
+therefore advance to `drafted` without copying generated authority files across
+project boundaries or rewriting the retained project configuration.
+
+Once the adopted parent reaches `qualified`, `--integrate-project` refuses so an
+unqualified child cannot be registered into a qualified parent. Multi-boundary
+rewrite programs continue through two supported paths:
+
+- **Additional source-derived boundary (ADR 0062):** stage the next boundary as a
+  standalone project directly beneath the parent's designated native-projects
+  directory using `--project-target ADOPTED_ROOT/.literate/native-projects/<name>`
+  (or `ADOPTED_ROOT/litai/.literate/native-projects/<name>` in a contained layout),
+  qualify it independently with `litai spec qualify`, and register it atomically
+  into the qualified parent with `litai project native-child plan-add` and
+  `litai project native-child apply`.
+- **Genuinely authored parent or standalone Component graph (ADR 0072):** Components
+  authored directly without source-promotion history have no source-derived authority
+  projection for `litai spec qualify`; qualify them through
+  `litai project qualify plan` and `litai project qualify apply`.
 
 To revise a still-unqualified registered child, derive and sign a new current review,
 then plan its replacement using the same acceptance arguments:
