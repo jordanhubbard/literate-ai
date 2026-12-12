@@ -8,7 +8,7 @@ measured child launchers, so any change requires a fresh receiver startup.
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
@@ -63,6 +63,10 @@ class StandardReceiverFinalize:
     oracle_path: Path
 
 
+def _empty_mapping() -> MappingProxyType:
+    return MappingProxyType({})
+
+
 @dataclass(frozen=True)
 class StandardReceiverConfig:
     path: Path
@@ -78,7 +82,7 @@ class StandardReceiverConfig:
     source_token_env: str | None
     allow_http: bool
     dependency_cache: Path | None = None
-    extra_tools: MappingProxyType = MappingProxyType({})
+    extra_tools: MappingProxyType = field(default_factory=_empty_mapping)
 
     def require_unchanged(self):
         """Refuse a configuration file that changed after startup."""
