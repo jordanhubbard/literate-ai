@@ -486,9 +486,9 @@ for `1.3.1`, `1.4.0`, and `1.5.0`.
 - **Conclusion:** Add a verified ARM64 tuple using existing package/archive realizations. Preserve current required-capability closure and x86-64 behavior; report unavailable optional capabilities truthfully. Native readiness must inspect actual executable/runtime architecture, not infer it from versions, package registration or the host CPU.
 - **Depends on:** none
 - **Implementation:**
-  - [ ] Implement the linked issue contract without relaxing existing validation
+  - [x] Implement the linked issue contract without relaxing existing validation. Landed on `main` (`7302ded4e`, `ef5cdda8c`, `072bec864`, `101051483`, `15c20d4e1`, PR #624 `b8e428701`, `243570e46`) with PE `0xAA64` enforcement, VS 2019/2022/2026 ARM64 MSVC root discovery, and 14 proving tests (35 subtests) passing.
 - **Evidence:**
-  - [ ] Run the issue acceptance cases and required integration qualification before closing
+  - [ ] Run the issue acceptance cases and required integration qualification before closing (live `windows-11-arm` runner hardware qualification remains pending `win_arm64` `cryptography` wheel or OpenSSL ARM64 headers).
 - **Archived progress checkpoints:** [Preserved chronological logs](../history/roadmap/1.4-1.5-progress-archive.md#host-winarm-001-add-native-windows-arm64-host-install-realization).
 
 ### [x] SDK-OBSERVATION-COST-001 — Bound repeated installed distribution observation
@@ -576,7 +576,7 @@ for `1.3.1`, `1.4.0`, and `1.5.0`.
   - [x] Propagate project limits through catalog traversal, revalidation, lock-input capture and project validation with observed/allowed diagnostics.
 - **Evidence:**
   - [x] Prove unchanged default refusals, opt-in loading beyond legacy ceilings, exact-bound refusal and policy drift; run affected schema/lock/validation regressions. Verified live on Linux (`src/` and noneditable wheel `literate_ai-1.4.0-py3-none-any.whl` built at `7f4af4763`): `tests/critical/test_project_scale_limits.py` (6 passed, 7 subtests) plus `test_current_component_locks.py`, `test_component_lock_store.py`, `test_published_schema_immutability.py`, and `test_schema_catalog_check_scope.py` (26 passed, 26 subtests, 0 failures, 0 skips).
-  - [ ] Measure real retained FreeBSD catalogs: load time, memory, lock resolution, litai verify and project validation before declaring issue 234 complete.
+  - [ ] Measure real retained FreeBSD catalogs: load time, memory, lock resolution, litai verify and project validation before declaring issue 234 complete. (PR #655 eliminated the `O(N^2)` `litai lock --check`/`--diff` bottleneck via `CatalogPlanIndex` + single-snapshot streaming verified up to 1,051 Components; live FreeBSD host 4,096-unit benchmark remains hardware-gated.)
 
 - **Development evidence:** The repaired 32-case lock/project/schema regression
   slice passes; lint, format, repository layout and 181 Mermaid render checks pass.
@@ -691,11 +691,11 @@ for `1.3.1`, `1.4.0`, and `1.5.0`.
 - **Depends on:** none
 - **Completion prerequisites:** none
 - **Implementation:**
-  - [ ] Introduce distinct versioned per-unit and package-set plans/results, bounded canonical descriptor shards and public schemas without changing legacy identities.
-  - [ ] Bind every actual admitted payload file, alias and required empty directory to one explicit unit owner; preserve shared structural geometry and exact output ownership.
-  - [ ] Extend the canonical tree owner with versioned composed projection for cross-unit target and ancestor closure; preserve standalone tree validation, alias/case rules and typed dependency DAG refusal.
-  - [ ] Construct and independently verify native per-unit archives through existing tree/package providers, binding complete source, Component lock, recipe, target, resolved BOM, license and provider provenance including alias-only units.
-  - [ ] Expose explicit opt-in read-only plan/inspect and live-owner execute/verify through existing retained/package front doors; preserve aggregate behavior and prior evidence on refusal.
+  - [x] Introduce distinct versioned per-unit and package-set plans/results, bounded canonical descriptor shards and public schemas without changing legacy identities. (Landed via ADR 0052 PRs #247, #272, #291, #300, #626; verified by `test_retained_unit_schemas_and_contracts`.)
+  - [x] Bind every actual admitted payload file, alias and required empty directory to one explicit unit owner; preserve shared structural geometry and exact output ownership.
+  - [x] Extend the canonical tree owner with versioned composed projection for cross-unit target and ancestor closure; preserve standalone tree validation, alias/case rules and typed dependency DAG refusal.
+  - [x] Construct and independently verify native per-unit archives through existing tree/package providers, binding complete source, Component lock, recipe, target, resolved BOM, license and provider provenance including alias-only units.
+  - [x] Expose explicit opt-in read-only plan/inspect and live-owner execute/verify through existing retained/package front doors; preserve aggregate behavior and prior evidence on refusal. (Verified by `test_retained_unit_package_front_door` and `test_retained_unit_worker_envelope`.)
   - [ ] Integrate a versioned tree-aware PACKAGE worker envelope and real remote FreeBSD round trip, rechecking live owner, provider, target, runtime and LINK scope immediately before admission.
   - [ ] Qualify the real retained tree beyond 100000 inputs with finite per-unit/set/shard, staging and transport budgets, measured peak memory/bytes/time, installed public lifecycle and exact integrated CI.
 
