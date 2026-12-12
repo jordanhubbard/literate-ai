@@ -95,6 +95,10 @@ def worker_from_args(args: Any) -> tuple[dict[str, object], int]:
         return _execute_retained_from_args(args)
     if args.worker_command == "acknowledge":
         return _acknowledge_from_args(args)
+    if args.worker_command == "probe-debian-tool":
+        return _probe_debian_tool_from_args(args)
+    if args.worker_command == "package-debian":
+        return _package_debian_from_args(args)
     if args.worker_command == "verify-model":
         return _verify_model_from_args(args)
     if args.worker_command == "align":
@@ -613,6 +617,59 @@ def _acknowledge_from_args(args: Any) -> tuple[dict[str, object], int]:
         "bundle_identity": bundle_identity.uri,
         "acknowledgement_identity": acknowledgement.uri,
         "status": "cleaned",
+    }, 0
+
+
+def _probe_debian_tool_from_args(args: Any) -> tuple[dict[str, object], int]:
+    from literate_ai.adapters.remote_debian_packaging import (
+        RemoteDebianPackagingError,
+        observe_worker_debian_tool,
+    )
+
+    try:
+        observation = observe_worker_debian_tool(
+            str(args.worker_identity),
+            command=(str(args.dpkg_deb),),
+        )
+    except RemoteDebianPackagingError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+    return {
+        "schema": "literate-ai/worker-debian-tool-probe-result@1",
+        "observation": observation.to_dict(),
+    }, 0
+
+
+def _package_debian_from_args(args: Any) -> tuple[dict[str, object], int]:
+    from literate_ai.adapters.remote_debian_packaging import (
+        RemoteDebianPackageRequest,
+        RemoteDebianPackagingError,
+        execute_worker_debian_package,
+    )
+
+    try:
+        request_raw = json.loads(Path(args.request).read_text(encoding="utf-8"))
+        request = RemoteDebianPackageRequest.from_dict(request_raw)
+        response = execute_worker_debian_package(
+            request,
+            input_archive=Path(args.input_archive),
+            obj_dir=Path(args.obj_dir),
+            output_deb=Path(args.output_deb),
+            output_response=Path(args.output_response),
+            output_bundle=(
+                Path(args.output_bundle) if args.output_bundle is not None else None
+            ),
+            dpkg_command=(str(args.dpkg_deb),),
+        )
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise CliFailure(
+            "package.remote_evidence_incomplete",
+            f"unable to read remote Debian package request: {exc}",
+        ) from exc
+    except RemoteDebianPackagingError as exc:
+        raise CliFailure(exc.code, exc.message) from exc
+    return {
+        "schema": "literate-ai/worker-debian-package-result@1",
+        "response": response.to_dict(),
     }, 0
 
 

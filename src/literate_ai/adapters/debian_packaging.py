@@ -485,6 +485,194 @@ def _set_reproducible_timestamp(path: Path, epoch: int) -> None:
         os.utime(path, times)
 
 
+def debian_packager_identity(projection: DebianPackageProjection) -> ContentIdentity:
+    """Return the exact canonical packager identity for one Debian projection."""
+    return canonical_identity(
+        {
+            "schema": "literate-ai/debian-packager@1",
+            "projection_identity": projection.identity.uri,
+        }
+    )
+
+
+def verify_debian_package_bytes(
+    projection: DebianPackageProjection,
+    result: PackageResult,
+    content: bytes,
+) -> dict[str, object]:
+    """Independently verify ``.deb`` bytes without installing or needing ``dpkg-deb``."""
+    expected_packager = debian_packager_identity(projection)
+    if result.packager_identity != expected_packager or len(result.artifacts) != 1:
+        raise PackagingError("Debian result differs from exact packager authority")
+    artifact = result.artifacts[0]
+    if (
+        len(content) != artifact.blob.size
+        or hashlib.sha256(content).hexdigest() != artifact.blob.digest
+    ):
+        raise PackagingError("Debian bytes differ from the package result")
+    members = _parse_ar(content)
+    if members.get("debian-binary") != b"2.0\n":
+        raise PackagingError("Debian archive format marker differs")
+    control_names = [name for name in members if name.startswith("control.tar")]
+    data_names = [name for name in members if name.startswith("data.tar")]
+    if (
+        set(members) != {"debian-binary", *control_names, *data_names}
+        or len(control_names) != 1
+        or len(data_names) != 1
+    ):
+        raise PackagingError("Debian archive members are incomplete or undeclared")
+    control_members = _tar_members(members[control_names[0]], "control")
+    control_paths = {
+        _archive_member_path(item.name, label="control"): item
+        for item in control_members
+    }
+    regular_control = [item for item in control_members if item.isfile()]
+    if len(control_paths) != len(control_members) or set(control_paths) - {
+        "/",
+        "/control",
+    }:
+        raise PackagingError("Debian control archive contains undeclared members")
+    if (
+        len(regular_control) != 1
+        or _archive_member_path(regular_control[0].name, label="control") != "/control"
+        or any(
+            not (item.isfile() or item.isdir())
+            or item.uid != 0
+            or item.gid != 0
+            or item.mtime != projection.source_date_epoch
+            for item in control_members
+        )
+    ):
+        raise PackagingError("Debian control archive contains an unsafe member")
+    control_member_facts: list[dict[str, object]] = []
+    with tarfile.open(
+        fileobj=io.BytesIO(members[control_names[0]]), mode="r:*"
+    ) as archive:
+        stream = archive.extractfile(regular_control[0])
+        if stream is None:
+            raise PackagingError("Debian control fields differ")
+        control_bytes = stream.read()
+        if control_bytes != projection.control:
+            raise PackagingError("Debian control fields differ")
+        for item in sorted(
+            control_members,
+            key=lambda entry: _archive_member_path(entry.name, label="control"),
+        ):
+            member_path = _archive_member_path(item.name, label="control")
+            if item.isfile():
+                control_member_facts.append(
+                    {
+                        "path": member_path,
+                        "kind": "file",
+                        "mode": stat.S_IMODE(item.mode),
+                        "uid": item.uid,
+                        "gid": item.gid,
+                        "size": len(control_bytes),
+                        "sha256": "sha256:" + hashlib.sha256(control_bytes).hexdigest(),
+                    }
+                )
+            else:
+                control_member_facts.append(
+                    {
+                        "path": member_path,
+                        "kind": "dir",
+                        "mode": stat.S_IMODE(item.mode),
+                        "uid": item.uid,
+                        "gid": item.gid,
+                        "size": 0,
+                        "sha256": None,
+                    }
+                )
+    data_members = _tar_members(members[data_names[0]], "payload")
+    regular = {}
+    directories = {}
+    for item in data_members:
+        path = _archive_member_path(item.name, label="payload")
+        if (
+            item.issym()
+            or item.islnk()
+            or not (item.isfile() or item.isdir())
+            or item.uid != 0
+            or item.gid != 0
+            or item.mtime != projection.source_date_epoch
+        ):
+            raise PackagingError("Debian payload contains an unsafe member")
+        if item.isfile():
+            if path in regular:
+                raise PackagingError("Debian payload contains duplicate paths")
+            regular[path] = item
+        else:
+            if path in directories:
+                raise PackagingError("Debian payload contains duplicate paths")
+            directories[path] = item
+    expected = {item.installed_path: item for item in projection.payload}
+    if set(regular) != set(expected):
+        raise PackagingError("Debian payload paths differ from the projection")
+    expected_directories = {"/"}
+    for path in expected:
+        parent = PurePosixPath(path).parent
+        while parent.as_posix() != "/":
+            expected_directories.add(parent.as_posix())
+            parent = parent.parent
+    if set(directories) != expected_directories or any(
+        stat.S_IMODE(item.mode) != 0o755 for item in directories.values()
+    ):
+        raise PackagingError("Debian payload directories differ from projection")
+    files = {item.path: item for item in result.files}
+    payload_member_facts: list[dict[str, object]] = []
+    with tarfile.open(fileobj=io.BytesIO(members[data_names[0]]), mode="r:*") as archive:
+        for path in sorted(directories):
+            dir_item = directories[path]
+            payload_member_facts.append(
+                {
+                    "path": path,
+                    "kind": "dir",
+                    "mode": stat.S_IMODE(dir_item.mode),
+                    "uid": dir_item.uid,
+                    "gid": dir_item.gid,
+                    "size": 0,
+                    "sha256": None,
+                }
+            )
+        for path, projected in sorted(expected.items()):
+            member = regular[path]
+            stream = archive.extractfile(member)
+            logical = files[projected.input_path]
+            if (
+                stream is None
+                or member.uid != 0
+                or member.gid != 0
+                or stat.S_IMODE(member.mode) != projected.mode
+            ):
+                raise PackagingError("Debian payload metadata differs")
+            body = stream.read()
+            body_digest = hashlib.sha256(body).hexdigest()
+            if len(body) != logical.blob.size or body_digest != logical.blob.digest:
+                raise PackagingError("Debian payload content digest differs")
+            payload_member_facts.append(
+                {
+                    "path": path,
+                    "kind": "file",
+                    "mode": stat.S_IMODE(member.mode),
+                    "uid": member.uid,
+                    "gid": member.gid,
+                    "size": len(body),
+                    "sha256": "sha256:" + body_digest,
+                }
+            )
+    payload_member_facts.sort(key=lambda entry: (str(entry["path"]), str(entry["kind"])))
+    return {
+        "package_name": projection.package,
+        "package_version": projection.version,
+        "architecture": projection.architecture,
+        "depends": list(projection.dependencies),
+        "source_date_epoch": projection.source_date_epoch,
+        "control_sha256": "sha256:" + hashlib.sha256(projection.control).hexdigest(),
+        "control_members": control_member_facts,
+        "payload_members": payload_member_facts,
+    }
+
+
 class DebianPackageAdapter:
     """Construct and independently inspect a real target-specific ``.deb``."""
 
@@ -497,12 +685,7 @@ class DebianPackageAdapter:
 
     @property
     def packager_identity(self) -> ContentIdentity:
-        return canonical_identity(
-            {
-                "schema": "literate-ai/debian-packager@1",
-                "projection_identity": self.projection.identity.uri,
-            }
-        )
+        return debian_packager_identity(self.projection)
 
     def package(
         self, plan: PackagePlan, *, materialized_root: Path, object_root: Path
@@ -627,114 +810,7 @@ class DebianPackageAdapter:
         return result
 
     def verify_bytes(self, result: PackageResult, content: bytes) -> None:
-        if (
-            result.packager_identity != self.packager_identity
-            or len(result.artifacts) != 1
-        ):
-            raise PackagingError("Debian result differs from exact packager authority")
-        artifact = result.artifacts[0]
-        if (
-            len(content) != artifact.blob.size
-            or hashlib.sha256(content).hexdigest() != artifact.blob.digest
-        ):
-            raise PackagingError("Debian bytes differ from the package result")
-        members = _parse_ar(content)
-        if members.get("debian-binary") != b"2.0\n":
-            raise PackagingError("Debian archive format marker differs")
-        control_names = [name for name in members if name.startswith("control.tar")]
-        data_names = [name for name in members if name.startswith("data.tar")]
-        if (
-            set(members) != {"debian-binary", *control_names, *data_names}
-            or len(control_names) != 1
-            or len(data_names) != 1
-        ):
-            raise PackagingError("Debian archive members are incomplete or undeclared")
-        control_members = _tar_members(members[control_names[0]], "control")
-        control_paths = {
-            _archive_member_path(item.name, label="control"): item
-            for item in control_members
-        }
-        regular_control = [item for item in control_members if item.isfile()]
-        if len(control_paths) != len(control_members) or set(control_paths) - {
-            "/",
-            "/control",
-        }:
-            raise PackagingError("Debian control archive contains undeclared members")
-        if (
-            len(regular_control) != 1
-            or _archive_member_path(regular_control[0].name, label="control")
-            != "/control"
-            or any(
-                not (item.isfile() or item.isdir())
-                or item.uid != 0
-                or item.gid != 0
-                or item.mtime != self.projection.source_date_epoch
-                for item in control_members
-            )
-        ):
-            raise PackagingError("Debian control archive contains an unsafe member")
-        with tarfile.open(
-            fileobj=io.BytesIO(members[control_names[0]]), mode="r:*"
-        ) as archive:
-            stream = archive.extractfile(regular_control[0])
-            if stream is None or stream.read() != self.projection.control:
-                raise PackagingError("Debian control fields differ")
-        data_members = _tar_members(members[data_names[0]], "payload")
-        regular = {}
-        directories = {}
-        for item in data_members:
-            path = _archive_member_path(item.name, label="payload")
-            if (
-                item.issym()
-                or item.islnk()
-                or not (item.isfile() or item.isdir())
-                or item.uid != 0
-                or item.gid != 0
-                or item.mtime != self.projection.source_date_epoch
-            ):
-                raise PackagingError("Debian payload contains an unsafe member")
-            if item.isfile():
-                if path in regular:
-                    raise PackagingError("Debian payload contains duplicate paths")
-                regular[path] = item
-            else:
-                if path in directories:
-                    raise PackagingError("Debian payload contains duplicate paths")
-                directories[path] = item
-        expected = {item.installed_path: item for item in self.projection.payload}
-        if set(regular) != set(expected):
-            raise PackagingError("Debian payload paths differ from the projection")
-        expected_directories = {"/"}
-        for path in expected:
-            parent = PurePosixPath(path).parent
-            while parent.as_posix() != "/":
-                expected_directories.add(parent.as_posix())
-                parent = parent.parent
-        if set(directories) != expected_directories or any(
-            stat.S_IMODE(item.mode) != 0o755 for item in directories.values()
-        ):
-            raise PackagingError("Debian payload directories differ from projection")
-        files = {item.path: item for item in result.files}
-        with tarfile.open(
-            fileobj=io.BytesIO(members[data_names[0]]), mode="r:*"
-        ) as archive:
-            for path, projected in expected.items():
-                member = regular[path]
-                stream = archive.extractfile(member)
-                logical = files[projected.input_path]
-                if (
-                    stream is None
-                    or member.uid != 0
-                    or member.gid != 0
-                    or stat.S_IMODE(member.mode) != projected.mode
-                ):
-                    raise PackagingError("Debian payload metadata differs")
-                body = stream.read()
-                if (
-                    len(body) != logical.blob.size
-                    or hashlib.sha256(body).hexdigest() != logical.blob.digest
-                ):
-                    raise PackagingError("Debian payload content digest differs")
+        verify_debian_package_bytes(self.projection, result, content)
 
     def read_created_blob(self, reference: BlobRef) -> bytes:
         try:
@@ -749,6 +825,8 @@ __all__ = [
     "DebianPayloadEntry",
     "DpkgDebToolBinding",
     "debian_architecture",
+    "debian_packager_identity",
     "debian_runtime_dependencies",
     "project_debian_package",
+    "verify_debian_package_bytes",
 ]
