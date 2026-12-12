@@ -149,10 +149,12 @@ class _CodeGraphCommandEngine:
                 self._run(root, "init", str(root))
         self._require_safe_database(root, database, allow_missing=False)
         source_paths = self._source_paths(root)
-        with tempfile.TemporaryDirectory(
+        temporary_directory = tempfile.TemporaryDirectory(
             prefix="literate-codegraph-project-status-"
-        ) as temporary:
-            shadow = (Path(temporary) / "project").resolve()
+        )
+        primary_error: BaseException | None = None
+        try:
+            shadow = (Path(temporary_directory.name) / "project").resolve()
             shadow.mkdir()
             inventory = self._copy_source_snapshot(root, shadow, source_paths)
             shadow_index = shadow / ".codegraph"
@@ -173,6 +175,15 @@ class _CodeGraphCommandEngine:
                     "project.source_intelligence_database_changed",
                     "the CodeGraph database changed while status was observed",
                 )
+        except BaseException as exc:
+            primary_error = exc
+            raise
+        finally:
+            try:
+                temporary_directory.cleanup()
+            except OSError:
+                if primary_error is None:
+                    raise
         return self._validated_snapshot(
             status,
             project_path=shadow,

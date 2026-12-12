@@ -13,14 +13,28 @@ from pathlib import Path
 from unittest.mock import patch
 
 from literate_ai.adapters import worker_provisioning as adapter
-from literate_ai.adapters.execution_dispatch import ExecutionDispatchAdapterError
+from literate_ai.adapters.execution_dispatch import (
+    ExecutionDispatchAdapterError,
+    SshExecutionDispatcher,
+)
+from literate_ai.adapters.ssh_transport import ssh_arguments
 from literate_ai.adapters.user_paths import UserPaths
 from literate_ai.adapters.worker_registry import read_registry
 from literate_ai.cli.dispatch import main
 from literate_ai.contracts import (
+    ContentIdentity,
+    DispatchResultStatus,
+    ExecutionDispatchRequest,
+    ExecutionDispatchResult,
     ExecutionRequirements,
     ExecutionWorker,
+    ExecutionWorkerCatalog,
     ExecutionWorkerKind,
+    GpuRequirement,
+    HashAlgorithm,
+    LifecycleDispatchAction,
+    ObservedExecutionEnvironment,
+    canonical_identity,
 )
 from literate_ai.contracts.execution_dispatch import ExecutionWorkerEnvironment
 from literate_ai.contracts.worker_provisioning import WorkerProvisioner
@@ -146,3 +160,139 @@ class WorkerProvisioningTests(unittest.TestCase):
         self.assertEqual(call("provisioner", "status", "test-worker")[0], 0)
         self.assertEqual(call("provisioner", "disable")[0], 0)
         self.assertEqual(call("provisioner", "recover", "test-worker")[0], 0)
+
+    def test_disabled_provisioner_makes_zero_invocations_even_with_empty_catalog(
+        self,
+    ) -> None:
+        disabled_config = self.root / "disabled-provisioner.json"
+        adapter.configure(disabled_config, replace(self.settings, enabled=False))
+        self.assertFalse(self.catalog.exists())
+        with self.assertRaises(ExecutionDispatchAdapterError) as exc:
+            adapter.provision(
+                disabled_config,
+                self.state,
+                self.catalog,
+                "test-worker",
+                "req-disabled",
+                ExecutionRequirements(),
+                "host",
+                {},
+                dict(os.environ),
+            )
+        self.assertEqual(exc.exception.code, "worker.provisioner_disabled")
+        self.assertFalse(self.marker.exists())
+
+    def test_missing_required_credential_binding_fails_before_provider_invocation(
+        self,
+    ) -> None:
+        adapter.configure(
+            self.config,
+            replace(
+                self.settings,
+                environment=(
+                    ExecutionWorkerEnvironment("BOUND_SECRET", "MISSING_SECRET_VAR"),
+                ),
+            ),
+        )
+        env_without_secret = {
+            k: v for k, v in os.environ.items() if k != "MISSING_SECRET_VAR"
+        }
+        with self.assertRaises(ExecutionDispatchAdapterError) as exc:
+            adapter.provision(
+                self.config,
+                self.state,
+                self.catalog,
+                "test-worker",
+                "req-missing-cred",
+                ExecutionRequirements(),
+                "host",
+                {},
+                env_without_secret,
+            )
+        self.assertEqual(exc.exception.code, "worker.provisioner_credential_missing")
+        self.assertFalse(self.marker.exists())
+
+    def test_provisioned_worker_keeps_host_key_verification_and_rejects_bad_hardware(
+        self,
+    ) -> None:
+        result = self.launch()
+        self.assertEqual(result["status"], "registered")
+        catalog = read_registry(self.catalog)
+        self.assertIsInstance(catalog, ExecutionWorkerCatalog)
+        worker = catalog.workers[0]
+        self.assertEqual(worker.worker_id, "test-worker")
+
+        argv = ssh_arguments(worker.endpoint or "", "true", 30.0)
+        self.assertIn("BatchMode=yes", argv)
+        joined = " ".join(argv)
+        self.assertNotIn("StrictHostKeyChecking=no", joined)
+        self.assertNotIn("UserKnownHostsFile=/dev/null", joined)
+
+        strict_worker = replace(
+            worker,
+            provisioning_identity=None,
+            requirements=ExecutionRequirements(
+                os_family="linux",
+                minimum_cpu_cores=8,
+                minimum_memory_mib=16384,
+                gpu=GpuRequirement(vendor="nvidia", minimum_count=1),
+            ),
+        )
+        digest = ContentIdentity(HashAlgorithm.SHA256, "a" * 64)
+        request = ExecutionDispatchRequest(
+            action=LifecycleDispatchAction.TEST,
+            component="core",
+            component_path="components/core",
+            target_profile="host",
+            flavor_selectors=("python-host",),
+            worker_identity=strict_worker.identity,
+            requirements=strict_worker.requirements,
+            parameters=(),
+            arguments=(),
+            project_identity=digest,
+            source_identity=digest,
+            specification_identity=digest,
+            flavor_identity=digest,
+            toolchain_identity=digest,
+            source_index_identity=digest,
+            model_scope_identity=digest,
+            artifact_reference=None,
+            timeout_seconds=60,
+        )
+
+        class _ContradictoryHandler:
+            def execute(
+                self,
+                selected_worker: ExecutionWorker,
+                dispatch_request: ExecutionDispatchRequest,
+                *,
+                cwd: Path,
+                deadline_monotonic: float | None = None,
+            ) -> ExecutionDispatchResult:
+                del selected_worker, cwd, deadline_monotonic
+                return ExecutionDispatchResult(
+                    request_identity=canonical_identity(dispatch_request.to_dict()),
+                    worker_identity=strict_worker.identity,
+                    external_task_id="ext-1",
+                    status=DispatchResultStatus.PASSED,
+                    observed_environment=ObservedExecutionEnvironment(
+                        os_family="linux",
+                        os_version="6.12",
+                        cpu_architecture="x86_64",
+                        cpu_cores=2,
+                        memory_mib=4096,
+                        gpu_vendor=None,
+                        gpu_count=0,
+                        toolchain_identities=(digest,),
+                    ),
+                    exit_status=0,
+                    artifact_reference=None,
+                    evidence_identity=digest,
+                )
+
+        dispatcher = SshExecutionDispatcher(_ContradictoryHandler())
+        with self.assertRaises(ExecutionDispatchAdapterError) as exc:
+            dispatcher.dispatch(strict_worker, request, cwd=self.root)
+        self.assertEqual(
+            exc.exception.code, "execution.dispatcher_requirements_unsatisfied"
+        )
