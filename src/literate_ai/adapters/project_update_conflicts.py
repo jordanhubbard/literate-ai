@@ -107,24 +107,43 @@ def framework_conflict_diffs(
     baseline_paths = {
         item.path for item in plan.files if item.baseline_identity is not None
     }
+    profile = "generated"
     contained_generated = False
     try:
+        from literate_ai.adapters.project_initialization import (
+            INITIALIZATION_BASELINE_FILE,
+        )
+        from literate_ai.adapters.project_updates import _read_contract
+        from literate_ai.contracts import ProjectInitializationBaseline
         from literate_ai.projects import ProjectConfigurationStore
 
         context = ProjectConfigurationStore.context(root)
         if context.framework_root != root:
-            snapshot = ProjectConfigurationStore(root).read()
-            contained_generated = (
-                snapshot.definition.framework_directory == "litai"
-                and snapshot.definition.agent_skill.startswith("litai/")
+            baseline = _read_contract(
+                context.root,
+                INITIALIZATION_BASELINE_FILE,
+                ProjectInitializationBaseline,
             )
+            profile = baseline.profile
+            if profile != "native":
+                snapshot = ProjectConfigurationStore(context.root).read()
+                contained_generated = (
+                    snapshot.definition.framework_directory == "litai"
+                    and snapshot.definition.agent_skill.startswith("litai/")
+                )
     except Exception:
+        profile = "generated"
         contained_generated = False
     upstream = (
-        _upstream_template(baseline_paths, contained=True, root=root)
-        if contained_generated
-        and "contained" in inspect.signature(_upstream_template).parameters
-        else _upstream_template(baseline_paths)
+        _upstream_template(baseline_paths, profile="native")
+        if profile == "native"
+        and "profile" in inspect.signature(_upstream_template).parameters
+        else (
+            _upstream_template(baseline_paths, contained=True, root=root)
+            if contained_generated
+            and "contained" in inspect.signature(_upstream_template).parameters
+            else _upstream_template(baseline_paths)
+        )
     )
     diffs: list[dict[str, Any]] = []
     for item in plan.files:
