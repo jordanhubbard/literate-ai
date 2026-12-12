@@ -25,6 +25,7 @@ from literate_ai.adapters.directory_artifacts import read_directory_export
 from literate_ai.adapters.evidence_storage import HttpsEvidenceStore
 from literate_ai.adapters.lifecycle.standard_local import LocalComponentToolBinding
 from literate_ai.adapters.lifecycle_lock import project_lifecycle_lock
+from literate_ai.adapters.qualification_archive import reopen_qualification_archive
 from literate_ai.adapters.retained_cargo_admission import (
     admit_retained_cargo_consumer,
     read_retained_cargo_retirement_authority,
@@ -32,6 +33,11 @@ from literate_ai.adapters.retained_cargo_admission import (
 from literate_ai.adapters.retained_cargo_admission_v2 import (
     admit_retained_cargo_consumer_v2,
     read_retained_cargo_retirement_authority_v2,
+)
+from literate_ai.adapters.retained_cargo_binary import (
+    execute_and_admit_retained_cargo_binary,
+    materialize_retained_cargo_binary,
+    reopen_retained_cargo_binary_plan,
 )
 from literate_ai.adapters.retained_cargo_current import (
     compose_retained_cargo_current_inputs,
@@ -80,6 +86,12 @@ from literate_ai.application.generation_preparation import GenerationPreparation
 from literate_ai.contracts.blobs import BlobRef
 from literate_ai.contracts.identity import ContentIdentity
 from literate_ai.contracts.paths import canonical_relative_posix_path
+from literate_ai.contracts.retained_cargo_binary import (
+    RETAINED_CARGO_BINARY_BINDING_SCHEMA,
+    RetainedCargoBinaryBinding,
+    RetainedCargoBinarySourceRetirement,
+)
+from literate_ai.contracts.retained_libraries import RetainedLibraryGatePolicy
 from literate_ai.projects import PinnedInputClosure, discover_project
 from literate_ai.security.evidence.storage import EvidenceReadLimits
 
@@ -91,6 +103,7 @@ _RECORD_LIMIT = 10000
 _V1_BINDING_SCHEMA = "literate-ai/retained-library-binding@1"
 _V2_BINDING_SCHEMA = "literate-ai/retained-cargo-binding@2"
 _AUTHORED_BINDING_SCHEMA = "literate-ai/authored-retained-cargo-binding@1"
+_BINARY_BINDING_SCHEMA = RETAINED_CARGO_BINARY_BINDING_SCHEMA
 _V2_EXCLUSION_AUTHORITY_SCHEMA = "literate-ai/retained-cargo-exclusion-authority@2"
 
 
@@ -124,6 +137,7 @@ def _binding_schema(root: Path, binding_path: str, reference: BlobRef) -> str:
         _V1_BINDING_SCHEMA,
         _V2_BINDING_SCHEMA,
         _AUTHORED_BINDING_SCHEMA,
+        _BINARY_BINDING_SCHEMA,
     }:
         raise ValueError("retained.cargo.binding-schema-unsupported")
     return schema
@@ -294,6 +308,17 @@ def _run(args):
         max_package_bytes=_ARCHIVE_LIMIT,
     )
     schema = _binding_schema(root, args.binding, binding_reference)
+    if schema == _BINARY_BINDING_SCHEMA:
+        return _run_binary(
+            args,
+            root=root,
+            archive_path=archive_path,
+            archive_inputs=archive_inputs,
+            transport=transport,
+            binding_reference=binding_reference,
+            gate_reference=gate_reference,
+            limits=limits,
+        )
     if schema == _AUTHORED_BINDING_SCHEMA:
         return _run_authored(
             args,
@@ -1014,3 +1039,208 @@ def _run_authored(
                     admission_identity=receipt.identity.uri,
                 )
             return result
+
+
+def _run_binary(
+    args,
+    *,
+    root,
+    archive_path,
+    archive_inputs,
+    transport,
+    binding_reference,
+    gate_reference,
+    limits,
+):
+    project = discover_project(root)
+    canonical_relative_posix_path(args.binding, label="retained Cargo binary binding")
+    canonical_relative_posix_path(args.plan, label="retained Cargo binary plan")
+    canonical_relative_posix_path(args.gates, label="retained Cargo binary gates")
+    inputs = PinnedInputClosure(
+        maximum_files=4,
+        maximum_file_bytes=_FILE_LIMIT,
+        maximum_total_bytes=4 * _FILE_LIMIT,
+    )
+    binding_bytes = inputs.pin(
+        root / args.binding,
+        boundary=root,
+        label=args.binding,
+        expected_identity=binding_reference.identity,
+    )
+    if len(binding_bytes) != binding_reference.size:
+        raise ValueError("retained.cargo.binary.binding-size-mismatch")
+    binding = RetainedCargoBinaryBinding.from_dict(
+        json.loads(binding_bytes, object_pairs_hook=_unique_object)
+    )
+    if (
+        binding.importer_project_id != project.definition.project_id
+        or binding.source_store_id != args.store_id
+    ):
+        raise ValueError("retained.cargo.binary.importer-authority-mismatch")
+
+    plan_bytes = inputs.pin(
+        root / args.plan,
+        boundary=root,
+        label=args.plan,
+        expected_identity=binding.workspace_plan.identity,
+    )
+    plan = reopen_retained_cargo_binary_plan(
+        plan_bytes, binding, max_bytes=limits["max_plan_bytes"]
+    )
+    gate_bytes = inputs.pin(
+        root / args.gates,
+        boundary=root,
+        label=args.gates,
+        expected_identity=gate_reference.identity,
+    )
+    if len(gate_bytes) != gate_reference.size:
+        raise ValueError("retained.cargo.binary.gates-size-mismatch")
+    gate_policy = RetainedLibraryGatePolicy.from_dict(
+        json.loads(gate_bytes, object_pairs_hook=_unique_object)
+    )
+    if gate_policy.identity != plan.gate_policy.identity:
+        raise ValueError("retained.cargo.binary.gate-policy-mismatch")
+
+    expected_target = plan.target_triple if args.target == "host" else args.target
+    if expected_target != plan.target_triple:
+        raise ValueError("retained.cargo.binary.target-mismatch")
+
+    # Read and verify every export blob from the explicit local archive or HTTPS CAS
+    archive_blobs: dict[BlobRef, bytes] = {}
+    if transport is not None:
+        for manifest in binding.exports.graph.manifests:
+            for export in manifest.exports:
+                archive_blobs[export.blob] = transport.get_bytes(export.blob)
+    else:
+        assert archive_path is not None
+        raw_archive = archive_path.read_bytes()
+        if not 0 < len(raw_archive) <= limits["max_archive_bytes"]:
+            raise ValueError("retained.cargo.binary.archive-size-invalid")
+        import hashlib
+
+        archive_ref = BlobRef(
+            hashlib.sha256(raw_archive).hexdigest(),
+            len(raw_archive),
+            media_type="application/vnd.literate-ai.directory-export+json",
+        )
+        reader = reopen_qualification_archive(
+            raw_archive,
+            archive_ref,
+            max_bytes=limits["max_archive_bytes"],
+            max_records=limits["max_records"],
+        )
+        for manifest in binding.exports.graph.manifests:
+            for export in manifest.exports:
+                archive_blobs[export.blob] = reader.read_bytes(
+                    ContentIdentity.parse_uri(export.blob.identity)
+                )
+
+    destinations = dict(binding.destinations)
+    if args.retained_cargo_command == "check":
+        present = 0
+        missing = 0
+        remaining_bytes, remaining_entries = _ARCHIVE_LIMIT, _RECORD_LIMIT
+        for manifest in binding.exports.graph.manifests:
+            for export in manifest.exports:
+                dest = root / destinations[export.identity]
+                content = read_directory_export(
+                    archive_blobs[export.blob],
+                    export.blob,
+                    max_bytes=remaining_bytes,
+                    max_entries=remaining_entries,
+                )
+                remaining_bytes -= export.blob.size
+                remaining_entries -= len(content)
+                if not dest.exists():
+                    missing += 1
+                else:
+                    RetainedPackageTree.capture(dest, content).require_unchanged()
+                    present += 1
+        inputs.require_unchanged()
+        return {
+            "schema": "literate-ai/retained-cargo-binary-provisioning@1",
+            "operation": "check",
+            "binding_identity": binding.identity.uri,
+            "plan_identity": plan.identity.uri,
+            "qualification_identity": binding.qualification_identity.uri,
+            "target_triple": plan.target_triple,
+            "verified_present_packages": present,
+            "missing_packages": missing,
+            "consumer_gates_executed": False,
+            "importer_admission": False,
+            "source_retirement": False,
+        }
+
+    with project_lifecycle_lock(
+        root, operation="retained-cargo." + args.retained_cargo_command
+    ):
+        materialized = materialize_retained_cargo_binary(
+            root,
+            binding=binding,
+            plan=plan,
+            archive_blobs=archive_blobs,
+            expected_target_triple=expected_target,
+            max_archive_bytes=limits["max_archive_bytes"],
+            max_entries=limits["max_records"],
+        )
+        inputs.require_unchanged()
+        result = {
+            "schema": "literate-ai/retained-cargo-binary-provisioning@1",
+            "operation": args.retained_cargo_command,
+            "binding_identity": binding.identity.uri,
+            "plan_identity": plan.identity.uri,
+            "qualification_identity": binding.qualification_identity.uri,
+            "target_triple": plan.target_triple,
+            "materialization_identity": materialized.materialization_identity.uri,
+            "verified_present_packages": len(binding.destinations),
+            "missing_packages": 0,
+            "consumer_gates_executed": False,
+            "importer_admission": False,
+            "source_retirement": False,
+        }
+        if args.retained_cargo_command == "admit":
+            retirement_reference = _reviewed_json(
+                args.reviewed_retirement, args.retirement_size
+            )
+            canonical_relative_posix_path(
+                args.retirement, label="retained Cargo binary retirement"
+            )
+            retirement_bytes = inputs.pin(
+                root / args.retirement,
+                boundary=root,
+                label=args.retirement,
+                expected_identity=retirement_reference.identity,
+            )
+            if len(retirement_bytes) != retirement_reference.size:
+                raise ValueError("retained.cargo.binary.retirement-size-mismatch")
+            retirement = RetainedCargoBinarySourceRetirement.from_dict(
+                json.loads(retirement_bytes, object_pairs_hook=_unique_object)
+            )
+            environment = dict(os.environ)
+            cargo, rustc, gate_tools = _discover_gate_tools(
+                plan.gate_policy.commands, environment
+            )
+            receipt = execute_and_admit_retained_cargo_binary(
+                root,
+                binding=binding,
+                plan=plan,
+                materialization=materialized,
+                retirement=retirement,
+                acknowledge_source_retirement=args.acknowledge_source_retirement,
+                allow_host_execution=args.allow_host_execution,
+                cargo=cargo,
+                rustc=rustc,
+                gate_tools=gate_tools,
+                environment=environment,
+                offline=args.offline,
+                timeout_seconds=args.timeout_seconds,
+            )
+            inputs.require_unchanged()
+            result.update(
+                consumer_gates_executed=True,
+                importer_admission=True,
+                source_retirement=True,
+                admission_receipt=receipt.to_dict(),
+                admission_identity=receipt.identity.uri,
+            )
+        return result

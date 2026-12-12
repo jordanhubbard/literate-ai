@@ -1,0 +1,277 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:literate-ai:schema:v2:retained-cargo-binary",
+  "title": "Retained Cargo binary replacement contracts; never live authority",
+  "type": "object",
+  "oneOf": [
+    { "$ref": "#/$defs/retainedCargoBinaryBinding" },
+    { "$ref": "#/$defs/retainedCargoBinaryWorkspacePlan" },
+    { "$ref": "#/$defs/retainedCargoBinarySourceRetirement" },
+    { "$ref": "#/$defs/retainedCargoBinaryAdmissionReceipt" }
+  ],
+  "$defs": {
+    "blobRefJson": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "digest", "size", "media_type"],
+      "properties": {
+        "algorithm": { "const": "sha256" },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "size": { "type": "integer", "minimum": 1 },
+        "media_type": { "const": "application/json" }
+      }
+    },
+    "invocationMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "binary_export_identity", "mode", "declared_basename"],
+      "properties": {
+        "schema": { "const": "literate-ai/retained-binary-invocation-mapping@1" },
+        "binary_export_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "mode": { "enum": ["named-env-var", "private-search-dir"] },
+        "declared_basename": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "variable_name": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]{0,127}$" },
+        "directory_variable": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]{0,127}$" },
+        "private_dir_subpath": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "targetTransfer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "package_name",
+        "package_manifest_path",
+        "affected_binary_targets",
+        "retire_whole_package"
+      ],
+      "properties": {
+        "schema": { "const": "literate-ai/retained-binary-target-transfer@1" },
+        "package_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "package_manifest_path": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "affected_binary_targets": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "remaining_binary_targets": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "remaining_library_target": { "type": "boolean" },
+        "remaining_other_targets": {
+          "type": "array",
+          "maxItems": 128,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "retire_whole_package": { "type": "boolean" }
+      }
+    },
+    "testAccounting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "retired_provider_tests",
+        "native_provider_acceptance_identities",
+        "remaining_consumer_tests"
+      ],
+      "properties": {
+        "schema": { "const": "literate-ai/retained-cargo-binary-test-accounting@1" },
+        "retired_provider_tests": {
+          "type": "array",
+          "maxItems": 512,
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+        },
+        "native_provider_acceptance_identities": {
+          "type": "array",
+          "maxItems": 128,
+          "items": { "$ref": "urn:literate-ai:schema:v1:content-identity" }
+        },
+        "remaining_consumer_tests": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 512,
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+        }
+      }
+    },
+    "retainedCargoBinaryBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "importer_project_id",
+        "source_store_id",
+        "provider_component_revision",
+        "qualification_identity",
+        "run_identity",
+        "verifier_identity",
+        "policy_identity",
+        "exports",
+        "workspace_plan",
+        "destinations"
+      ],
+      "properties": {
+        "schema": { "const": "literate-ai/retained-cargo-binary-binding@1" },
+        "importer_project_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "source_store_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$" },
+        "provider_component_revision": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "qualification_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "run_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "verifier_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "policy_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "exports": { "type": "object" },
+        "workspace_plan": { "$ref": "#/$defs/blobRefJson" },
+        "destinations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["export_identity", "path"],
+            "properties": {
+              "export_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+              "path": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          }
+        }
+      }
+    },
+    "retainedCargoBinaryWorkspacePlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "importer_project_id",
+        "workspace_root",
+        "disposable_root",
+        "cargo_identity",
+        "rustc_identity",
+        "target_triple",
+        "transfers",
+        "manifests",
+        "expected_after_graph",
+        "removed_workspace_members",
+        "removed_default_members",
+        "invocation_mappings",
+        "gate_policy",
+        "test_accounting"
+      ],
+      "properties": {
+        "schema": { "const": "literate-ai/retained-cargo-binary-workspace-plan@1" },
+        "importer_project_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "workspace_root": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "disposable_root": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "cargo_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "rustc_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "target_triple": { "type": "string", "pattern": "^[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_-]+$" },
+        "transfers": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/targetTransfer" }
+        },
+        "manifests": { "type": "array", "minItems": 1, "maxItems": 4096 },
+        "expected_after_graph": { "type": "object" },
+        "removed_workspace_members": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "removed_default_members": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "invocation_mappings": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/invocationMapping" }
+        },
+        "gate_policy": { "type": "object" },
+        "test_accounting": { "$ref": "#/$defs/testAccounting" }
+      }
+    },
+    "retainedCargoBinarySourceRetirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "importer_project_id",
+        "binding_identity",
+        "plan_identity",
+        "retired_roots",
+        "journal_root"
+      ],
+      "properties": {
+        "schema": { "const": "literate-ai/retained-cargo-binary-source-retirement@1" },
+        "importer_project_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "binding_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "plan_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "retired_roots": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+        },
+        "journal_root": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "retainedCargoBinaryAdmissionReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "importer_project_id",
+        "binding_identity",
+        "plan_identity",
+        "qualification_identity",
+        "run_identity",
+        "verifier_identity",
+        "policy_identity",
+        "cargo_identity",
+        "rustc_identity",
+        "target_triple",
+        "after_metadata_identity",
+        "disposable_materialization_identity",
+        "invocation_evidence",
+        "consumer_gate_observations",
+        "test_accounting",
+        "retirement_identity",
+        "retired_roots",
+        "outcome"
+      ],
+      "properties": {
+        "schema": { "const": "literate-ai/retained-cargo-binary-admission-receipt@1" },
+        "importer_project_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "binding_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "plan_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "qualification_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "run_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "verifier_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "policy_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "cargo_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "rustc_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "target_triple": { "type": "string", "pattern": "^[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_-]+$" },
+        "after_metadata_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "disposable_materialization_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "invocation_evidence": { "type": "array", "minItems": 1, "maxItems": 64 },
+        "consumer_gate_observations": { "type": "array", "minItems": 1, "maxItems": 128 },
+        "test_accounting": { "$ref": "#/$defs/testAccounting" },
+        "retirement_identity": { "$ref": "urn:literate-ai:schema:v1:content-identity" },
+        "retired_roots": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+        },
+        "outcome": { "const": "admitted" }
+      }
+    }
+  }
+}

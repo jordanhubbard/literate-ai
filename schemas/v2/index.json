@@ -1422,6 +1422,16 @@
         "literate-ai/task-ledger@1",
         "literate-ai/task-queue-view@1"
       ]
+    },
+    {
+      "file": "retained-cargo-binary.schema.json",
+      "root_id": "urn:literate-ai:schema:v2:retained-cargo-binary",
+      "public_ids": []
+    },
+    {
+      "file": "ipc-surface-stdio-acceptance.schema.json",
+      "root_id": "urn:literate-ai:schema:v2:ipc-surface-stdio-acceptance",
+      "public_ids": []
     }
   ]
 }
