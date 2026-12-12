@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -31,6 +32,10 @@ from literate_ai.contracts.identity import canonical_identity
 _MAXIMUM_COMMAND_OUTPUT_BYTES = 1024 * 1024
 _MAXIMUM_SNAPSHOT_FILES = 100_000
 _MAXIMUM_SNAPSHOT_BYTES = 1024 * 1024 * 1024
+DEFAULT_CODEGRAPH_PROVIDER_ID = "codegraph-cli"
+DEFAULT_CODEGRAPH_COMMAND = "codegraph"
+DEFAULT_CODEGRAPH_MINIMUM_VERSION = "1.1.1"
+DEFAULT_CODEGRAPH_ARTIFACT_PATH = ".codegraph/codegraph.db"
 _ENVIRONMENT_KEYS = (
     "COMSPEC",
     "PATH",
@@ -180,6 +185,220 @@ class _CodeGraphCommandEngine:
             executable_identity=executable_identity,
             database_identity=database_identity,
         )
+
+    def capture_isolated_sync(self, project_root: Path) -> _ProjectIndexSnapshot:
+        """Generate in a private source projection and atomically import only the DB.
+
+        This path is reserved for explicit on-demand indexing when automatic project
+        policy is ``none``. Running the external indexer against a bounded private
+        copy guarantees that ancillary provider files, hooks, or agent instructions
+        never enter the project root, and revalidating the extracted SQLite database
+        against an independent checked projection proves portability before
+        publication.
+        """
+
+        root = self._safe_root(project_root)
+        database = root / ".codegraph" / "codegraph.db"
+        runtime_version, executable_identity = self.preflight(root)
+        self._require_safe_database(root, database, allow_missing=True)
+        prior_present = database.exists()
+        prior_database_identity = (
+            self._database_identity(database) if prior_present else None
+        )
+        source_paths = self._source_paths(root)
+        with tempfile.TemporaryDirectory(
+            prefix="literate-codegraph-on-demand-gen-"
+        ) as generation_tmp:
+            generation_shadow = (Path(generation_tmp) / "project").resolve()
+            generation_shadow.mkdir()
+            inventory = self._copy_source_snapshot(
+                root, generation_shadow, source_paths
+            )
+            self._run(generation_shadow, "init", str(generation_shadow))
+            shadow_database = generation_shadow / ".codegraph" / "codegraph.db"
+            self._require_safe_database(
+                generation_shadow, shadow_database, allow_missing=False
+            )
+            staged_database = Path(generation_tmp) / "staged-codegraph.db"
+            staged_identity, _live_identity = self._copy_database_snapshot(
+                generation_shadow, shadow_database, staged_database
+            )
+            staged_bytes = staged_database.read_bytes()
+
+        # Revalidate the imported database in an independent projection containing
+        # only the current project source and the extracted SQLite database (no
+        # ancillary provider files, and a distinct directory path).
+        with tempfile.TemporaryDirectory(
+            prefix="literate-codegraph-on-demand-verify-"
+        ) as verify_tmp:
+            verify_shadow = (Path(verify_tmp) / "project").resolve()
+            verify_shadow.mkdir()
+            verify_inventory = self._copy_source_snapshot(
+                root, verify_shadow, source_paths
+            )
+            if verify_inventory != inventory:
+                self._fail(
+                    "project.source_intelligence_snapshot_changed",
+                    "the source snapshot changed while the derived index was prepared",
+                )
+            verify_index = verify_shadow / ".codegraph"
+            verify_index.mkdir()
+            verify_database = verify_index / "codegraph.db"
+            verify_database.write_bytes(staged_bytes)
+            revalidated_identity, _verify_live = self._copy_database_snapshot(
+                verify_shadow, verify_database, Path(verify_tmp) / "verified.db"
+            )
+            if revalidated_identity != staged_identity:
+                self._fail(
+                    "project.source_intelligence_unhealthy",
+                    "the derived CodeGraph database did not remain stable "
+                    "across import",
+                )
+            verify_status = self._status(verify_shadow)
+            self._validated_snapshot(
+                verify_status,
+                project_path=verify_shadow,
+                runtime_version=runtime_version,
+                executable_identity=executable_identity,
+                database_identity=staged_identity,
+            )
+
+        self._publish_derived_database(
+            root,
+            database,
+            staged_bytes,
+            inventory=inventory,
+            prior_present=prior_present,
+            prior_database_identity=prior_database_identity,
+        )
+        observed = self.capture(root, synchronize=False)
+        self._require_source_unchanged(root, inventory)
+        if observed.database_identity != staged_identity:
+            self._fail(
+                "project.source_intelligence_database_changed",
+                "the published CodeGraph database changed during post-publish check",
+            )
+        if observed.executable_identity != executable_identity:
+            self._fail(
+                "project.source_intelligence_command_changed",
+                "the CodeGraph executable changed during use",
+            )
+        return observed
+
+    def _publish_derived_database(
+        self,
+        root: Path,
+        database: Path,
+        staged_bytes: bytes,
+        *,
+        inventory: tuple[tuple[str, tuple[int, int, int, int], str], ...],
+        prior_present: bool,
+        prior_database_identity: str | None,
+    ) -> None:
+        self._require_source_unchanged(root, inventory)
+        self._require_safe_database(root, database, allow_missing=True)
+        self._require_destination_unchanged(
+            database,
+            prior_present=prior_present,
+            prior_database_identity=prior_database_identity,
+        )
+        index_dir = database.parent
+        created_index_dir = False
+        temp_path: Path | None = None
+        try:
+            if not index_dir.exists():
+                index_dir.mkdir(mode=0o755)
+                created_index_dir = True
+            self._require_safe_database(root, database, allow_missing=True)
+            resolved_index = index_dir.resolve(strict=True)
+            if resolved_index != index_dir or not resolved_index.is_relative_to(root):
+                self._fail(
+                    "project.source_intelligence_path_unsafe",
+                    "the CodeGraph index directory escapes the project root",
+                )
+            temp_name = f".codegraph.db.tmp-{os.getpid()}-{secrets.token_hex(8)}"
+            temp_path = index_dir / temp_name
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            if hasattr(os, "O_BINARY"):
+                flags |= os.O_BINARY
+            descriptor = os.open(temp_path, flags, 0o644)
+            try:
+                with os.fdopen(descriptor, "wb") as handle:
+                    handle.write(staged_bytes)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except BaseException:
+                raise
+            self._require_source_unchanged(root, inventory)
+            self._require_safe_database(root, database, allow_missing=True)
+            self._require_destination_unchanged(
+                database,
+                prior_present=prior_present,
+                prior_database_identity=prior_database_identity,
+            )
+            os.replace(temp_path, database)
+            temp_path = None
+            for sidecar_name in ("codegraph.db-wal", "codegraph.db-shm"):
+                sidecar = index_dir / sidecar_name
+                if sidecar.exists() and not sidecar.is_symlink() and sidecar.is_file():
+                    sidecar.unlink()
+        except ProjectSourceIntelligenceError:
+            self._cleanup_failed_publication(
+                temp_path, index_dir, created_index_dir=created_index_dir
+            )
+            raise
+        except OSError as exc:
+            self._cleanup_failed_publication(
+                temp_path, index_dir, created_index_dir=created_index_dir
+            )
+            raise ProjectSourceIntelligenceError(
+                "project.source_intelligence_publication_failed",
+                "the derived CodeGraph database could not be published safely",
+            ) from exc
+
+    @staticmethod
+    def _require_destination_unchanged(
+        database: Path,
+        *,
+        prior_present: bool,
+        prior_database_identity: str | None,
+    ) -> None:
+        if prior_present:
+            if not database.exists() or database.is_symlink():
+                _CodeGraphCommandEngine._fail(
+                    "project.source_intelligence_database_changed",
+                    "the existing CodeGraph database changed concurrently",
+                )
+            assert prior_database_identity is not None
+            _CodeGraphCommandEngine._require_database_unchanged(
+                database, prior_database_identity
+            )
+        elif database.exists() or database.is_symlink():
+            _CodeGraphCommandEngine._fail(
+                "project.source_intelligence_database_changed",
+                "a CodeGraph database appeared concurrently during publication",
+            )
+
+    @staticmethod
+    def _cleanup_failed_publication(
+        temp_path: Path | None,
+        index_dir: Path,
+        *,
+        created_index_dir: bool,
+    ) -> None:
+        if temp_path is not None:
+            try:
+                if temp_path.exists() or temp_path.is_symlink():
+                    temp_path.unlink()
+            except OSError:
+                pass
+        if created_index_dir:
+            try:
+                index_dir.rmdir()
+            except OSError:
+                pass
 
     @staticmethod
     def _safe_root(project_root: Path) -> Path:
@@ -710,7 +929,9 @@ class _CodeGraphCommandEngine:
             if candidate is None:
                 self._fail(
                     "project.source_intelligence_command_unavailable",
-                    "the configured CodeGraph command is unavailable or unusable",
+                    f"the CodeGraph command {self.binary!r} is unavailable; "
+                    f"install CodeGraph >= {DEFAULT_CODEGRAPH_MINIMUM_VERSION} on PATH "
+                    "or pass --binary COMMAND",
                 )
             try:
                 executable = Path(candidate).resolve(strict=True)
@@ -817,9 +1038,14 @@ class CodeGraphProjectSourceIntelligence:
         if not command:
             raise ValueError("source-index command must not be empty")
         self.policy = policy
+        self._effective_command = command
         self.engine = engine or _CodeGraphCommandEngine(
             command, timeout_seconds=timeout_seconds
         )
+
+    @property
+    def effective_command(self) -> str:
+        return self._effective_command
 
     def probe(self, working_directory: Path) -> str:
         runtime_version, _identity = self.engine.preflight(working_directory)
@@ -830,6 +1056,32 @@ class CodeGraphProjectSourceIntelligence:
 
     def sync(self, project_root: Path) -> dict[str, object]:
         return self._inspect(project_root, synchronize=True)
+
+    def sync_on_demand(self, project_root: Path) -> dict[str, object]:
+        """Generate a derived index in an isolated projection and import only the DB."""
+
+        preflight_version, _identity = self.engine.preflight(project_root)
+        self._validated_version(preflight_version)
+        if isinstance(self.engine, _CodeGraphCommandEngine):
+            snapshot = self.engine.capture_isolated_sync(project_root)
+        else:
+            snapshot = self.engine.capture(project_root, synchronize=True)
+        runtime_version = self._validated_version(snapshot.runtime_version)
+        return {
+            "schema": "literate-ai/project-source-intelligence-status@1",
+            "state": "current",
+            "provider_id": self.policy.provider_id,
+            "runtime_version": runtime_version,
+            "minimum_version": self.policy.minimum_version,
+            "artifact_path": self.policy.artifact_path,
+            "file_count": snapshot.file_count,
+            "node_count": snapshot.node_count,
+            "edge_count": snapshot.edge_count,
+            "built_with_version": snapshot.built_with_version,
+            "extraction_version": snapshot.extraction_version,
+            "database_identity": snapshot.database_identity,
+            "executable_identity": snapshot.executable_identity,
+        }
 
     def _inspect(self, project_root: Path, *, synchronize: bool) -> dict[str, object]:
         preflight_version, _identity = self.engine.preflight(project_root)
@@ -868,6 +1120,35 @@ class CodeGraphProjectSourceIntelligence:
                 "the CodeGraph command is older than the configured minimum version",
             )
         return value
+
+
+def on_demand_codegraph_policy(
+    configured_policy: ProjectSourceIntelligencePolicy,
+) -> ProjectSourceIntelligencePolicy:
+    """Resolve the effective CodeGraph policy for one explicit ``--on-demand`` call.
+
+    When a project already configures ``codegraph-cli``, preserve its exact command,
+    minimum version, artifact path, and stage modes verbatim so ``--on-demand`` can
+    never weaken configured enforcement. When a project configures ``none``, select
+    the framework's supported CodeGraph defaults for this invocation only while
+    leaving every automatic stage mode unchanged.
+    """
+
+    if configured_policy.provider_id == DEFAULT_CODEGRAPH_PROVIDER_ID:
+        return configured_policy
+    if configured_policy.provider_id == "none":
+        return ProjectSourceIntelligencePolicy(
+            provider_id=DEFAULT_CODEGRAPH_PROVIDER_ID,
+            command=DEFAULT_CODEGRAPH_COMMAND,
+            minimum_version=DEFAULT_CODEGRAPH_MINIMUM_VERSION,
+            artifact_path=DEFAULT_CODEGRAPH_ARTIFACT_PATH,
+            stages=configured_policy.stages,
+            artifact_publication=configured_policy.artifact_publication,
+        )
+    raise ProjectSourceIntelligenceError(
+        "project.source_intelligence_provider_unsupported",
+        "the configured project source-intelligence provider is unsupported",
+    )
 
 
 def require_lifecycle_project_index(

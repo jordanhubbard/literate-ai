@@ -661,8 +661,8 @@ root-integration acceptance still remain.
 | `project worktree report [PATH] --journal-root DIR [--no-redact] [--output FILE]` | Export a redacted (by default) per-worktree migration report summarizing removed, kept, deferred, pending, refused, failed, and report-only candidates and proving every removed worktree was revalidated with all useful state accounted for. |
 | `project parent checkout URL[#REVISION] [--project PATH] [--repository-fetch-*-seconds N]` | Clone or update a parent under `parents/<id>/` with submodules and Git LFS under the shared progress-aware Git deadline policy. Not lineage resolution. |
 | `project ci-plan [PATH] [--mode shard\|impact\|compose]` | Detect test frameworks and emit a fail-closed shard and impact-selection plan. Unavailable mechanisms are named; missing impact maps select the full suite. |
-| `project source-intelligence sync [PATH] [--binary COMMAND]` | Synchronize and verify the bounded project-local artifact for an explicitly configured external provider. |
-| `project source-intelligence check [PATH] [--binary COMMAND]` | Verify the configured external provider, current source binding, and project-local artifact without changing the project. |
+| `project source-intelligence sync [PATH] [--binary COMMAND] [--on-demand]` | Synchronize and verify the bounded project-local artifact for an explicitly configured external provider, or (with `--on-demand` on a `provider_id: none` project) build and atomically import only `.codegraph/codegraph.db` from a private source projection without changing project policy. |
+| `project source-intelligence check [PATH] [--binary COMMAND] [--on-demand]` | Verify the external provider, current source binding, and project-local artifact without changing the project (`--on-demand` allows explicit read-only checking when `provider_id` is `none`). |
 | `project documentation-update [PATH] [--apply --allow-model-egress] [--model MODEL]` | Produce a deterministic, read-only documentation-drift plan by default; with both explicit authorizations, request bounded documentation-only replacements from the selected coding CLI. |
 | `project documentation-review [PATH] [--record] [--require-current]` | Calculate the exact marker for the current reviewed authority and documentation graph; `--record` atomically replaces the one existing marker and verifies it became current. `--require-current` is an opt-in legacy diagnostic that refuses a stale or missing marker; ordinary validation and release do not require it. |
 | `project agent-entrypoints [PATH]` | Audit owned coding-agent delegates against the declared onboarding skill without writes; exit 1 reports missing, stale or unsafe entries requiring reviewed authored repair. |
@@ -1712,12 +1712,23 @@ thin generic, Codex, Claude, and Cursor agent entrypoints. Omit `--flavor` to ke
 smart defaults (Python, GNU Make, host OS, pip). Optional `--type` persists `project_type`
 (default `application`, which installs the portable hello starter; `library` and the
 other non-starter types keep taxonomy without that starter). `--type` is not required.
-Bazel remains available as an explicit replaceable build-system Flavor. Default
-init selects `source_intelligence.provider_id: none`, which never discovers,
-installs, or invokes a source-intelligence command. A project may instead select
+Bazel remains available as an explicit replaceable build-system Flavor. Default init selects `source_intelligence.provider_id: none`, which never discovers,
+installs, or invokes a source-intelligence command during ordinary lifecycle stages
+(init, validate, verify, plan, build, rebuild, test). To generate or verify a local
+derived index on a `provider_id: none` project without changing automatic project
+policy, pass `--on-demand` to `litai project source-intelligence sync --on-demand`
+or `check --on-demand` (optionally with `--binary COMMAND`). `sync --on-demand`
+runs the supported external `codegraph` adapter (minimum version `1.1.1`) against a
+bounded private source projection, revalidates the extracted database independently,
+and atomically publishes only `.codegraph/codegraph.db` while leaving
+`literate.project.json`, stage modes, receipts, `.gitignore`, agent entrypoints, and
+Git staging untouched; derived `.codegraph/` files stay outside framework source
+authority and are never automatically staged or committed. An existing `.codegraph/`
+directory never enables automatic indexing. A project may instead select
 `--source-intelligence-provider codegraph-cli`; that opt-in records the external
 `codegraph` command, minimum version `1.1.1`, and
-`.codegraph/codegraph.db` artifact policy. Literate AI does not install or
+`.codegraph/codegraph.db` artifact policy (and `--on-demand` cannot weaken those
+configured constraints). Literate AI does not install or
 bootstrap the provider. The operator provisions it, then uses `litai project
 source-intelligence sync` or `check`. Required lifecycle stages fail closed on a
 missing, stale, malformed, unsafe, or version-incompatible provider observation;

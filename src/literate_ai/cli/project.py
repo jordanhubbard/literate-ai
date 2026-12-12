@@ -124,6 +124,7 @@ from literate_ai.diagnostics import report_progress
 from literate_ai.project_source_index import (
     CodeGraphProjectSourceIntelligence,
     ProjectSourceIntelligenceError,
+    on_demand_codegraph_policy,
 )
 from literate_ai.projects import (
     PROJECT_FILENAME,
@@ -1267,7 +1268,7 @@ def reparent_project_from_args(args) -> dict[str, Any]:
 
 
 def project_source_intelligence_from_args(args) -> dict[str, Any]:
-    """Synchronize or check explicitly configured project source intelligence."""
+    """Synchronize or check configured or explicit on-demand source intelligence."""
 
     try:
         project = discover_project(Path(args.path))
@@ -1279,25 +1280,62 @@ def project_source_intelligence_from_args(args) -> dict[str, Any]:
         )
     try:
         validate_project_structure(project)
-        policy = project.definition.source_intelligence
-        if policy.provider_id == "none":
-            raise CliFailure(
-                "project.source_intelligence_disabled",
-                "project source intelligence explicitly selects provider 'none'",
-            )
-        provider = CodeGraphProjectSourceIntelligence(
-            policy,
-            binary=getattr(args, "binary", None),
-        )
-        mode = policy.mode_for(SourceIntelligenceStage.PROJECT_MAINTENANCE)
-        if args.source_intelligence_command == "sync":
-            observation = provider.sync(project.root)
-        elif args.source_intelligence_command == "check":
-            observation = provider.check(project.root)
-        else:
+        command = args.source_intelligence_command
+        if command not in {"sync", "check"}:
             raise CliFailure(
                 "cli.usage", "a project source-intelligence command is required"
             )
+        policy = project.definition.source_intelligence
+        on_demand = bool(getattr(args, "on_demand", False))
+        if policy.provider_id == "none" and not on_demand:
+            raise CliFailure(
+                "project.source_intelligence_disabled",
+                "project source intelligence explicitly selects provider 'none'; "
+                f"run 'litai project source-intelligence {command} --on-demand' "
+                "for a one-invocation derived index without changing automatic "
+                "project policy, or reconfigure the project with "
+                "'--source-intelligence-provider codegraph-cli' to enable automatic "
+                "indexing",
+            )
+        effective_policy = on_demand_codegraph_policy(policy) if on_demand else policy
+        provider = CodeGraphProjectSourceIntelligence(
+            effective_policy,
+            binary=getattr(args, "binary", None),
+        )
+        mode = policy.mode_for(SourceIntelligenceStage.PROJECT_MAINTENANCE)
+        if policy.provider_id == "none":
+            observation = (
+                provider.sync_on_demand(project.root)
+                if command == "sync"
+                else provider.check(project.root)
+            )
+            return {
+                "schema": "literate-ai/source-intelligence-on-demand-result@1",
+                "operation": command,
+                "on_demand": True,
+                "configured_provider_id": policy.provider_id,
+                "effective_provider_id": effective_policy.provider_id,
+                "effective_command": provider.effective_command,
+                "required_minimum_version": effective_policy.minimum_version,
+                "policy_unchanged": True,
+                "automatic_stages": {
+                    stage.value: policy.mode_for(stage).value
+                    for stage in SourceIntelligenceStage
+                },
+                "lifecycle_receipt": False,
+                "status": SourceIntelligenceStageStatus(
+                    SourceIntelligenceStage.PROJECT_MAINTENANCE,
+                    mode,
+                    "off",
+                    policy.provider_id,
+                ).to_dict(),
+                "observation": observation,
+            }
+        observation = (
+            provider.sync(project.root)
+            if command == "sync"
+            else provider.check(project.root)
+        )
         return {
             "schema": "literate-ai/source-intelligence-command-result@1",
             "status": SourceIntelligenceStageStatus(
