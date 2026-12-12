@@ -50,9 +50,10 @@ def _record_frame(path, name, maximum):
 def _published_directories(root, record):
     """Keep the actual pre-publication parent nodes after diagnostic cleanup.
 
-    Removing a known diagnostic can change directory size and timestamps. It
-    cannot replace a directory, change its mode/owner, or add a subdirectory.
-    Complete namespace inspection separately checks all names and geometry.
+    Removing a known diagnostic can change directory size, timestamps, and
+    entry-count-based st_nlink (such as APFS). It cannot replace a directory
+    or change its mode or owner. Complete namespace inspection separately
+    checks all names and geometry.
     """
     rows = []
     with _directory_access(root) as access:
@@ -68,8 +69,8 @@ def _published_directories(root, record):
                     {
                         "path": name,
                         "physical": actual,
-                        "matches_recorded_node": actual[:3] + actual[6:]
-                        == expected[:3] + expected[6:],
+                        "matches_recorded_node": actual[:3] + actual[7:]
+                        == expected[:3] + expected[7:],
                     }
                 )
         access.directory(())

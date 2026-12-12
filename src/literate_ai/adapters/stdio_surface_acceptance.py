@@ -979,7 +979,7 @@ class StdioIpcSurfaceProbe(IpcSurfaceProbe):
                 )
 
             # Check for orphaned/lingering child processes left in the process group!
-            if _posix_group_has_live_processes(pgid):
+            if _posix_group_has_live_processes(pgid) or ownership.has_live_processes():
                 terminate_process_tree(
                     process, environment=child_env, ownership=ownership
                 )
@@ -992,7 +992,11 @@ class StdioIpcSurfaceProbe(IpcSurfaceProbe):
         finally:
             with suppress(OSError):
                 process.stdin.close()
-            if process.poll() is None or _posix_group_has_live_processes(pgid):
+            if (
+                process.poll() is None
+                or _posix_group_has_live_processes(pgid)
+                or ownership.has_live_processes()
+            ):
                 terminate_process_tree(
                     process, environment=child_env, ownership=ownership
                 )

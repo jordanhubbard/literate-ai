@@ -14,7 +14,7 @@ from literate_ai.adapters.project_layout_planning import _git_state
 class LayoutGitVolumeTests(unittest.TestCase):
     def test_marker_on_another_volume_is_not_this_repository(self):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            base = Path(directory).resolve()
             (base / ".git").mkdir()
             root = base / "project"
             root.mkdir()
@@ -36,7 +36,7 @@ class LayoutGitVolumeTests(unittest.TestCase):
 
     def test_marker_on_the_same_volume_remains_index_authority(self):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            base = Path(directory).resolve()
             (base / ".git").mkdir()
             root = base / "project"
             root.mkdir()
