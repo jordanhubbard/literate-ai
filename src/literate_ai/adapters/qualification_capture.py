@@ -1502,6 +1502,7 @@ def verify_qualification_build_authorization(
     index_identity: ContentIdentity,
     authorization_identity: ContentIdentity,
     plan: object,
+    build: object | None = None,
 ) -> None:
     """Bind historical build authority records; grant no execution permission."""
 
@@ -1538,7 +1539,22 @@ def verify_qualification_build_authorization(
         request = BuildRequest.from_dict(request_document)
         from literate_ai.adapters.qualification_mix import is_mix_request
 
-        mix_request = is_mix_request(plan, request)
+        rebar3_id = None
+        if build is not None:
+            build_obs = reader.read_json(build.build_observation_identity)
+            if isinstance(build_obs, dict) and isinstance(
+                build_obs.get("process_observation_identity"), str
+            ):
+                native_obs = reader.read_json(
+                    ContentIdentity.parse_uri(build_obs["process_observation_identity"])
+                )
+                if (
+                    isinstance(native_obs, dict)
+                    and native_obs.get("schema") == "literate-ai/mix-build-evidence@2"
+                    and isinstance(native_obs.get("rebar3_toolchain_identity"), str)
+                ):
+                    rebar3_id = native_obs["rebar3_toolchain_identity"]
+        mix_request = is_mix_request(plan, request, rebar3_toolchain_identity=rebar3_id)
         expected_toolchain = (
             plan.request.build_system_toolchain_identity
             if mix_request
@@ -1679,7 +1695,10 @@ def verify_qualification_build(
         tree = ContentIdentity.parse_uri(value["artifact_tree_identity"])
         native = reader.read_json(process_id)
         observed_plan = plan.identity
-        if native.get("schema") == "literate-ai/mix-build-evidence@1":
+        if native.get("schema") in {
+            "literate-ai/mix-build-evidence@1",
+            "literate-ai/mix-build-evidence@2",
+        }:
             # Cache reuse retains the issued build's observation. The Mix
             # decoder reopens that origin and binds it to the current plan.
             observed_plan = ContentIdentity.parse_uri(
@@ -1789,14 +1808,25 @@ def verify_qualification_build(
 
         value = reader.read_json(process_id)
         if current_commands is not None:
-            from literate_ai.adapters.qualification_mix import mix_target_document
+            from literate_ai.adapters.qualification_mix import (
+                MIX_BUILD_EVIDENCE_SCHEMAS,
+                mix_target_document,
+            )
 
             contract = current_commands.get(plan.component_revision)
+            rebar3_id = (
+                value.get("rebar3_toolchain_identity")
+                if isinstance(value, dict)
+                and isinstance(value.get("rebar3_toolchain_identity"), str)
+                else None
+            )
             if (
                 contract is not None
                 and contract.locked_build_authority_identity
-                == canonical_identity(mix_target_document(plan))
-                and value.get("schema") != "literate-ai/mix-build-evidence@1"
+                == canonical_identity(
+                    mix_target_document(plan, rebar3_toolchain_identity=rebar3_id)
+                )
+                and value.get("schema") not in MIX_BUILD_EVIDENCE_SCHEMAS
             ):
                 raise QualificationCaptureError(
                     "qualification.capture.mix-build-mismatch"
@@ -1822,7 +1852,10 @@ def verify_qualification_build(
                 current_recipe=current_recipe,
             )
             return
-        if value.get("schema") == "literate-ai/mix-build-evidence@1":
+        if value.get("schema") in {
+            "literate-ai/mix-build-evidence@1",
+            "literate-ai/mix-build-evidence@2",
+        }:
             from literate_ai.adapters.qualification_mix import (
                 verify_qualification_mix_build,
             )
@@ -2639,6 +2672,7 @@ def verify_qualification_standard_execution(
             index_identity=node.index_identity,
             authorization_identity=node.authorization_identity,
             plan=plans[node.build_plan_identity],
+            build=node.build_evidence,
         )
         verify_qualification_build(
             reader,

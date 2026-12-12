@@ -10,6 +10,10 @@ from urllib.parse import urlsplit
 from .identity import ContentIdentity, canonical_identity
 
 MIX_PROJECT_SCHEMA = "literate-ai/mix-project@1"
+MIX_PROJECT_SCHEMA_V2 = "literate-ai/mix-project@2"
+SUPPORTED_MIX_BUILD_MANAGERS = ("mix", "rebar3")
+_SUPPORTED_MIX_BUILD_MANAGER_SET = frozenset(SUPPORTED_MIX_BUILD_MANAGERS)
+_MAX_EXTRA_APPLICATIONS = 128
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 _SUFFIX = r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
 _VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)" + _SUFFIX
@@ -50,8 +54,13 @@ class MixProjectIntent:
     licenses: tuple[str, ...]
     dependencies: tuple[MixDependencyIntent, ...] = ()
     links: tuple[tuple[str, str], ...] = ()
+    extra_applications: tuple[str, ...] = ()
+    build_managers: tuple[str, ...] = ("mix",)
+    schema: str = MIX_PROJECT_SCHEMA
 
     def __post_init__(self) -> None:
+        if self.schema not in {MIX_PROJECT_SCHEMA, MIX_PROJECT_SCHEMA_V2}:
+            raise ValueError("Mix project requires a supported schema version")
         if not isinstance(self.app, str) or _NAME.fullmatch(self.app) is None:
             raise ValueError("Mix project requires a canonical application name")
         if (
@@ -91,6 +100,45 @@ class MixProjectIntent:
             or any(value.name == self.app for value in self.dependencies)
         ):
             raise ValueError("Mix project requires distinct external Hex requirements")
+        if (
+            not isinstance(self.extra_applications, tuple)
+            or len(self.extra_applications) > _MAX_EXTRA_APPLICATIONS
+            or any(
+                not isinstance(value, str) or _NAME.fullmatch(value) is None
+                for value in self.extra_applications
+            )
+            or len(set(self.extra_applications)) != len(self.extra_applications)
+            or any(value == self.app for value in self.extra_applications)
+            or any(
+                value in {dep.name for dep in self.dependencies}
+                for value in self.extra_applications
+            )
+        ):
+            raise ValueError(
+                "Mix project requires distinct canonical OTP extra_applications "
+                "disjoint from the project app and Hex dependencies"
+            )
+        if (
+            not isinstance(self.build_managers, tuple)
+            or not 1 <= len(self.build_managers) <= len(SUPPORTED_MIX_BUILD_MANAGERS)
+            or any(
+                not isinstance(value, str)
+                or value not in _SUPPORTED_MIX_BUILD_MANAGER_SET
+                for value in self.build_managers
+            )
+            or len(set(self.build_managers)) != len(self.build_managers)
+        ):
+            raise ValueError(
+                "Mix project requires distinct supported build_managers "
+                "from mix and rebar3"
+            )
+        if self.schema == MIX_PROJECT_SCHEMA and (
+            self.extra_applications or self.build_managers != ("mix",)
+        ):
+            raise ValueError(
+                "Mix project v1 does not admit extra_applications or non-Mix "
+                "build_managers; opt into literate-ai/mix-project@2"
+            )
 
         if not isinstance(self.links, tuple) or not 1 <= len(self.links) <= 16:
             raise ValueError("Mix package requires bounded metadata links")
@@ -122,12 +170,20 @@ class MixProjectIntent:
             labels.add(label)
 
     @property
+    def admitted_build_managers(self) -> frozenset[str]:
+        return frozenset(self.build_managers)
+
+    @property
+    def allows_rebar3(self) -> bool:
+        return "rebar3" in self.build_managers
+
+    @property
     def identity(self) -> ContentIdentity:
         return canonical_identity(self.to_dict())
 
     def to_dict(self) -> dict[str, object]:
-        return {
-            "schema": MIX_PROJECT_SCHEMA,
+        result: dict[str, object] = {
+            "schema": self.schema,
             "app": self.app,
             "version": self.version,
             "description": self.description,
@@ -135,6 +191,11 @@ class MixProjectIntent:
             "dependencies": [value.to_dict() for value in self.dependencies],
             "links": dict(self.links),
         }
+        if self.schema == MIX_PROJECT_SCHEMA_V2:
+            if self.extra_applications:
+                result["extra_applications"] = list(self.extra_applications)
+            result["build_managers"] = list(self.build_managers)
+        return result
 
     @classmethod
     def from_bytes(cls, content: bytes) -> MixProjectIntent:
@@ -153,20 +214,37 @@ class MixProjectIntent:
             value = json.loads(content, object_pairs_hook=pairs)
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ValueError("Mix project intent is invalid UTF-8 JSON") from exc
+        base_keys = {
+            "schema",
+            "app",
+            "version",
+            "description",
+            "licenses",
+            "dependencies",
+            "links",
+        }
+        if not isinstance(value, dict) or not base_keys <= set(value):
+            raise ValueError("Mix project intent has an invalid authority shape")
+        schema = value["schema"]
+        if schema == MIX_PROJECT_SCHEMA:
+            if set(value) != base_keys:
+                raise ValueError("Mix project intent has an invalid authority shape")
+            extra_applications: tuple[str, ...] = ()
+            build_managers: tuple[str, ...] = ("mix",)
+        elif schema == MIX_PROJECT_SCHEMA_V2:
+            allowed_v2_keys = base_keys | {"extra_applications", "build_managers"}
+            if not set(value) <= allowed_v2_keys:
+                raise ValueError("Mix project intent has an invalid authority shape")
+            raw_extra = value.get("extra_applications", [])
+            raw_managers = value.get("build_managers", ["mix"])
+            if not isinstance(raw_extra, list) or not isinstance(raw_managers, list):
+                raise ValueError("Mix project intent has an invalid authority shape")
+            extra_applications = tuple(raw_extra)
+            build_managers = tuple(raw_managers)
+        else:
+            raise ValueError("Mix project intent has an invalid authority shape")
         if (
-            not isinstance(value, dict)
-            or set(value)
-            != {
-                "schema",
-                "app",
-                "version",
-                "description",
-                "licenses",
-                "dependencies",
-                "links",
-            }
-            or value["schema"] != MIX_PROJECT_SCHEMA
-            or not isinstance(value["licenses"], list)
+            not isinstance(value["licenses"], list)
             or not isinstance(value["dependencies"], list)
             or not isinstance(value["links"], dict)
         ):
@@ -188,6 +266,9 @@ class MixProjectIntent:
             tuple(value["licenses"]),
             tuple(dependencies),
             tuple(value["links"].items()),
+            extra_applications=extra_applications,
+            build_managers=build_managers,
+            schema=schema,
         )
 
     def native_project(
@@ -255,6 +336,14 @@ class MixProjectIntent:
         links = ", ".join(
             literal(label) + " => " + literal(url) for label, url in self.links
         )
+        application_fn = ""
+        if self.extra_applications:
+            extra_apps = ", ".join(":" + name for name in self.extra_applications)
+            application_fn = (
+                "  def application do\n"
+                f"    [extra_applications: [{extra_apps}]]\n"
+                "  end\n"
+            )
         return (
             "defmodule LitaiFrameworkMixProject do\n"
             "  use Mix.Project\n"
@@ -267,6 +356,7 @@ class MixProjectIntent:
             f"     package: [files: [{files}], licenses: [{licenses}], "
             f"links: %{{{links}}}]]\n"
             "  end\n"
+            f"{application_fn}"
             "end\n"
             f"{provider_compiler}"
         ).encode()

@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
-from literate_ai.contracts.mix_projects import MixDependencyIntent, MixProjectIntent
+from literate_ai.contracts.mix_projects import (
+    SUPPORTED_MIX_BUILD_MANAGERS,
+    MixDependencyIntent,
+    MixProjectIntent,
+)
 
 from .types import DependencyObservationError
+
+SUPPORTED_MIX_LOCK_MANAGERS = frozenset(SUPPORTED_MIX_BUILD_MANAGERS)
 
 _TOKEN = re.compile(
     r'\s+|\#[^\n]*|%\{|=>|[{}\[\],]|"(?:[^"\\\n]|\\.)*"'
@@ -136,6 +143,72 @@ class MixLockedPackage:
     inner_sha256: str
     outer_sha256: str
     dependencies: tuple[MixLockedDependency, ...]
+    managers: tuple[str, ...] = ("mix",)
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.managers, tuple)
+            or not 1 <= len(self.managers) <= len(SUPPORTED_MIX_LOCK_MANAGERS)
+            or any(
+                not isinstance(item, str) or item not in SUPPORTED_MIX_LOCK_MANAGERS
+                for item in self.managers
+            )
+            or len(set(self.managers)) != len(self.managers)
+        ):
+            _fail("Mix lock package requires distinct supported build managers")
+
+
+def select_package_build_manager(
+    package: MixLockedPackage,
+    *,
+    archive_files: Mapping[str, bytes] | None = None,
+    admitted_managers: frozenset[str] = SUPPORTED_MIX_LOCK_MANAGERS,
+) -> str:
+    """Deterministically choose the native build manager Mix will invoke.
+
+    Single-manager packages select their sole declared manager. Multi-manager
+    packages match Mix.Dep.Loader's deterministic priority (mix.exs -> :mix,
+    rebar.config/rebar.config.script -> :rebar3) against verified archive files
+    and refuse unexplained or unadmitted selections rather than guessing by PATH.
+    """
+    if not isinstance(package, MixLockedPackage):
+        raise TypeError("Build-manager selection requires a typed locked package")
+    if not set(package.managers) <= admitted_managers:
+        _fail("Package build manager is not admitted by project authority")
+    if len(package.managers) == 1:
+        selected = package.managers[0]
+        if archive_files is not None:
+            if selected == "mix" and "mix.exs" not in archive_files:
+                _fail("Mix package archive omits mix.exs for selected mix manager")
+            if selected == "rebar3" and not (
+                "rebar.config" in archive_files
+                or "rebar.config.script" in archive_files
+                or any(
+                    name.startswith("src/") and name.endswith(".app.src")
+                    for name in archive_files
+                )
+            ):
+                _fail(
+                    "Rebar3 package archive lacks rebar.config or OTP .app.src "
+                    "for selected rebar3 manager"
+                )
+        return selected
+    if archive_files is None:
+        return "mix" if "mix" in package.managers else package.managers[0]
+    has_mix = "mix.exs" in archive_files
+    has_rebar = (
+        "rebar.config" in archive_files
+        or "rebar.config.script" in archive_files
+        or any(
+            name.startswith("src/") and name.endswith(".app.src")
+            for name in archive_files
+        )
+    )
+    if "mix" in package.managers and has_mix:
+        return "mix"
+    if "rebar3" in package.managers and has_rebar:
+        return "rebar3"
+    _fail("Multi-manager archive lacks build metadata for any admitted manager")
 
 
 @dataclass(frozen=True)
@@ -145,10 +218,18 @@ class MixLock:
     packages: tuple[MixLockedPackage, ...]
     edges: tuple[tuple[str, str], ...]
 
+    @property
+    def requires_rebar3(self) -> bool:
+        return any(
+            select_package_build_manager(package) == "rebar3"
+            for package in self.packages
+        )
+
     @classmethod
     def from_bytes(cls, content: bytes, *, project: MixProjectIntent) -> MixLock:
         if not isinstance(project, MixProjectIntent):
             raise TypeError("Mix lock requires checked project intent")
+        admitted_managers = project.admitted_build_managers
         raw = _LiteralReader(content).root()
         packages = []
         for name, value in sorted(raw.items()):
@@ -171,11 +252,19 @@ class MixLock:
                     or not re.fullmatch(r"[0-9a-f]{64}", value[index])
                     for index in (3, 7)
                 )
-                or value[4] != [_Atom("mix")]
+                or not isinstance(value[4], list)
+                or not 1 <= len(value[4]) <= len(SUPPORTED_MIX_LOCK_MANAGERS)
+                or any(
+                    not isinstance(manager, _Atom)
+                    or manager.name not in admitted_managers
+                    for manager in value[4]
+                )
+                or len({manager.name for manager in value[4]}) != len(value[4])
                 or not isinstance(value[5], list)
                 or value[6] != "hexpm"
             ):
                 _fail("Mix lock requires exact public Hex packages built by Mix")
+            managers = tuple(manager.name for manager in value[4])
             dependencies = []
             names = set()
             for dependency in value[5]:
@@ -218,7 +307,12 @@ class MixLock:
                 )
             packages.append(
                 MixLockedPackage(
-                    name, value[2], value[3], value[7], tuple(dependencies)
+                    name,
+                    value[2],
+                    value[3],
+                    value[7],
+                    tuple(dependencies),
+                    managers=managers,
                 )
             )
         edges = set()
@@ -267,10 +361,11 @@ def render_mix_lock(packages: tuple[MixLockedPackage, ...]) -> bytes:
             f"optional: {'true' if dependency.optional else 'false'}]}}"
             for dependency in sorted(package.dependencies, key=lambda item: item.name)
         )
+        managers = ", ".join(f":{manager}" for manager in package.managers)
         entries.append(
             f'  "{package.name}": {{:hex, :{package.name}, '
             f"{json.dumps(package.version)}, {json.dumps(package.inner_sha256)}, "
-            f'[:mix], [{dependencies}], "hexpm", '
+            f'[{managers}], [{dependencies}], "hexpm", '
             f"{json.dumps(package.outer_sha256)}}},\n"
         )
     return ("%{\n" + "".join(entries) + "}\n").encode("utf-8")

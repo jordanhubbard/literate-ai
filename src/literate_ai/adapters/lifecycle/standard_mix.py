@@ -27,6 +27,7 @@ from literate_ai.adapters.builders.mix_provider_sources import (
     _compile_mix_provider_source,
 )
 from literate_ai.adapters.builders.python import canonical_tree_digest
+from literate_ai.adapters.builders.rebar3 import Rebar3Toolchain
 from literate_ai.adapters.dependencies import CycloneDxLifecycleResolver
 from literate_ai.adapters.dependencies.mix_lock import MixLock
 from literate_ai.adapters.dependencies.mix_resolution import observe_mix_artifact
@@ -59,6 +60,7 @@ class StandardMixTarget:
     component_revision: ContentIdentity
     build_system_resolver_identity: ContentIdentity
     hex_toolchain: HexToolchain
+    rebar3_toolchain: Rebar3Toolchain | None = None
 
     def __post_init__(self):
         if not isinstance(self.component_revision, ContentIdentity) or not isinstance(
@@ -69,6 +71,13 @@ class StandardMixTarget:
             )
         if not isinstance(self.hex_toolchain, HexToolchain):
             raise TypeError("Mix target requires an observed Hex toolchain")
+        if self.rebar3_toolchain is not None:
+            if not isinstance(self.rebar3_toolchain, Rebar3Toolchain):
+                raise TypeError("Mix target rebar3_toolchain must be a Rebar3Toolchain")
+            if self.rebar3_toolchain.elixir != self.hex_toolchain.mix.elixir:
+                raise ValueError(
+                    "Mix target Rebar3 differs from selected Elixir installation"
+                )
 
     @property
     def build_system_toolchain_identity(self):
@@ -79,11 +88,22 @@ class StandardMixTarget:
         return canonical_identity(self.to_dict())
 
     def to_dict(self):
+        if self.rebar3_toolchain is None:
+            return {
+                "schema": "literate-ai/standard-mix-target@1",
+                "component_revision": self.component_revision.uri,
+                "build_system_resolver_identity": (
+                    self.build_system_resolver_identity.uri
+                ),
+                "hex_toolchain_identity": self.hex_toolchain.identity,
+                "manifest": "source/mix-project.json",
+            }
         return {
-            "schema": "literate-ai/standard-mix-target@1",
+            "schema": "literate-ai/standard-mix-target@2",
             "component_revision": self.component_revision.uri,
             "build_system_resolver_identity": self.build_system_resolver_identity.uri,
             "hex_toolchain_identity": self.hex_toolchain.identity,
+            "rebar3_toolchain_identity": self.rebar3_toolchain.identity,
             "manifest": "source/mix-project.json",
         }
 
@@ -102,6 +122,7 @@ class _MixObserver:
             self.source,
             self.artifact,
             toolchain=self.target.hex_toolchain,
+            rebar3_toolchain=self.target.rebar3_toolchain,
             history_verifier=self.history_verifier,
         )
         self.authority_guard()
@@ -416,6 +437,7 @@ class StandardMixLifecyclePorts(StandardCargoLifecyclePorts):
                 verify_mix_artifact(
                     native,
                     toolchain=target.hex_toolchain,
+                    rebar3_toolchain=target.rebar3_toolchain,
                     history_verifier=lambda document, producer_plan=producer_plan: (
                         self._history_verifier(
                             producer_plan, document, require_live=False
@@ -780,7 +802,9 @@ class StandardMixLifecyclePorts(StandardCargoLifecyclePorts):
                 compile_root = compiled[source.artifact_identity.uri].ebin.parent
                 compile_trees[compile_root] = local_tree_identity(compile_root)
             native = GuardedMixBuilder(
-                target.hex_toolchain, clock=self.clock
+                target.hex_toolchain,
+                rebar3_toolchain=target.rebar3_toolchain,
+                clock=self.clock,
             )._build_authorized(
                 intent.build_request,
                 authorization.grant,
@@ -808,6 +832,7 @@ class StandardMixLifecyclePorts(StandardCargoLifecyclePorts):
                     native, artifact_path=workspace / contract.artifact_export.export_id
                 ),
                 toolchain=target.hex_toolchain,
+                rebar3_toolchain=target.rebar3_toolchain,
                 history_verifier=lambda document: self._history_verifier(
                     plan, document
                 ),

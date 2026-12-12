@@ -18,10 +18,13 @@ from .types import DependencyObservationError, HostDependencyObservation
 if TYPE_CHECKING:
     from literate_ai.adapters.builders.hex import HexToolchain
     from literate_ai.adapters.builders.mix_project import MixBuildArtifact
+    from literate_ai.adapters.builders.rebar3 import Rebar3Toolchain
     from literate_ai.contracts.mix_projects import MixProjectIntent
 
 MIX_INNER_SHA256_PROPERTY = "literate-ai:mix-inner-sha256"
 MIX_DEPENDENCY_PROPERTY = "literate-ai:mix-dependency"
+MIX_BUILD_MANAGERS_PROPERTY = "literate-ai:mix-build-managers"
+MIX_OTP_APPLICATION_PROPERTY = "literate-ai:otp-application"
 _EXACT_VERSION = re.compile(
     r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
     r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
@@ -64,6 +67,50 @@ def mix_dependency_property(dependency: MixLockedDependency) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
+
+
+def mix_build_managers_property(managers: tuple[str, ...]) -> str:
+    """Canonical BOM claim for one Hex package's ordered build manager list."""
+    return json.dumps(list(managers), separators=(",", ":"))
+
+
+def _parse_managers_property(
+    properties: list[dict[str, object]], *, project: MixProjectIntent
+) -> tuple[str, ...]:
+    raw_claims = [
+        item.get("value")
+        for item in properties
+        if item.get("name") == MIX_BUILD_MANAGERS_PROPERTY
+    ]
+    if not raw_claims:
+        return ("mix",)
+    if len(raw_claims) != 1 or not isinstance(raw_claims[0], str):
+        raise DependencyObservationError(
+            "dependencies.mix-pins-required",
+            "Source BOM Mix build-managers claim must appear at most once as JSON",
+        )
+    try:
+        parsed = json.loads(raw_claims[0])
+        if (
+            not isinstance(parsed, list)
+            or not parsed
+            or any(
+                not isinstance(item, str) or item not in project.admitted_build_managers
+                for item in parsed
+            )
+            or len(set(parsed)) != len(parsed)
+        ):
+            raise ValueError("unsupported build managers")
+        managers = tuple(parsed)
+        if mix_build_managers_property(managers) != raw_claims[0]:
+            raise ValueError("non-canonical build managers claim")
+    except (TypeError, ValueError) as exc:
+        raise DependencyObservationError(
+            "dependencies.mix-pins-required",
+            "Source BOM Mix build-managers claim must be canonical JSON of "
+            "admitted managers",
+        ) from exc
+    return managers
 
 
 def admitted_mix_lock(
@@ -157,10 +204,16 @@ def admitted_mix_lock(
                     "Source BOM Mix dependency claims must be canonical JSON",
                 ) from exc
             dependencies.append(dependency)
+        managers = _parse_managers_property(properties, project=project)
         refs[name] = component["bom-ref"]
         packages.append(
             MixLockedPackage(
-                name, version, inner[0], hashes[0]["content"], tuple(dependencies)
+                name,
+                version,
+                inner[0],
+                hashes[0]["content"],
+                tuple(dependencies),
+                managers=managers,
             )
         )
     content = render_mix_lock(tuple(packages))
@@ -189,6 +242,7 @@ def require_admitted_mix_lock(observed: MixLock, admitted: MixLock) -> None:
                 package.version,
                 package.inner_sha256,
                 package.outer_sha256,
+                package.managers,
                 frozenset(package.dependencies),
             )
             for package in lock.packages
@@ -251,6 +305,7 @@ def observe_mix_artifact(
     artifact: MixBuildArtifact,
     *,
     toolchain: HexToolchain,
+    rebar3_toolchain: Rebar3Toolchain | None = None,
     history_verifier: Callable[[Mapping[str, object]], None] | None = None,
 ) -> MixDependencyEvidence:
     """Recheck acquired archives and retained payloads against independent pins."""
@@ -258,8 +313,13 @@ def observe_mix_artifact(
     from literate_ai.adapters.builders.python import canonical_tree_digest
 
     toolchain.require_unchanged()
+    if rebar3_toolchain is not None:
+        rebar3_toolchain.require_unchanged()
     document = verify_mix_artifact(
-        artifact, toolchain=toolchain, history_verifier=history_verifier
+        artifact,
+        toolchain=toolchain,
+        rebar3_toolchain=rebar3_toolchain,
+        history_verifier=history_verifier,
     )
     retained = _files(artifact.artifact_path)
     try:
@@ -303,6 +363,16 @@ def observe_mix_artifact(
                         "value": package.inner_sha256,
                     },
                     *(
+                        (
+                            {
+                                "name": MIX_BUILD_MANAGERS_PROPERTY,
+                                "value": mix_build_managers_property(package.managers),
+                            },
+                        )
+                        if package.managers != ("mix",)
+                        else ()
+                    ),
+                    *(
                         {
                             "name": MIX_DEPENDENCY_PROPERTY,
                             "value": mix_dependency_property(dependency),
@@ -328,8 +398,13 @@ def observe_mix_artifact(
     }
     # Recheck after reading source and computing each runtime payload identity.
     verify_mix_artifact(
-        artifact, toolchain=toolchain, history_verifier=history_verifier
+        artifact,
+        toolchain=toolchain,
+        rebar3_toolchain=rebar3_toolchain,
+        history_verifier=history_verifier,
     )
+    if rebar3_toolchain is not None:
+        rebar3_toolchain.require_unchanged()
     toolchain.require_unchanged()
     return MixDependencyEvidence(
         source,
@@ -442,6 +517,15 @@ def project_mix_evidence(
             }
             if not claimed <= actual:
                 _fail("Source BOM claims absent or different Hex runtime evidence")
+        claimed_managers = {
+            item["value"]
+            for item in component.get("properties", [])
+            if item.get("name") == MIX_BUILD_MANAGERS_PROPERTY
+        }
+        if claimed_managers and claimed_managers != {
+            mix_build_managers_property(package.managers)
+        }:
+            _fail("Source BOM claims different Hex build managers")
         refs[name] = ref
         projected.append({**observed[name], "bom-ref": ref, "name": component["name"]})
     if set(refs) != {"@root", *expected}:
