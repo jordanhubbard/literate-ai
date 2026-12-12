@@ -626,6 +626,7 @@ root-integration acceptance still remain.
 | `project qualify apply COMPONENT --acknowledge-plan sha256:… --allow-host-execution [planning options] [--scratch-parent PATH] [--max-parallelism N] [--max-bytes N] [--recover-attempt KEY]` | Reopen and acknowledge the exact current authored plan before executing two or more clean all-node runs. Capture and replay bounded evidence, retire transaction-owned temporary runs, and atomically publish an authored reference. Private attempts and archives remain below the planned output root and are ignored by Git. Recovery verifies staged bytes under fresh current authority; it never deletes a directory from a saved path and refuses until earlier run resources are retired. A committed provider reference grants no importer permission. Ordinary retained Cargo receiving and genuine three-library diamond qualification remain tracked under #393. |
 | `project tracker inspect [PATH]` | Read Git remotes and name `gh` or `glab` plus issue/review/CI/land argv. Unknown hosts skip tracker work fail closed. |
 | `project lifecycle rebind-standard [PLAN] [--project PATH] [--registered-parent PATH] [--output FILE] [--apply --authorize-rebind]` | Plan an exact installed-wheel Standard first binding or update without mutation, or compare-and-swap an explicitly reviewed plan while preserving project-owned receipt authority and coordinating a registered parent. |
+| `project lifecycle refresh-native-registry [PLAN] --project PATH --registered-parent PATH [--output FILE] [--apply --authorize-refresh]` | Plan or atomically apply an explicitly reviewed update to one registered child's `project_definition_identity` in the adopted parent's `.literate/native-projects.json` after a legitimate child manifest update, verifying all other registered children remain clean and retaining immutable rollback/recovery history. |
 | `project layout plan [--project PATH] [--migration] [--place-forward-skills \| --place-imported-catalogs] [--place-release-policy] [--rewrite-reference PATH]` | Inventory legacy and contained project placement. Use `--migration` in a retained legacy Git project to inspect the supported manifest and producer-record moves, held paths, and unresolved references. Review each proposed reference edit by repository-relative Markdown path. |
 | `project layout apply --project PATH --plan-identity SHA256 --acknowledge [--place-forward-skills \| --place-imported-catalogs] [--place-release-policy] [--rewrite-reference PATH]` | Apply the exact reviewed migration plan. Repeat the same reference approvals. The operation retains rollback data in the project's Git administration directory. |
 | `project layout recover --project APPLICATION_ROOT --plan-identity SHA256 --acknowledge` | Roll back a placement using exact original bytes, modes, and file identities. Recovery requires the application Git root and refuses changed or foreign files. |
@@ -1945,6 +1946,33 @@ child definition. Apply coordinates both files under the registry lock, retains 
 before/after metadata as history, and rolls back both if validation or retention fails.
 An uncoordinated registered-child rebind refuses. Concurrent metadata changes are never
 silently registered or overwritten during rollback.
+
+When a registered child's manifest legitimately changes outside `rebind-standard`
+(for example after an adoption reparent) so the parent's `.literate/native-projects.json`
+records a stale `project_definition_identity`, `rebind-standard --registered-parent`
+refuses fail-closed until the parent's registry entry is explicitly refreshed:
+
+```console
+litai project lifecycle refresh-native-registry \
+  --project CHILD --registered-parent ADOPTED_ROOT --output refresh.json
+# Review recorded_project_definition_identity, observed_project_definition_identity, and identity.
+litai project lifecycle refresh-native-registry refresh.json \
+  --project CHILD --registered-parent ADOPTED_ROOT --apply --authorize-refresh
+```
+
+Planning is read-only and verifies that the selected child remains registered with the
+same `project_id` and that every other registered child in the parent's registry still
+matches its recorded definition identity. Apply requires the exact reviewed plan and
+`--authorize-refresh`, acquires the registry lock, re-verifies every bound identity,
+atomically updates `.literate/native-projects.json`, retains an immutable recovery record
+under `.literate/native-updates/`, and rolls back if validation or retention fails.
+
+Repeated Standard rebinds across successive installed wheels (`A -> B -> C`) chain
+immutable `QualificationStandardRebindMigration` records under
+`provenance/qualification-rebind/` via `previous_migration_identity`. Each recertification
+preserves every earlier migration record without overwriting history, verifies every
+Standard-only hop in order from the original promotion audit to the current manifest,
+and refuses skipped, substituted, branched, or duplicate evidence.
 
 #### Qualified child addition and revision
 

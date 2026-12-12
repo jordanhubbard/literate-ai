@@ -2429,6 +2429,38 @@ def _parser() -> JsonArgumentParser:
         action="store_true",
         help="authorize changing Standard lifecycle and receipt-policy authority",
     )
+    project_registry_refresh = project_lifecycle_commands.add_parser(
+        "refresh-native-registry",
+        help=(
+            "plan or apply a reviewed parent-registry identity refresh for a "
+            "registered native child"
+        ),
+    )
+    project_registry_refresh.add_argument(
+        "plan",
+        nargs="?",
+        help="reviewed JSON plan path (required with --apply)",
+    )
+    project_registry_refresh.add_argument("--project", default=".")
+    project_registry_refresh.add_argument(
+        "--registered-parent",
+        required=True,
+        help="adopted parent project whose native registry tracks the child",
+    )
+    project_registry_refresh.add_argument(
+        "--output",
+        help="write the plan to a new JSON file for review before apply",
+    )
+    project_registry_refresh.add_argument(
+        "--apply",
+        action="store_true",
+        help="atomically apply the reviewed registry refresh plan",
+    )
+    project_registry_refresh.add_argument(
+        "--authorize-refresh",
+        action="store_true",
+        help="authorize updating the parent's recorded child definition identity",
+    )
     project_ci = project_commands.add_parser(
         "ci", help="observe the native CI contract without running or promoting code"
     )
