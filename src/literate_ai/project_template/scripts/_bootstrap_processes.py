@@ -40,7 +40,10 @@ def process_tree_termination_wait_seconds(*, platform_name: str | None = None) -
 
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS = 1
+_JOB_OBJECT_BASIC_PROCESS_ID_LIST_CLASS = 3
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+_PROCESS_ID_LIST_CAPACITY = 64
+_ERROR_MORE_DATA = 234
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_TERMINATE = 0x0001
 
@@ -55,6 +58,14 @@ class _JobObjectBasicAccountingInformation(ctypes.Structure):
         ("TotalProcesses", ctypes.c_uint32),
         ("ActiveProcesses", ctypes.c_uint32),
         ("TotalTerminatedProcesses", ctypes.c_uint32),
+    ]
+
+
+class _JobObjectBasicProcessIdList(ctypes.Structure):
+    _fields_ = [
+        ("NumberOfAssignedProcesses", ctypes.c_uint32),
+        ("NumberOfProcessIdsInList", ctypes.c_uint32),
+        ("ProcessIdList", ctypes.c_size_t * _PROCESS_ID_LIST_CAPACITY),
     ]
 
 
@@ -135,11 +146,50 @@ class WindowsProcessTreeJob:
                 self._kernel32.CloseHandle(process_handle)
         return bool(assigned)
 
-    def has_active_processes(self) -> bool:
-        """Report whether any process is still running inside this job."""
+    def has_active_processes(self, *, exclude_pid: int | None = None) -> bool:
+        """Report whether any process is still running inside this job.
+
+        When `exclude_pid` is given, inspect `JobObjectBasicProcessIdList` so
+        a just-exited root process still in NT kernel rundown does not register
+        as a lingering descendant. Falls back to `ActiveProcesses` accounting
+        if `JobObjectBasicProcessIdList` is unsupported by the kernel provider.
+        """
 
         if self._closed:
             return False
+        if exclude_pid is not None:
+            pid_list = _JobObjectBasicProcessIdList()
+            set_last_error = getattr(ctypes, "set_last_error", None)
+            get_last_error = getattr(ctypes, "get_last_error", None)
+            if set_last_error is not None:
+                set_last_error(0)
+            try:
+                queried_pids = self._kernel32.QueryInformationJobObject(
+                    self._handle,
+                    _JOB_OBJECT_BASIC_PROCESS_ID_LIST_CLASS,
+                    ctypes.byref(pid_list),
+                    ctypes.sizeof(pid_list),
+                    None,
+                )
+            except OSError:
+                return False
+            if queried_pids:
+                count = min(
+                    int(pid_list.NumberOfProcessIdsInList),
+                    _PROCESS_ID_LIST_CAPACITY,
+                )
+                if int(pid_list.NumberOfAssignedProcesses) > count:
+                    return True
+                return any(
+                    int(pid_list.ProcessIdList[index]) != exclude_pid
+                    for index in range(count)
+                )
+            last_error = get_last_error() if get_last_error is not None else 0
+            if (
+                last_error == _ERROR_MORE_DATA
+                or int(pid_list.NumberOfAssignedProcesses) > 1
+            ):
+                return True
         info = _JobObjectBasicAccountingInformation()
         try:
             queried = self._kernel32.QueryInformationJobObject(
@@ -252,14 +302,14 @@ class ProcessTreeOwnership:
             self.job = None
         job.close()
 
-    def has_live_processes(self) -> bool:
+    def has_live_processes(self, *, exclude_pid: int | None = None) -> bool:
         """Report whether the owned Windows Job Object still has live processes."""
 
         with self._job_lock:
             job = self.job
             if job is None:
                 return False
-            return job.has_active_processes()
+            return job.has_active_processes(exclude_pid=exclude_pid)
 
     def terminate(self) -> bool:
         """Return only confirmed Job termination, including repeated cleanup.

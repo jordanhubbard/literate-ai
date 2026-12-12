@@ -510,7 +510,7 @@ class QualificationArchivePythonProfilesTests(unittest.TestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
+            base = Path(tmp).resolve()
             proj_dir = base / "proj"
             proj_dir.mkdir()
             project, inventory = self._scaffold_minimal_retained_project(proj_dir)

@@ -913,7 +913,7 @@ print(json.dumps({"observations": observations}))
 """.strip()
 
     with tempfile.TemporaryDirectory(prefix="litai-ambient-canary-") as canary_dir:
-        canary_root = Path(canary_dir)
+        canary_root = Path(canary_dir).resolve()
         (canary_root / "litai_ambient_canary_probe_9f3a.py").write_text(
             "LEAKED = True\n", encoding="utf-8"
         )

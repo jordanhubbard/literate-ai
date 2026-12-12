@@ -938,7 +938,7 @@ class RetainedInitialPlacementAndRelocationTests(unittest.TestCase):
 
     def test_relocation_prerequisites_refuse_before_native_fstat_inspection(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "no-fstat-project"
+            root = Path(directory).resolve() / "no-fstat-project"
             root.mkdir()
             valid_id = "sha256:" + "a" * 64
             with mock.patch.object(

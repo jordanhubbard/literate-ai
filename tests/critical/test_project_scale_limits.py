@@ -64,7 +64,7 @@ class ProjectScaleLimitsTests(unittest.TestCase):
 
     def test_aggregate_bytes_and_per_file_bounds_remain_independent(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             project = SimpleNamespace(
                 definition=SimpleNamespace(
                     scale_limits=limits(pinned_input_total_bytes=2 * 1024**2)
@@ -106,7 +106,7 @@ class ProjectScaleLimitsTests(unittest.TestCase):
         self,
     ):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             default = PinnedInputClosure()
             configured = PinnedInputClosure.for_project(
                 SimpleNamespace(
@@ -139,7 +139,7 @@ class ProjectScaleLimitsTests(unittest.TestCase):
 
     def test_real_catalog_exceeds_default_authority_file_bound_only_when_declared(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             for index in range(4097):
                 unit = root / str(index)
                 unit.mkdir()
@@ -165,7 +165,7 @@ class ProjectScaleLimitsTests(unittest.TestCase):
 
     def test_actual_snapshot_and_lock_plan_cross_legacy_pinned_input_ceiling(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             component, flavors = _fixture(root)
             catalog = root / "components"
             catalog.mkdir()
@@ -238,7 +238,7 @@ class ProjectScaleLimitsTests(unittest.TestCase):
 
     def test_project_mode_readonly_lock_check_scales_linearly_with_parity(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             component, flavors = _fixture(root)
             catalog = root / "components"
             catalog.mkdir()

@@ -24,7 +24,10 @@ from literate_ai.adapters.ipc_surface_acceptance import (
     IpcSurfaceAcceptanceError,
     decide_ipc_surface_conformance,
 )
-from literate_ai.adapters.stdio_surface_acceptance import StdioIpcSurfaceProbe
+from literate_ai.adapters.stdio_surface_acceptance import (
+    StdioIpcSurfaceProbe,
+    _has_live_descendants,
+)
 from literate_ai.contracts import canonical_identity
 
 _TOOLS = [
@@ -587,6 +590,52 @@ class StdioMcpIpcAcceptanceTests(unittest.TestCase):
             if os.name == "posix":
                 with self.assertRaises(ProcessLookupError):
                     os.kill(child_pid, 0)
+
+    def test_has_live_descendants_settles_transient_rundown_and_detects_lingering(
+        self,
+    ) -> None:
+        from unittest import mock
+
+        class _StubOwnership:
+            def __init__(self, responses: list[bool]) -> None:
+                self._responses = list(responses)
+                self.seen_exclude_pids: list[int | None] = []
+
+            def has_live_processes(self, *, exclude_pid: int | None = None) -> bool:
+                self.seen_exclude_pids.append(exclude_pid)
+                if len(self._responses) > 1:
+                    return self._responses.pop(0)
+                return self._responses[0]
+
+        transient = _StubOwnership([True, True, False])
+        with mock.patch(
+            "literate_ai.adapters.stdio_surface_acceptance._posix_group_has_live_processes",
+            return_value=False,
+        ):
+            self.assertFalse(
+                _has_live_descendants(
+                    0,
+                    transient,  # type: ignore[arg-type]
+                    parent_pid=4242,
+                    settle_seconds=0.5,
+                )
+            )
+        self.assertEqual(transient.seen_exclude_pids, [4242, 4242, 4242])
+
+        persistent = _StubOwnership([True])
+        with mock.patch(
+            "literate_ai.adapters.stdio_surface_acceptance._posix_group_has_live_processes",
+            return_value=False,
+        ):
+            self.assertTrue(
+                _has_live_descendants(
+                    0,
+                    persistent,  # type: ignore[arg-type]
+                    parent_pid=4242,
+                    settle_seconds=0.05,
+                )
+            )
+        self.assertTrue(all(pid == 4242 for pid in persistent.seen_exclude_pids))
 
 
 if __name__ == "__main__":
