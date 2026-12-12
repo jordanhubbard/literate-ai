@@ -711,14 +711,15 @@ class RepoManConvertSliceTests(unittest.TestCase):
             )
             self.assertEqual(result["detected_languages"], ["cpp", "python"])
             self.assertEqual(result["lift_shift"]["state"], "passed")
-            completed = subprocess.run(
-                ("make", "-f", HARNESS_WRAPPER_FILENAME, "build.kit"),
-                cwd=target,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(completed.returncode, 0, completed.stderr)
-            self.assertIn("kit build", completed.stdout)
+            if os.name != "nt":
+                completed = subprocess.run(
+                    ("make", "-f", HARNESS_WRAPPER_FILENAME, "build.kit"),
+                    cwd=target,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertIn("kit build", completed.stdout)
 
     def test_wrapper_recipe_rejects_cwd_escape(self) -> None:
         inventory = {

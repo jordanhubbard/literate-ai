@@ -432,8 +432,8 @@ class RustLibraryHarnessContractTests(unittest.TestCase):
     def test_resolution_observer_refuses_unexpected_missing_feature_and_registry_drift(
         self,
     ) -> None:
-        harness = Path("/tmp/litai-harness-stage")
-        export = Path("/tmp/litai-library-export")
+        harness = self.root.parent / "litai-harness-stage"
+        export = self.root.parent / "litai-library-export"
         roots = tuple((scope, self.root / path) for scope, path in self.roots)
 
         def metadata_document(
@@ -457,7 +457,9 @@ class RustLibraryHarnessContractTests(unittest.TestCase):
                     continue
                 manifest_path = str(owners[row.scope] / row.manifest)
                 if escape_manifest and row.name == "serde_json":
-                    manifest_path = "/outside/unreviewed/Cargo.toml"
+                    manifest_path = str(
+                        Path(self.root.anchor) / "outside/unreviewed/Cargo.toml"
+                    )
                 pkgs.append(
                     {
                         "id": row.identity.uri,
@@ -601,8 +603,8 @@ class RustLibraryHarnessContractTests(unittest.TestCase):
             encoding="utf-8",
         )
         oracle = load_versioned_library_acceptance(v2_path, "qualified-fixture")
-        harness = Path("/tmp/litai-reopen-harness")
-        export = Path("/tmp/litai-reopen-export")
+        harness = self.root.parent / "litai-reopen-harness"
+        export = self.root.parent / "litai-reopen-export"
         roots = tuple((scope, self.root / path) for scope, path in self.roots)
         manifest = _manifest(
             oracle, library_alias=self.surface.package, library_directory=export

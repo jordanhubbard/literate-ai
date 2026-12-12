@@ -26,6 +26,7 @@ class NativeCIJourneyTests(unittest.TestCase):
         cls.addClassCleanup(cls.seed.doCleanups)
         cls.seed.git("config", "user.name", "Fixture")
         cls.seed.git("config", "user.email", "fixture@example.test")
+        cls.seed.git("config", "core.autocrlf", "false")
         cls.seed.git("branch", "-M", "main")
         workflow = cls.seed.root / ".github/workflows/native.yml"
         workflow.write_text(
@@ -33,7 +34,9 @@ class NativeCIJourneyTests(unittest.TestCase):
             "  linux:\n    name: Native Linux\n    runs-on: ubuntu-latest\n"
             "    steps:\n      - run: python -m unittest discover -s tests\n"
             "  windows:\n    name: Native Windows\n    runs-on: windows-latest\n"
-            "    steps:\n      - run: python -m unittest discover -s tests\n"
+            "    steps:\n      - run: python -m unittest discover -s tests\n",
+            encoding="utf-8",
+            newline="\n",
         )
         cls.seed.git("add", ".")
         cls.seed.git("commit", "-qm", "Existing cross-platform native checks")
@@ -64,7 +67,9 @@ class NativeCIJourneyTests(unittest.TestCase):
             "workflow": ".github/workflows/native.yml",
             "required_jobs": ["Native Linux", "Native Windows"],
         }
-        manifest.write_text(json.dumps(config, indent=2) + "\n")
+        manifest.write_text(
+            json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n"
+        )
         cls.seed.git("add", "litai")
         cls.seed.git("commit", "-qm", "Accept native check contract")
         cls.base_revision = cls.seed.git("rev-parse", "HEAD")
@@ -78,9 +83,15 @@ class NativeCIJourneyTests(unittest.TestCase):
         self.fixture.root = self.root
         self.git = self.fixture.git
         self.git("checkout", "-qb", "change")
-        (self.root / "src/native.py").write_text("def value():\n    return 5\n")
+        (self.root / "src/native.py").write_text(
+            "def value():\n    return 5\n", encoding="utf-8", newline="\n"
+        )
         tests = self.root / "tests/test_native.py"
-        tests.write_text(tests.read_text().replace("value(), 4", "value(), 5"))
+        tests.write_text(
+            tests.read_text(encoding="utf-8").replace("value(), 4", "value(), 5"),
+            encoding="utf-8",
+            newline="\n",
+        )
         self.git("add", ".")
         self.git("commit", "-qm", "Change existing behavior and its native assertion")
         self.head = self.git("rev-parse", "HEAD")
@@ -261,7 +272,9 @@ class NativeCIJourneyTests(unittest.TestCase):
         manifest = self.root / "litai/literate.project.json"
         config = json.loads(manifest.read_text())
         config["repository_policy"]["native_ci"]["required_jobs"] = ["Native Linux"]
-        manifest.write_text(json.dumps(config, indent=2) + "\n")
+        manifest.write_text(
+            json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n"
+        )
         self.git("add", "litai")
         self.git("commit", "-qm", "Propose fewer required jobs")
         self.head = self.git("rev-parse", "HEAD")
@@ -332,7 +345,7 @@ class NativeCIJourneyTests(unittest.TestCase):
         policy = json.loads(self.git("show", f"{self.base_revision}:{manifest}"))
         policy["repository_policy"]["native_ci"]["required_jobs"] = ["Native Linux"]
         payload = self.root.parent / "replacement-policy.json"
-        payload.write_text(json.dumps(policy) + "\n")
+        payload.write_text(json.dumps(policy) + "\n", encoding="utf-8", newline="\n")
         blob = self.git("hash-object", "-w", str(payload))
         with patch.dict(
             os.environ, {"GIT_INDEX_FILE": str(self.root.parent / "replacement-index")}
@@ -381,6 +394,7 @@ class NativeCIJourneyTests(unittest.TestCase):
             with self.subTest(object=identity):
                 loose = objects / identity[:2] / identity[2:]
                 original = loose.read_bytes()
+                os.chmod(loose, 0o600)
                 loose.unlink()
                 before = {
                     p.relative_to(objects): p.read_bytes()

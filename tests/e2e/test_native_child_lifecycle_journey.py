@@ -226,9 +226,11 @@ class QualifiedNativeChildLifecycleJourneyTests(unittest.TestCase):
         )
         comp_meta["namespace"] = component_name
         comp_manifest.write_bytes(render_authoring_markdown(comp_meta, spec_body))
-        (component / "specs/spec.md").write_text(spec_body, encoding="utf-8")
+        (component / "specs/spec.md").write_text(
+            spec_body, encoding="utf-8", newline="\n"
+        )
         (component / "specs/public-contract.md").write_text(
-            contract_body, encoding="utf-8"
+            contract_body, encoding="utf-8", newline="\n"
         )
         locked_fixtures._add_generation_dependency(component)
 

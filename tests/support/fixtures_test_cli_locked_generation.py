@@ -35,6 +35,7 @@ def _generation_fixture(root: Path) -> tuple[Path, Path]:
             "workflows/host.json", "workflows/host.md"
         ),
         encoding="utf-8",
+        newline="\n",
     )
     (root / "skills" / "implement.json").write_text(
         json.dumps(
@@ -53,6 +54,7 @@ def _generation_fixture(root: Path) -> tuple[Path, Path]:
         )
         + "\n",
         encoding="utf-8",
+        newline="\n",
     )
     shutil.copy2(
         _REPOSITORY_ROOT / "workflows" / "sample-host.md",
@@ -100,6 +102,7 @@ def _add_generation_dependency(component: Path) -> None:
     constraints: []""",
         ),
         encoding="utf-8",
+        newline="\n",
     )
     dependency = component / "dependency"
     for relative, content in {
@@ -159,4 +162,4 @@ The dependency SHALL keep its implementation private.
     }.items():
         path = dependency / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        path.write_text(content, encoding="utf-8", newline="\n")

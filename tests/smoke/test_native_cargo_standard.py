@@ -208,7 +208,12 @@ class NativeCargoStandardTests(unittest.TestCase):
             with (
                 self.subTest(attempt=attempt),
                 tempfile.TemporaryDirectory(
-                    prefix="native-cargo-standard-"
+                    dir=(
+                        (os.environ.get("RUNNER_TEMP") or None)
+                        if os.name == "nt"
+                        else None
+                    ),
+                    prefix="ncs-" if os.name == "nt" else "native-cargo-standard-",
                 ) as temporary,
             ):
                 root = Path(temporary)

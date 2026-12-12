@@ -513,11 +513,10 @@ class WorkerTelemetryTransportTests(unittest.TestCase):
     def test_explicit_negotiation_reports_unsupported_for_older_workers(
         self,
     ):
-        for mode, supported in (
-            ("legacy", True),
-            ("unconfigured", True),
-            ("live", False),
-        ):
+        cases = [("legacy", True), ("unconfigured", True)]
+        if os.name == "posix":
+            cases.append(("live", False))
+        for mode, supported in cases:
             with self.subTest(mode=mode, supported=supported):
                 cfg_path = self.root / f"cfg-{mode}-{supported}.json"
                 worker = ExecutionWorker(

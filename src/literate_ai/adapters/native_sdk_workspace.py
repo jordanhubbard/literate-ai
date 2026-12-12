@@ -167,7 +167,7 @@ def native_sdk_build_workspace(parent: Path):
             {
                 "schema": "literate-ai/native-sdk-build-workspace@1",
                 "root": str(root),
-                "directory": list(node),
+                "directory": [str(item) for item in node],
                 "allocation": secrets.token_hex(32),
             }
         )
