@@ -922,6 +922,12 @@ def _standard_rebuild_one_component(
                     source_cache_entry_identities=entry_identities,
                     accepted_source_provider_id=accepted_provider,
                     accepted_source_provider_identity=accepted_provider_identity,
+                    required_action_worker_id=getattr(
+                        args, "required_action_worker_id", None
+                    ),
+                    required_action_phases=tuple(
+                        getattr(args, "required_action_phases", ()) or ()
+                    ),
                     **(
                         {
                             "retained_source": retained_source,

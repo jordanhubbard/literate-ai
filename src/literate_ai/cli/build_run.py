@@ -121,11 +121,73 @@ def _build_from_args(args: Any, *, action: LifecycleDispatchAction) -> dict[str,
     health = admit_execution_worker_health(
         args, selected_worker, dispatch_request.identity
     )
-    if selected_worker.worker.kind in {
-        ExecutionWorkerKind.COMMAND,
-        ExecutionWorkerKind.SSH,
-        ExecutionWorkerKind.REMOTE,
-    }:
+    from literate_ai.adapters.action_transport import supports_action_transport
+    from literate_ai.application.action_dag_scheduler import LifecycleActionKind
+
+    action_wire_command_worker = (
+        selected_worker.worker.kind is ExecutionWorkerKind.COMMAND
+        and supports_action_transport(selected_worker.worker)
+    )
+    required_action_phases: tuple[LifecycleActionKind, ...] = ()
+    if action_wire_command_worker:
+        required_action_phases = (
+            (LifecycleActionKind.BUILD, LifecycleActionKind.TEST)
+            if action is LifecycleDispatchAction.TEST
+            else (LifecycleActionKind.BUILD,)
+        )
+        from datetime import UTC, datetime, timedelta
+
+        from literate_ai.adapters.action_capabilities import (
+            probe_command_action_capabilities,
+        )
+        from literate_ai.adapters.action_dispatch_wire import (
+            ActionDispatchDeadline,
+            ActionWireError,
+        )
+        from literate_ai.adapters.action_execution_config import (
+            ActionExecutionConfigurationError,
+            load_action_execution,
+        )
+
+        try:
+            configured_execution = load_action_execution(project_root=root)
+        except ActionExecutionConfigurationError as exc:
+            raise CliFailure(exc.code, exc.message) from exc
+        if configured_execution is None:
+            try:
+                observed_capability = probe_command_action_capabilities(
+                    selected_worker.worker,
+                    ActionDispatchDeadline(datetime.now(UTC) + timedelta(seconds=30)),
+                    cwd=root,
+                    environment=os.environ,
+                )
+            except (ActionWireError, OSError) as exc:
+                raise CliFailure(
+                    getattr(exc, "code", "action_admission.unavailable"),
+                    str(exc),
+                ) from exc
+            for required_phase in required_action_phases:
+                if required_phase not in observed_capability.actions:
+                    raise CliFailure(
+                        f"action_{required_phase.value}.not_configured",
+                        f"{required_phase.value.upper()} is not configured on "
+                        f"command worker {selected_worker.worker.worker_id!r}",
+                    )
+            raise CliFailure(
+                "action_execution.configuration_missing",
+                "action-protocol command worker requires private "
+                "action-execution.json configuration (source_cas_root, "
+                "health_configurations, result_sources)",
+            )
+    if (
+        selected_worker.worker.kind
+        in {
+            ExecutionWorkerKind.COMMAND,
+            ExecutionWorkerKind.SSH,
+            ExecutionWorkerKind.REMOTE,
+        }
+        and not action_wire_command_worker
+    ):
         try:
             dispatcher = (
                 CommandExecutionDispatcher()
@@ -226,6 +288,10 @@ def _build_from_args(args: Any, *, action: LifecycleDispatchAction) -> dict[str,
         accepted_source_provider_identity=(
             dispatch_request.accepted_source_provider_identity
         ),
+        required_action_worker_id=(
+            selected_worker.worker.worker_id if action_wire_command_worker else None
+        ),
+        required_action_phases=required_action_phases,
     )
     result = rebuild_from_args(request)
 
@@ -507,11 +573,22 @@ def run_from_args(args: Any) -> tuple[dict[str, Any], int]:
             "the Component, specifications, Flavors, toolchain requirements, or "
             "project source index changed; rebuild before running",
         )
-    if selected_worker.worker.kind in {
-        ExecutionWorkerKind.COMMAND,
-        ExecutionWorkerKind.SSH,
-        ExecutionWorkerKind.REMOTE,
-    }:
+    from literate_ai.adapters.action_transport import supports_action_transport
+
+    action_wire_imported_export = (
+        selected_worker.worker.kind is ExecutionWorkerKind.COMMAND
+        and supports_action_transport(selected_worker.worker)
+        and export.artifact is not None
+    )
+    if (
+        selected_worker.worker.kind
+        in {
+            ExecutionWorkerKind.COMMAND,
+            ExecutionWorkerKind.SSH,
+            ExecutionWorkerKind.REMOTE,
+        }
+        and not action_wire_imported_export
+    ):
         pending_release = None
         try:
             dispatcher = (

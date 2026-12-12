@@ -836,15 +836,44 @@ This is separate from `lifecycle_executable`; legacy SSH workers remain ineligib
 The receiver's private environment owns its identity and credentials. SSH requests
 travel over stdin, and controller environment bindings are not forwarded to that
 receiver. Configured SSH agent authentication remains available to the local transport.
-The one-shot action receiver supports `--describe`, `--describe-hardware`, and stdin
-or `--request-file` input,
-with private worker identity, CAS, and workspace bindings. Its current implemented
-phase is source indexing. Capability observations bind the challenge, worker, Python
-receiver code and runtime identities, supported phases, and configured source handoff.
-They supplement hardware and health admission; automatic CLI phase selection remains
-under qualification.
+The one-shot action receiver supports `--describe`, `--describe-hardware`,
+`--describe-tools`, `--describe-tool-dependencies`, `--verify-tool-selectors`,
+`--describe-finalize-grant`, `--observe-telemetry`, and stdin or `--request-file`
+input, with private worker identity, CAS, and workspace bindings. To configure
+private `BUILD`, `TEST`, `EXECUTE`, `ACCEPT`, `PACKAGE`, and `FINALIZE` tool workers
+without writing framework-internal custody code, pass `--config /private/receiver.json`
+to either `python -I -m literate_ai.standard_receiver` or
+`python -I -m literate_ai.action_worker`. The receiver configuration uses the
+`literate-ai/standard-receiver@1` schema:
 
-Standard rebuild selects worker indexing when the optional private
+| Field | Value |
+| --- | --- |
+| `schema` | `literate-ai/standard-receiver@1` |
+| `cas` | Absolute private worker CAS directory |
+| `workspace` | Absolute private worker workspace directory |
+| `phases` | Non-empty unique subset of `BUILD`, `TEST`, `EXECUTE`, `ACCEPT`, `PACKAGE`, `FINALIZE` |
+| `tools` | Exact `python` and `make` absolute argv arrays measured at startup and rechecked at every action boundary |
+| `extra_tools` | Optional map of additional non-core tool names to absolute argv arrays, observed and rechecked identically to `tools` |
+| `child_environment` | Private environment map for supervised phase child processes |
+| `contract_policy` | Accepted contract policy (`portable-starter@1`) |
+| `source` | Optional HTTP source CAS (`url`, optional `token_env`, optional `allow_http`) |
+| `finalize` | Required iff `FINALIZE` is in `phases`: `grant_path` and `oracle` (`component`, `path`) outside `cas` and `workspace` |
+| `dependency_cache` | Optional persistent dependency-fact cache path outside `cas` and `workspace` |
+
+Run `python -I -m literate_ai.standard_receiver --config /private/receiver.json --print-profiles`
+to inspect the exact `sha256:` profile and toolchain identities to pin in controller
+configuration. When `--config` is passed to `action_worker` or `standard_receiver`,
+storage and identity CLI flags (`--cas`, `--workspace`, `--source-cas-url`,
+`--source-token-env`, `--allow-http`, `--worker-identity-env`) are refused so requests
+and wrapper arguments cannot override private operator custody. When a `kind: command`
+worker declares `"action_protocol": "literate-ai/lifecycle-action-wire@1"`, `litai build --worker <id>`
+and `litai test --worker <id>` route through the configured action-wire receiver
+using `action-execution.json` and fail closed with `action_build.not_configured` or
+`action_test.not_configured` if the receiver does not advertise the required phases.
+Capability observations bind the challenge, worker, Python receiver code and runtime
+identities, supported phases, toolchains, and configured source handoff.
+
+Standard rebuild selects configured action-wire workers automatically when the optional private
 `action-execution.json` exists under the user configuration root. Override that path
 with `LITAI_ACTION_EXECUTION_CONFIG`. Fields are required unless marked optional:
 

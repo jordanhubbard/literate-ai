@@ -21,6 +21,7 @@ from literate_ai.adapters.debian_packaging import (
     DebianPackageProjection,
     DpkgDebToolBinding,
     project_debian_package,
+    verify_debian_package_bytes,
 )
 from literate_ai.adapters.execution_dispatch import (
     CommandExecutionDispatcher,
@@ -47,6 +48,11 @@ from literate_ai.adapters.packaging import (
     project_wheel_import_files,
     requires_python_specifier,
     validate_materialized_package_root,
+)
+from literate_ai.adapters.remote_debian_packaging import (
+    RemoteDebianPackageAdapter,
+    RemoteDebianPackagingError,
+    verify_remote_debian_custody_record,
 )
 from literate_ai.adapters.ssh_execution import SshLifecycleRequestHandler
 from literate_ai.application.packaging import PackagingError, verify_package_result
@@ -356,12 +362,13 @@ def _build_packages(
         selected_worker, [name for name, _provider in providers]
     )
     if any(name == "apt" for name, _provider in providers) and (
-        selected_worker.worker.kind is not ExecutionWorkerKind.LOCAL
+        selected_worker.worker.kind is ExecutionWorkerKind.LOCAL
+        and platform.system().casefold() != "linux"
     ):
         _fail(
-            "package.remote_debian_dispatch_unavailable",
-            "Debian artifact construction requires serializable remote package "
-            "dispatch; the selected worker only supports lifecycle dispatch",
+            "package.no_compatible_debian_worker",
+            "local Debian package construction requires a Linux worker with dpkg-deb; "
+            "select a compatible remote Linux worker with --worker",
         )
     pkg_tool = None
     if any(name == "pkg" for name, _provider in providers):
@@ -554,7 +561,6 @@ def _build_packages(
                     extra = {"sbom/source.cdx.json": source_sbom}
                     adapter_authority = {"freebsd_projection": projection.to_dict()}
                 elif name == "apt":
-                    tool = DpkgDebToolBinding.discover()
                     source_plan = native_archive_package_plan(
                         integration.package_plan,
                         packager_identity=integration.package_plan.packager_identity,
@@ -562,22 +568,51 @@ def _build_packages(
                         resolved_sbom=resolved_sbom,
                         resolved_sbom_source_identity=root_result.build_evidence.identity,
                     )
-                    architecture = (
-                        selected_worker.worker.requirements.cpu_architecture
-                        or platform.machine()
+                    deb_package_name = _safe_name(distribution, lowercase=True).replace(
+                        "_", "-"
                     )
-                    projection = project_debian_package(
-                        source_plan,
-                        package=_safe_name(distribution, lowercase=True).replace(
-                            "_", "-"
-                        ),
-                        version=version,
-                        target_architecture=architecture,
-                        worker_architecture=architecture,
-                        resolved_sbom=resolved_sbom,
-                        tool_identity=tool.identity,
-                    )
-                    native_adapter = DebianPackageAdapter(projection, tool)
+                    if selected_worker.worker.kind is ExecutionWorkerKind.LOCAL:
+                        tool = DpkgDebToolBinding.discover()
+                        architecture = (
+                            selected_worker.worker.requirements.cpu_architecture
+                            or platform.machine()
+                        )
+                        projection = project_debian_package(
+                            source_plan,
+                            package=deb_package_name,
+                            version=version,
+                            target_architecture=architecture,
+                            worker_architecture=architecture,
+                            resolved_sbom=resolved_sbom,
+                            tool_identity=tool.identity,
+                        )
+                        native_adapter = DebianPackageAdapter(projection, tool)
+                    else:
+                        observation_identity = getattr(
+                            selected_worker, "observation_identity", None
+                        )
+                        obs_uri = (
+                            observation_identity.uri
+                            if hasattr(observation_identity, "uri")
+                            else selected_worker.catalog_identity.uri
+                        )
+                        native_adapter = RemoteDebianPackageAdapter(
+                            worker=selected_worker.worker,
+                            catalog_identity=selected_worker.catalog_identity.uri,
+                            observation_identity=obs_uri,
+                            source_plan=source_plan,
+                            package=deb_package_name,
+                            version=version,
+                            resolved_sbom=resolved_sbom,
+                            target_architecture=(
+                                selected_worker.worker.requirements.cpu_architecture
+                            ),
+                            cwd=project.root,
+                            timeout_seconds=float(
+                                getattr(args, "worker_timeout_seconds", 180) or 180
+                            ),
+                        )
+                        projection = native_adapter.projection
                     plan = replace(
                         source_plan,
                         packager_identity=native_adapter.packager_identity,
@@ -645,6 +680,13 @@ def _build_packages(
                 }
                 if adapter_authority is not None:
                     provider_record.update(adapter_authority)
+                if (
+                    isinstance(native_adapter, RemoteDebianPackageAdapter)
+                    and native_adapter.last_dispatch is not None
+                ):
+                    provider_record["remote_debian_custody"] = (
+                        native_adapter.last_dispatch.custody_record()
+                    )
                 provider_records.append(provider_record)
             evidence = {
                 "schema": PACKAGE_BATCH_EVIDENCE_SCHEMA,
@@ -846,9 +888,15 @@ def _verify_packages(
                 record.get("debian_projection"),
                 path="package evidence.debian_projection",
             )
-            DebianPackageAdapter(
-                projection, DpkgDebToolBinding.discover()
-            ).verify_bytes(result, content)
+            if "remote_debian_custody" in record:
+                verify_remote_debian_custody_record(
+                    projection,
+                    result,
+                    content,
+                    record.get("remote_debian_custody"),
+                )
+            else:
+                verify_debian_package_bytes(projection, result, content)
         elif provider in {"brew", "winget", "chocolatey"}:
             NativeMetadataArchiveAdapter(provider, distribution, version).verify_bytes(
                 result, content
@@ -864,6 +912,8 @@ def _verify_packages(
                 verification_scope="native-format-and-declared-plan",
                 lifecycle_admitted=False,
             )
+        if provider == "apt" and "remote_debian_custody" in record:
+            verified_record["remote_custody_verified"] = True
         verified.append(verified_record)
         del root
     return {
@@ -893,6 +943,8 @@ def package_from_args(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         if args.package_command == "build":
             return _build_packages(args, project, specification, declaration), 0
         return _verify_packages(args, project, declaration), 0
+    except RemoteDebianPackagingError as exc:
+        _fail(exc.code, exc.message)
     except PackagingError as exc:
         _fail("package.execution_failed", str(exc))
 

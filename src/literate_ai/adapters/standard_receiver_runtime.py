@@ -79,6 +79,10 @@ class ReceiverTools:
         self._toolchains = tuple(
             tool for tool in (self.python, self.make, self.launcher) if tool
         )
+        self._extra_bindings = tuple(
+            LocalComponentToolBinding(argv[0], argv[1:], _authority_guard=self.check)
+            for _name, argv in sorted(getattr(config, "extra_tools", {}).items())
+        )
         self._metadata = self._current_metadata()
         self.python_binding = LocalComponentToolBinding.from_observed_toolchain(
             self.python, guard=self.check
@@ -90,6 +94,10 @@ class ReceiverTools:
     @property
     def bindings(self):
         return (self.python_binding, self.make_binding)
+
+    @property
+    def extra_bindings(self):
+        return self._extra_bindings
 
     def authorities(self):
         return tuple(
@@ -104,6 +112,8 @@ class ReceiverTools:
         for tool in self._toolchains:
             paths += [tool.command[0], tool.launcher_executable]
             paths.append(getattr(tool, "runtime_executable", None))
+        for binding in self._extra_bindings:
+            paths += [binding.command[0], binding.executable]
         # The resolved path covers every link in the chain; lstat covers the
         # named link itself and stat the executable bytes it selects.
         return tuple(
@@ -131,6 +141,8 @@ class ReceiverTools:
         before = self._current_metadata()
         for tool in self._toolchains:
             tool.require_unchanged()
+        for binding in self._extra_bindings:
+            binding.require_unchanged()
         if self._current_metadata() != before:
             raise ActionWireError(
                 "standard_receiver.tools_changed",

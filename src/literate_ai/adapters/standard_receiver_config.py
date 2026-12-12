@@ -7,7 +7,8 @@ measured child launchers, so any change requires a fresh receiver startup.
 """
 
 import json
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
@@ -18,6 +19,8 @@ MAX_STANDARD_RECEIVER_CONFIG_BYTES = 65536
 RECEIVER_PHASES = ("BUILD", "TEST", "EXECUTE", "ACCEPT", "PACKAGE", "FINALIZE")
 CONTRACT_POLICIES = ("portable-starter@1",)
 _TOOLS = ("python", "make")
+_EXTRA_TOOL_NAME = re.compile(r"[a-z][a-z0-9._-]{0,62}")
+_MAX_EXTRA_TOOLS = 64
 
 
 class StandardReceiverConfigError(ValueError):
@@ -60,6 +63,10 @@ class StandardReceiverFinalize:
     oracle_path: Path
 
 
+def _empty_mapping() -> MappingProxyType:
+    return MappingProxyType({})
+
+
 @dataclass(frozen=True)
 class StandardReceiverConfig:
     path: Path
@@ -75,6 +82,7 @@ class StandardReceiverConfig:
     source_token_env: str | None
     allow_http: bool
     dependency_cache: Path | None = None
+    extra_tools: MappingProxyType = field(default_factory=_empty_mapping)
 
     def require_unchanged(self):
         """Refuse a configuration file that changed after startup."""
@@ -103,7 +111,7 @@ def load_standard_receiver_config(path):
         "child_environment",
         "contract_policy",
     }
-    optional = {"finalize", "source", "dependency_cache"}
+    optional = {"finalize", "source", "dependency_cache", "extra_tools"}
     if (
         not isinstance(document, dict)
         or not required <= set(document) <= required | optional
@@ -121,6 +129,26 @@ def load_standard_receiver_config(path):
     tools = document["tools"]
     if not isinstance(tools, dict) or set(tools) != set(_TOOLS):
         raise StandardReceiverConfigError("tools must name exactly python and make")
+    raw_extra_tools = document.get("extra_tools", {})
+    if (
+        not isinstance(raw_extra_tools, dict)
+        or len(raw_extra_tools) > _MAX_EXTRA_TOOLS
+        or any(
+            not isinstance(name, str)
+            or _EXTRA_TOOL_NAME.fullmatch(name) is None
+            or name in _TOOLS
+            for name in raw_extra_tools
+        )
+    ):
+        raise StandardReceiverConfigError(
+            "extra_tools must map unique non-core tool names to absolute argv sequences"
+        )
+    extra_tools = MappingProxyType(
+        {
+            name: _argv(raw_extra_tools[name], f"extra_tools.{name}")
+            for name in sorted(raw_extra_tools)
+        }
+    )
     environment = document["child_environment"]
     if not isinstance(environment, dict) or not all(
         isinstance(key, str) and key and isinstance(value, str)
@@ -204,4 +232,5 @@ def load_standard_receiver_config(path):
         source_token_env=None if source is None else source.get("token_env") or None,
         allow_http=False if source is None else source.get("allow_http", False),
         dependency_cache=dependency_cache,
+        extra_tools=extra_tools,
     )

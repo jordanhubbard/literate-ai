@@ -1252,6 +1252,23 @@ def _parser() -> JsonArgumentParser:
     worker_acknowledge.add_argument("--manifest-identity", required=True)
     worker_acknowledge.add_argument("--bundle-identity", required=True)
     worker_acknowledge.add_argument("--acknowledgement-root", required=True)
+    worker_probe_debian = worker_commands.add_parser(
+        "probe-debian-tool",
+        help="observe Linux platform and bound dpkg-deb identity on a worker",
+    )
+    worker_probe_debian.add_argument("--worker-identity", required=True)
+    worker_probe_debian.add_argument("--dpkg-deb", default="dpkg-deb")
+    worker_package_debian = worker_commands.add_parser(
+        "package-debian",
+        help="construct and inspect one .deb package beneath worker OBJ_DIR",
+    )
+    worker_package_debian.add_argument("--request", required=True)
+    worker_package_debian.add_argument("--input-archive", required=True)
+    worker_package_debian.add_argument("--obj-dir", required=True)
+    worker_package_debian.add_argument("--output-deb", required=True)
+    worker_package_debian.add_argument("--output-response", required=True)
+    worker_package_debian.add_argument("--output-bundle", default=None)
+    worker_package_debian.add_argument("--dpkg-deb", default="dpkg-deb")
     initialize = commands.add_parser(
         "init",
         help="initialize a canonical project",

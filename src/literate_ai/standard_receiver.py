@@ -113,6 +113,25 @@ def _workers(config):
     return workers, tools
 
 
+def compose_configured_tool_workers(config):
+    """Compose startup-owned phase workers from one validated receiver config.
+
+    Accepts a loaded ``StandardReceiverConfig`` or an absolute filesystem path
+    to a ``literate-ai/standard-receiver@1`` JSON configuration file.
+    """
+    from literate_ai.adapters.standard_receiver_config import (
+        StandardReceiverConfig,
+        load_standard_receiver_config,
+    )
+
+    loaded = (
+        config
+        if isinstance(config, StandardReceiverConfig)
+        else load_standard_receiver_config(config)
+    )
+    return _workers(loaded)
+
+
 def _receive(config, passthrough):
     from literate_ai.action_worker import main as receive
 
@@ -217,14 +236,46 @@ def main(argv=None):
     if args.print_profiles:
         import json
 
-        workers, _tools = _workers(config)
+        workers, tools = _workers(config)
+        build_worker = workers.get("build_worker")
+        test_worker = workers.get("test_worker")
+        execute_worker = workers.get("execute_worker")
+        accept_worker = workers.get("accept_worker")
+        package_worker = workers.get("package_worker")
         finalize = workers.get("finalize_worker")
         print(
             json.dumps(
                 {
+                    "accept_profile": None
+                    if accept_worker is None
+                    else accept_worker.identity.uri,
+                    "build_profile": None
+                    if build_worker is None
+                    else build_worker.identity.uri,
+                    "build_toolchains": []
+                    if build_worker is None
+                    else [item.uri for item in build_worker.tools.identities],
+                    "execute_profile": None
+                    if execute_worker is None
+                    else execute_worker.identity.uri,
+                    "execute_toolchains": []
+                    if execute_worker is None
+                    else [item.uri for item in execute_worker.tools.identities],
+                    "extra_toolchains": []
+                    if tools is None
+                    else [item.toolchain_identity.uri for item in tools.extra_bindings],
                     "finalize_profile": None
                     if finalize is None
-                    else finalize.identity.uri
+                    else finalize.identity.uri,
+                    "package_profile": None
+                    if package_worker is None
+                    else package_worker.identity.uri,
+                    "test_profile": None
+                    if test_worker is None
+                    else test_worker.identity.uri,
+                    "test_toolchains": []
+                    if test_worker is None
+                    else [item.uri for item in test_worker.tools.identities],
                 },
                 sort_keys=True,
             )
