@@ -306,6 +306,14 @@ def _host_target_triple() -> str:
     raise RuntimeError("could not determine host rust target triple")
 
 
+def _foreign_target_triple(host_triple: str) -> str:
+    return (
+        "aarch64-apple-darwin"
+        if host_triple != "aarch64-apple-darwin"
+        else "x86_64-unknown-linux-gnu"
+    )
+
+
 def _blob_ref(data: bytes, media_type: str = "text/plain") -> BlobRef:
     return BlobRef(hashlib.sha256(data).hexdigest(), len(data), media_type=media_type)
 
@@ -466,7 +474,7 @@ def _create_workspace(root: Path) -> None:
 def _generate_after_lockfile(root: Path, after_ws_toml: bytes) -> bytes:
     """Compute genuine Cargo.lock after-state using real cargo in a scratch copy."""
     with tempfile.TemporaryDirectory() as tmp:
-        scratch = Path(tmp) / "ws"
+        scratch = Path(tmp).resolve() / "ws"
         shutil.copytree(root, scratch, ignore=shutil.ignore_patterns("target", ".git"))
         shutil.rmtree(scratch / "crates" / "mcp-server")
         (scratch / "Cargo.toml").write_bytes(after_ws_toml)
@@ -743,7 +751,9 @@ class RetainedCargoBinaryWorkspaceE2ETests(unittest.TestCase):
 
         # Qualify the compiled native executable with our real StdioIpcSurfaceProbe!
         with tempfile.TemporaryDirectory() as qtmp:
-            acceptance_id = _qualify_compiled_rust_mcp_binary(compiled_exe, Path(qtmp))
+            acceptance_id = _qualify_compiled_rust_mcp_binary(
+                compiled_exe, Path(qtmp).resolve()
+            )
 
         exe_bytes = compiled_exe.read_bytes()
         pkg_bytes = encode_directory_export(
@@ -931,7 +941,8 @@ class RetainedCargoBinaryWorkspaceE2ETests(unittest.TestCase):
 
     def test_end_to_end_named_env_var_and_cli_fresh_offline_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "workspace"
+            base = Path(tmp).resolve()
+            root = base / "workspace"
             root.mkdir()
             ctx = self._build_and_prepare_workspace(
                 root, invocation_mode="named-env-var"
@@ -977,7 +988,7 @@ class RetainedCargoBinaryWorkspaceE2ETests(unittest.TestCase):
             )
 
             # 4. Fresh checkout with original binary source & target/ completely absent!
-            fresh = Path(tmp) / "fresh-checkout"
+            fresh = base / "fresh-checkout"
             shutil.copytree(
                 root,
                 fresh,
@@ -995,7 +1006,7 @@ class RetainedCargoBinaryWorkspaceE2ETests(unittest.TestCase):
             (review_dir / "plan.json").write_bytes(ctx["plan_bytes"])
             (review_dir / "gates.json").write_bytes(gate_bytes)
             (review_dir / "retirement.json").write_bytes(retirement_bytes)
-            archive_file = Path(tmp) / "qualified.archive"
+            archive_file = base / "qualified.archive"
             archive_file.write_bytes(ctx["archive_bytes"])
 
             common_cli = [
@@ -1084,7 +1095,10 @@ class RetainedCargoBinaryWorkspaceE2ETests(unittest.TestCase):
             )
             self.assertEqual(reopened_receipt.outcome, "admitted")
 
-            tampered = dict(receipt_dict, target_triple="aarch64-apple-darwin")
+            tampered = dict(
+                receipt_dict,
+                target_triple=_foreign_target_triple(ctx["target_triple"]),
+            )
             with self.assertRaises(ValueError):
                 reopen_retained_cargo_binary_receipt(
                     canonical_json_bytes(tampered),
@@ -1095,7 +1109,7 @@ class RetainedCargoBinaryWorkspaceE2ETests(unittest.TestCase):
 
     def test_private_search_dir_invocation_mode_e2e(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "workspace"
+            root = Path(tmp).resolve() / "workspace"
             root.mkdir()
             ctx = self._build_and_prepare_workspace(
                 root, invocation_mode="private-search-dir"
@@ -1142,7 +1156,7 @@ class RetainedCargoBinaryWorkspaceE2ETests(unittest.TestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "hybrid-ws"
+            root = Path(tmp).resolve() / "hybrid-ws"
             (root / "crates" / "hybrid" / "src" / "bin").mkdir(parents=True)
             (root / "crates" / "consumer" / "src").mkdir(parents=True)
             (root / "Cargo.toml").write_text(
@@ -1378,7 +1392,7 @@ class RetainedCargoBinaryWorkspaceE2ETests(unittest.TestCase):
 
     def test_safety_controls_rollback_tamper_and_target_refusals(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "workspace"
+            root = Path(tmp).resolve() / "workspace"
             root.mkdir()
             ctx = self._build_and_prepare_workspace(
                 root, invocation_mode="named-env-var"
@@ -1395,7 +1409,7 @@ class RetainedCargoBinaryWorkspaceE2ETests(unittest.TestCase):
                     binding=ctx["binding"],
                     plan=ctx["plan"],
                     archive_blobs={ctx["pkg_blob"]: ctx["pkg_bytes"]},
-                    expected_target_triple="aarch64-apple-darwin",
+                    expected_target_triple=_foreign_target_triple(ctx["target_triple"]),
                 )
 
             # 2. Interrupted mid-apply retirement rolls back ONLY owned changes

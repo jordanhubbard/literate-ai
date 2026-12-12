@@ -366,7 +366,7 @@ def _write_contract(
 class StdioMcpIpcAcceptanceTests(unittest.TestCase):
     def test_v1_http_contract_remains_unchanged_alongside_v3_stdio(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             http_path = root / "http-contract.json"
             http_doc = {
                 "schema": IPC_SURFACE_SCHEMA,
@@ -403,7 +403,7 @@ class StdioMcpIpcAcceptanceTests(unittest.TestCase):
 
     def test_rejects_unpinned_protocol_version_and_undeclared_tools(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             path = _write_contract(root)
             doc = json.loads(path.read_text(encoding="utf-8"))
             doc["description_probe"]["protocol_version"] = "2026-01-01"
@@ -420,7 +420,7 @@ class StdioMcpIpcAcceptanceTests(unittest.TestCase):
 
     def test_happy_path_tools_only_and_with_resources_and_byte_exact(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             cwd = root / "work"
             cwd.mkdir()
             script = _write_mcp_server_script(root, mode="normal")
@@ -461,7 +461,7 @@ class StdioMcpIpcAcceptanceTests(unittest.TestCase):
 
     def test_valid_schema_wrong_semantic_value_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             cwd = root / "work"
             cwd.mkdir()
             script = _write_mcp_server_script(root, mode="wrong_value")
@@ -482,7 +482,7 @@ class StdioMcpIpcAcceptanceTests(unittest.TestCase):
 
     def test_surface_drift_refused_by_decision(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             cwd = root / "work"
             cwd.mkdir()
             script = _write_mcp_server_script(root, mode="surface_drift")
@@ -541,7 +541,7 @@ class StdioMcpIpcAcceptanceTests(unittest.TestCase):
         for mode, expected_code, contract_kwargs in cases:
             with self.subTest(mode=mode):
                 with tempfile.TemporaryDirectory() as tmp:
-                    root = Path(tmp)
+                    root = Path(tmp).resolve()
                     cwd = root / "work"
                     cwd.mkdir()
                     script = _write_mcp_server_script(root, mode=mode)
@@ -561,7 +561,7 @@ class StdioMcpIpcAcceptanceTests(unittest.TestCase):
         import os
 
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             cwd = root / "work"
             cwd.mkdir()
             pid_file = root / "child.pid"

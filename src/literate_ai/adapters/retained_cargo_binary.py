@@ -392,7 +392,7 @@ def verify_prospective_cargo_binary_workspace(
         _verify_workspace_membership_changes(before_ws_toml, after_ws_toml, plan)
 
     with tempfile.TemporaryDirectory(prefix="litai-bin-view-") as tmp:
-        view_root = Path(tmp) / "project"
+        view_root = Path(tmp).resolve() / "project"
         ignore_names = {"target", ".git", PurePosixPath(plan.disposable_root).parts[0]}
 
         def _ignore(directory: str, entries: list[str]) -> set[str]:
