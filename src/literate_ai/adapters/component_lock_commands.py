@@ -9,6 +9,9 @@ from literate_ai.adapters.component_lock_operations import (
     PreparedComponentLock as _PreparedComponentLock,
 )
 from literate_ai.adapters.component_lock_operations import (
+    _base_report,
+)
+from literate_ai.adapters.component_lock_operations import (
     component_artifact_checks as _artifact_checks,
 )
 from literate_ai.adapters.component_lock_operations import (
@@ -21,8 +24,10 @@ from literate_ai.adapters.component_lock_operations import (
     require_component_checks_stable as _require_checks_stable,
 )
 from literate_ai.adapters.component_lock_planning import (
+    CatalogPlanIndex,
     ComponentLockPlanningError,
     FilesystemComponentLockPlanner,
+    _effective_authority_graph_identity,
 )
 from literate_ai.adapters.component_lock_reviews import (
     ComponentLockReviewError,
@@ -42,6 +47,7 @@ from literate_ai.adapters.standard_lifecycle_binding import (
 )
 from literate_ai.application.component_lock_resolution import (
     ComponentLockResolutionError,
+    ComponentLockResolver,
 )
 from literate_ai.application.generation_preparation import GenerationPreparationError
 from literate_ai.contracts.identity import canonical_identity
@@ -122,32 +128,43 @@ def _component_locks_from_args(args, *, allow_empty: bool = False):
             )
 
         planner = FilesystemComponentLockPlanner()
-        prepared = tuple(
-            (
-                _prepare_component_lock(
-                    component,
-                    target=args.target,
-                    flavors=flavors_for(component),
-                    flavor_roots=flavor_roots,
-                    planner=planner,
-                    reuse_lineage_catalog=bool(args.check or args.diff),
-                ),
-                flavors_for(component),
-            )
-            for component in components
-        )
-        completed = tuple(
-            _one_component_lock(
-                item,
+        if project_mode and (args.check or args.diff) and components:
+            completed = _project_mode_readonly_component_locks(
+                components,
+                project=project,
                 target=args.target,
-                flavors=flavors,
+                flavors_for=flavors_for,
                 flavor_roots=flavor_roots,
                 planner=planner,
-                check=args.check,
-                difference=args.diff,
+                difference=bool(args.diff),
             )
-            for item, flavors in prepared
-        )
+        else:
+            prepared = tuple(
+                (
+                    _prepare_component_lock(
+                        component,
+                        target=args.target,
+                        flavors=flavors_for(component),
+                        flavor_roots=flavor_roots,
+                        planner=planner,
+                        reuse_lineage_catalog=bool(args.check or args.diff),
+                    ),
+                    flavors_for(component),
+                )
+                for component in components
+            )
+            completed = tuple(
+                _one_component_lock(
+                    item,
+                    target=args.target,
+                    flavors=flavors,
+                    flavor_roots=flavor_roots,
+                    planner=planner,
+                    check=args.check,
+                    difference=args.diff,
+                )
+                for item, flavors in prepared
+            )
     except (
         GenerationPreparationError,
         PinnedInputClosureError,
@@ -171,6 +188,102 @@ def _component_locks_from_args(args, *, allow_empty: bool = False):
         "current": all(status == 0 for status in statuses),
         "components": reports,
     }, max(statuses, default=0)
+
+
+def _project_mode_readonly_component_locks(
+    components: tuple[Path, ...],
+    *,
+    project,
+    target: str,
+    flavors_for,
+    flavor_roots: tuple[Path, ...],
+    planner: FilesystemComponentLockPlanner,
+    difference: bool,
+) -> tuple[tuple[dict[str, object], int], ...]:
+    """Stream project-mode --check/--diff against one shared catalog snapshot.
+
+    Captures and validates the full catalog once up front, evaluates each
+    Component in O(|closure|) with per-node input pins and double-checked lock
+    artifacts, and revalidates the entire catalog plus fresh lineage authority
+    before returning any report.
+    """
+    from .legacy_generation_catalog import (
+        LegacyFlavorGraphObservation,
+        scoped_flavor_graph_observation,
+    )
+
+    lineage_flavors = None
+    if project is not None:
+        roots = project.roots("flavor")
+        lineage_flavors = scoped_flavor_graph_observation(roots)
+        if lineage_flavors is None:
+            lineage_flavors = LegacyFlavorGraphObservation.capture(roots)
+
+    shared_snapshot = planner.snapshot(components[0], flavor_roots=flavor_roots)
+    catalog_index = CatalogPlanIndex.build(
+        shared_snapshot, lineage_flavors=lineage_flavors
+    )
+    resolver = ComponentLockResolver()
+    mode = "diff" if difference else "check"
+    completed: list[tuple[dict[str, object], int]] = []
+
+    for component in components:
+        resolved_component = component.resolve(strict=True)
+        flavors = flavors_for(component)
+        plan = planner.plan_snapshot(
+            shared_snapshot,
+            target_name=target,
+            flavor_selectors=flavors,
+            lineage_flavors=lineage_flavors,
+            catalog_index=catalog_index,
+            root_override=resolved_component,
+            verify_catalog=False,
+        )
+        result = resolver.resolve(plan, expected_input_evidence_identity=plan.identity)
+        lock_store = ComponentLockStore(resolved_component)
+        audit_store = ComponentResolutionAuditStore(resolved_component, target)
+        first_checks = _artifact_checks(lock_store, audit_store, result)
+        shared_snapshot.require_node_inputs_unchanged(
+            plan.nodes,
+            roots_by_identity=catalog_index.roots_by_authoring,
+            authorings_by_identity=catalog_index.authorings_by_identity,
+        )
+        second_checks = _artifact_checks(lock_store, audit_store, result)
+        _require_checks_stable(first_checks, second_checks)
+        shared_snapshot.require_node_inputs_unchanged(
+            plan.nodes,
+            roots_by_identity=catalog_index.roots_by_authoring,
+            authorings_by_identity=catalog_index.authorings_by_identity,
+        )
+        lock_check, audit_check = second_checks
+        current = lock_check.current and audit_check.current
+        prepared_view = _PreparedComponentLock(
+            resolved_component,
+            plan,
+            result,
+            shared_snapshot,
+            flavor_roots,
+            lineage_flavors,
+        )
+        completed.append(
+            (
+                {
+                    **_base_report(prepared_view, target, lock_check, audit_check),
+                    "mode": mode,
+                    "current": current,
+                },
+                0 if current else 1,
+            )
+        )
+
+    shared_snapshot.require_unchanged()
+    fresh_authority_graph = _effective_authority_graph_identity(shared_snapshot.project)
+    if fresh_authority_graph != catalog_index.effective_authority_graph:
+        raise ComponentLockPlanningError(
+            "component_lock.inputs_changed",
+            "Component or catalog inputs changed during lock check",
+        )
+    return tuple(completed)
 
 
 def _component_lock_review_from_args(

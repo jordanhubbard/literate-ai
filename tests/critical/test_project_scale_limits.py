@@ -9,11 +9,16 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+from literate_ai.adapters.component_lock_commands import (
+    _component_locks_from_args,
+)
 from literate_ai.adapters.component_lock_planning import (
+    CatalogPlanIndex,
     ComponentLockPlanningError,
     FilesystemComponentLockPlanner,
     _component_markdown_paths,
 )
+from literate_ai.adapters.lock_command_errors import LockCommandError
 from literate_ai.adapters.repository_lineage import FilesystemRepositoryLineageStore
 from literate_ai.application.component_lock_resolution import ComponentLockResolver
 from literate_ai.contracts import RepositoryLineage, RepositoryParentSelection
@@ -230,3 +235,167 @@ class ProjectScaleLimitsTests(unittest.TestCase):
                 snapshot.locked_input_closure(resolved.lock)
             with self.assertRaises(ComponentLockPlanningError):
                 snapshot.require_unchanged()
+
+    def test_project_mode_readonly_lock_check_scales_linearly_with_parity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            component, flavors = _fixture(root)
+            catalog = root / "components"
+            catalog.mkdir()
+            component.rename(catalog / "greeting")
+            component = catalog / "greeting"
+            text = (component / "component.md").read_text()
+            spec_text = (component / "specs/spec.md").read_text()
+            acceptance_text = (component / "acceptance/execution.json").read_text()
+            for index in range(1050):
+                unit = catalog / f"unit-{index:04d}"
+                (unit / "specs").mkdir(parents=True)
+                (unit / "acceptance").mkdir(parents=True)
+                unit_text = text.replace(
+                    "display_name: Portable Greeting",
+                    f"display_name: Unit {index:04d}",
+                ).replace(
+                    "name: sample.portable-app",
+                    f"name: sample.unit-{index:04d}",
+                )
+                if index == 1:
+                    unit_text = unit_text.replace(
+                        "requires: []",
+                        "requires:\n"
+                        "  - requirement_id: need-greeting\n"
+                        "    capability: sample.portable-app\n"
+                        "    version_range: '>=1.0.0,<2.0.0'\n"
+                        "    dependency_kind: runtime\n"
+                        "    optional: false\n",
+                    )
+                (unit / "component.md").write_text(unit_text)
+                (unit / "specs/spec.md").write_text(spec_text)
+                (unit / "acceptance/execution.json").write_text(acceptance_text)
+            original = ProjectDefinition.from_dict(
+                json.loads((ROOT / "literate.project.json").read_text())
+            )
+            definition = replace(
+                original,
+                component_roots=("components",),
+                flavor_roots=("flavors",),
+                skill_roots=("skills",),
+                workflow_roots=("workflows",),
+                routing_roots=("routing",),
+                lifecycle_driver=None,
+                test_receipt=None,
+                test_receipt_policy=None,
+                default_flavor_selectors=(),
+                component_flavor_selectors={},
+                scale_limits=limits(
+                    pinned_input_files=2000,
+                    catalog_files=5000,
+                    catalog_entries=20000,
+                ),
+            )
+            selection = RepositoryParentSelection.root()
+            FilesystemRepositoryLineageStore(root).replace(
+                selection, RepositoryLineage(selection, (), ()), expected_absent=True
+            )
+            (root / "literate.project.json").write_text(
+                json.dumps(definition.to_dict())
+            )
+
+            args = SimpleNamespace(
+                component=str(root),
+                target="macos-host",
+                flavor=["+macos", "+python"],
+                flavor_root=[str(flavors)],
+                check=True,
+                diff=False,
+                large_review=None,
+            )
+            snapshot_calls = 0
+            original_snapshot = FilesystemComponentLockPlanner.snapshot
+
+            def counting_snapshot(planner_self, *p_args, **p_kwargs):
+                nonlocal snapshot_calls
+                snapshot_calls += 1
+                return original_snapshot(planner_self, *p_args, **p_kwargs)
+
+            FilesystemComponentLockPlanner.snapshot = counting_snapshot
+            try:
+                report, status = _component_locks_from_args(args)
+            finally:
+                FilesystemComponentLockPlanner.snapshot = original_snapshot
+
+            self.assertEqual(snapshot_calls, 1)
+            self.assertEqual(status, 1)
+            self.assertEqual(
+                report["schema"], "literate-ai/project-component-lock-command@1"
+            )
+            self.assertEqual(report["mode"], "check")
+            self.assertFalse(report["current"])
+            self.assertEqual(len(report["components"]), 1051)
+
+            # Verify exact plan/lock identity parity with the single-component planner.
+            planner = FilesystemComponentLockPlanner()
+            single_plan, single_snapshot = planner.plan_with_snapshot(
+                component,
+                target_name="macos-host",
+                flavor_selectors=("+macos", "+python"),
+                flavor_roots=(flavors,),
+            )
+            index = CatalogPlanIndex.build(single_snapshot)
+            indexed_plan = planner.plan_snapshot(
+                single_snapshot,
+                target_name="macos-host",
+                flavor_selectors=("+macos", "+python"),
+                catalog_index=index,
+                root_override=component.resolve(strict=True),
+                verify_catalog=False,
+            )
+            self.assertEqual(indexed_plan.identity, single_plan.identity)
+            greeting_report = next(
+                item
+                for item in report["components"]
+                if Path(item["component"]).resolve() == component.resolve()
+            )
+            self.assertEqual(
+                greeting_report["resolution_plan_identity"],
+                single_plan.identity.uri,
+            )
+
+            # Verify capability provider indexing parity on unit-0001.
+            dependent = catalog / "unit-0001"
+            single_dep_plan, _ = planner.plan_with_snapshot(
+                dependent,
+                target_name="macos-host",
+                flavor_selectors=("+macos", "+python"),
+                flavor_roots=(flavors,),
+            )
+            dependent_report = next(
+                item
+                for item in report["components"]
+                if Path(item["component"]).resolve() == dependent.resolve()
+            )
+            self.assertEqual(
+                dependent_report["resolution_plan_identity"],
+                single_dep_plan.identity.uri,
+            )
+
+            # Mutating an already-checked component mid-batch must fail closed.
+            original_plan_snapshot = FilesystemComponentLockPlanner.plan_snapshot
+            mutated = False
+
+            def mutating_plan_snapshot(planner_self, *p_args, **p_kwargs):
+                nonlocal mutated
+                result = original_plan_snapshot(planner_self, *p_args, **p_kwargs)
+                if not mutated:
+                    mutated = True
+                    (catalog / "unit-0000" / "component.md").write_text(
+                        text + "\n<!-- mid-batch mutation -->\n"
+                    )
+                return result
+
+            FilesystemComponentLockPlanner.plan_snapshot = mutating_plan_snapshot
+            try:
+                with self.assertRaises(LockCommandError) as refused:
+                    _component_locks_from_args(args)
+            finally:
+                FilesystemComponentLockPlanner.plan_snapshot = original_plan_snapshot
+            self.assertEqual(refused.exception.code, "inputs.closure_identity_changed")

@@ -41,6 +41,7 @@ A foreign-architecture plan SHALL NOT substitute for the exact selected plan.
 - **THEN** bootstrap selects the canonical freebsd/arm64 native pkg plan
 - **AND** Python SQLite must be registered and execute its in-memory query
 - **AND** GNU Make must resolve to gmake with native package and version evidence
+- **AND** C++ (`cxx`) must resolve to native FreeBSD `llvm` package provenance and compiler probe evidence
 - **AND** explicit unavailable providers remain unsupported without a foreign fallback
 - **AND** the AMD64 plan retains its existing package and probe requirements
 

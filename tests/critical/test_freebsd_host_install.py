@@ -85,6 +85,48 @@ class FreeBSDHostInstallTests(unittest.TestCase):
         requirement = next(p for p in sbom.packages if p.capability == "cmake")
         self.assertEqual(requirement.manager_package, "cmake-core")
 
+    def test_lang_cpp_closes_via_native_llvm_pkg_and_probe(self):
+        _, sbom = host_install.load_host_install_sbom(
+            self.root / "flavors", self.sbom.target, flavor_names=("lang-cpp",)
+        )
+        requirement = next(p for p in sbom.packages if p.capability == "cxx")
+        self.assertEqual(requirement.manager_package, "llvm")
+        self.assertEqual(
+            requirement.probe_candidates,
+            ("/usr/local/bin/clang++", "clang++", "c++"),
+        )
+        native = Path(tempfile.gettempdir()).resolve() / "freebsd-native-tools"
+        pkg, clangxx = str(native / "pkg"), str(native / "clang++")
+        for present in (True, False):
+            commands = []
+
+            def runner(argv, *, commands=commands, present=present, **kwargs):
+                commands.append(argv)
+                if argv[0] == pkg:
+                    return subprocess.CompletedProcess(
+                        argv, 0 if present else 1, "llvm-19.1.7" if present else "", ""
+                    )
+                return subprocess.CompletedProcess(
+                    argv, 0, "FreeBSD clang version 19.1.7", ""
+                )
+
+            def locator(command, path):
+                return clangxx if command == "clang++" else None
+
+            observed = host_install._observe_native_package(
+                requirement,
+                sbom=sbom,
+                query_path=pkg,
+                environment={},
+                runner=runner,
+                locator=locator,
+            )
+            self.assertEqual(observed.ready, present)
+            self.assertTrue(observed.probe_satisfied)
+            self.assertEqual(
+                commands, [(pkg, "query", "%n-%v", "llvm"), (clangxx, "--version")]
+            )
+
     def test_explicit_unrealized_provider_refuses_before_probe(self):
         def forbidden(*args, **kwargs):
             self.fail("unsupported provider must not probe or run an ambient command")
@@ -358,6 +400,7 @@ class FreeBSDArm64HostInstallTests(FreeBSDHostInstallTests):
                     flavor_names=(
                         "os-freebsd",
                         "build-cmake",
+                        "lang-cpp",
                         "lang-rust",
                         "build-cargo",
                         "build-make",
@@ -384,6 +427,7 @@ class FreeBSDArm64HostInstallTests(FreeBSDHostInstallTests):
                         "rustc",
                         "cargo",
                         "cmake",
+                        "cxx",
                     },
                 )
                 self.assertEqual(sbom.package_manager.identifier, "pkg")
