@@ -524,7 +524,7 @@ def run_retained_harness_receipt(
         with tempfile.TemporaryDirectory(
             prefix="literate-ai-retained-receipt-"
         ) as temporary_directory:
-            workspace_root = Path(temporary_directory)
+            workspace_root = Path(temporary_directory).resolve()
             execution_root = workspace_root / "implementation"
             copy_retained_source_tree(
                 implementation,

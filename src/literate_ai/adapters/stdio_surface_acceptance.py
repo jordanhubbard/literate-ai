@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from literate_ai.adapters._processes import (
+    ProcessTreeOwnership,
     create_process_tree_ownership,
     terminate_process_tree,
 )
@@ -330,6 +331,38 @@ def _wait_for_posix_group_exit(pgid: int, *, timeout: float = 2.0) -> None:
     deadline = time.monotonic() + timeout
     while _posix_group_has_live_processes(pgid) and time.monotonic() < deadline:
         time.sleep(0.02)
+
+
+def _has_live_descendants(
+    pgid: int,
+    ownership: ProcessTreeOwnership,
+    *,
+    parent_pid: int | None = None,
+    settle_seconds: float = 0.0,
+) -> bool:
+    """Report whether descendants remain live after the root process exited.
+
+    On Windows, NT kernel rundown of the exited root or its transient console
+    host (`conhost.exe`) can keep the Job Object non-empty briefly after
+    `process.wait()` returns. Polling up to `settle_seconds` avoids false
+    positives while adding zero latency on a clean exit.
+    """
+
+    def _live_now() -> bool:
+        return _posix_group_has_live_processes(pgid) or ownership.has_live_processes(
+            exclude_pid=parent_pid
+        )
+
+    if not _live_now():
+        return False
+    if settle_seconds <= 0:
+        return True
+    deadline = time.monotonic() + settle_seconds
+    while time.monotonic() < deadline:
+        time.sleep(0.02)
+        if not _live_now():
+            return False
+    return _live_now()
 
 
 class StdioIpcSurfaceProbe(IpcSurfaceProbe):
@@ -979,7 +1012,12 @@ class StdioIpcSurfaceProbe(IpcSurfaceProbe):
                 )
 
             # Check for orphaned/lingering child processes left in the process group!
-            if _posix_group_has_live_processes(pgid) or ownership.has_live_processes():
+            if _has_live_descendants(
+                pgid,
+                ownership,
+                parent_pid=process.pid,
+                settle_seconds=1.0,
+            ):
                 terminate_process_tree(
                     process, environment=child_env, ownership=ownership
                 )
@@ -992,10 +1030,11 @@ class StdioIpcSurfaceProbe(IpcSurfaceProbe):
         finally:
             with suppress(OSError):
                 process.stdin.close()
-            if (
-                process.poll() is None
-                or _posix_group_has_live_processes(pgid)
-                or ownership.has_live_processes()
+            if process.poll() is None or _has_live_descendants(
+                pgid,
+                ownership,
+                parent_pid=process.pid,
+                settle_seconds=0.0,
             ):
                 terminate_process_tree(
                     process, environment=child_env, ownership=ownership

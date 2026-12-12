@@ -664,6 +664,78 @@ class ProcessTreeTerminationTests(unittest.TestCase):
             terminator.wait.assert_called_once_with(timeout=5)
             self.assertTrue(process.killed)
 
+    def test_windows_job_has_active_processes_excludes_rundown_root_pid(self) -> None:
+        class _FakeKernel32:
+            def __init__(
+                self,
+                *,
+                pids: tuple[int, ...] = (),
+                assigned_total: int | None = None,
+                pid_list_supported: bool = True,
+                active_processes: int = 0,
+            ) -> None:
+                self.pids = pids
+                self.assigned_total = (
+                    len(pids) if assigned_total is None else assigned_total
+                )
+                self.pid_list_supported = pid_list_supported
+                self.active_processes = active_processes
+
+            def QueryInformationJobObject(
+                self, _handle, info_class, info_ptr, _info_len, _ret_len
+            ):
+                if info_class == _processes._JOB_OBJECT_BASIC_PROCESS_ID_LIST_CLASS:
+                    if not self.pid_list_supported:
+                        return 0
+                    struct_obj = info_ptr._obj
+                    struct_obj.NumberOfAssignedProcesses = self.assigned_total
+                    struct_obj.NumberOfProcessIdsInList = len(self.pids)
+                    for index, pid in enumerate(self.pids):
+                        struct_obj.ProcessIdList[index] = pid
+                    return 1
+                if (
+                    info_class
+                    == _processes._JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS
+                ):
+                    info_ptr._obj.ActiveProcesses = self.active_processes
+                    return 1
+                return 0
+
+            def CloseHandle(self, _handle):
+                return 1
+
+        # Only the exited root PID still in NT rundown -> no live descendants.
+        rundown_only = _processes.WindowsProcessTreeJob(
+            1, kernel32=_FakeKernel32(pids=(4242,), active_processes=1)
+        )
+        self.assertFalse(rundown_only.has_active_processes(exclude_pid=4242))
+        self.assertTrue(rundown_only.has_active_processes())
+        ownership = _processes.ProcessTreeOwnership(popen_options={}, job=rundown_only)
+        self.assertFalse(ownership.has_live_processes(exclude_pid=4242))
+        self.assertTrue(ownership.has_live_processes())
+
+        # Root PID plus a lingering descendant PID -> True.
+        with_child = _processes.WindowsProcessTreeJob(
+            2, kernel32=_FakeKernel32(pids=(4242, 9999), active_processes=2)
+        )
+        self.assertTrue(with_child.has_active_processes(exclude_pid=4242))
+
+        # Overflow (more assigned processes than fit in buffer) -> True.
+        overflow = _processes.WindowsProcessTreeJob(
+            3,
+            kernel32=_FakeKernel32(
+                pids=(4242,), assigned_total=70, active_processes=70
+            ),
+        )
+        self.assertTrue(overflow.has_active_processes(exclude_pid=4242))
+
+        # Fallback to JobObjectBasicAccountingInformation when class 3 is unsupported.
+        fallback = _processes.WindowsProcessTreeJob(
+            4,
+            kernel32=_FakeKernel32(pid_list_supported=False, active_processes=1),
+        )
+        self.assertTrue(fallback.has_active_processes(exclude_pid=4242))
+
 
 class RunWithTreeKillTests(unittest.TestCase):
     """Regression coverage for #79: `subprocess.run(timeout=)` call sites that

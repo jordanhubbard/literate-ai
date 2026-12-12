@@ -115,9 +115,20 @@ class ReleaseCISelectionTests(ReleaseFixture):
                 raise AssertionError(f"unexpected external command: {argv}")
             return subprocess.CompletedProcess(argv, 0, stdout=output, stderr="")
 
+        host_os = {
+            "Darwin": "macos",
+            "Windows": "windows",
+            "Linux": "linux",
+            "FreeBSD": "freebsd",
+        }.get(platform.system())
+        host_platform = (
+            (host_os, platform.machine().lower()) if host_os is not None else None
+        )
+
         for patcher in (
             patch.object(releases.subprocess, "run", side_effect=external),
             patch.object(releases, "run_bounded_process", side_effect=self.provider),
+            patch.object(releases, "_host_platform", return_value=host_platform),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)

@@ -486,7 +486,7 @@ def admit_retained_python_bridge(
         verify_consumer_no_shadowing(authority.implementation_root, authority)
 
     with tempfile.TemporaryDirectory(prefix="litai-retained-python-") as tmpdir:
-        workspace_root = Path(tmpdir)
+        workspace_root = Path(tmpdir).resolve()
         execution_root = workspace_root / "implementation"
         copy_retained_source_tree(
             authority.implementation_root,
