@@ -23,7 +23,10 @@ from literate_ai.adapters.dependencies.hex_archive import (
     verified_hex_contents,
     verify_hex_archive,
 )
-from literate_ai.adapters.dependencies.mix_lock import MixLock
+from literate_ai.adapters.dependencies.mix_lock import (
+    MixLock,
+    select_package_build_manager,
+)
 from literate_ai.adapters.dependencies.mix_resolution import (
     admitted_mix_lock,
     require_admitted_mix_lock,
@@ -35,7 +38,10 @@ from literate_ai.contracts import (
     canonical_identity,
 )
 from literate_ai.contracts.elixir_libraries import elixir_namespace
-from literate_ai.contracts.mix_projects import MixProjectIntent
+from literate_ai.contracts.mix_projects import (
+    MIX_PROJECT_SCHEMA_V2,
+    MixProjectIntent,
+)
 from literate_ai.security import (
     BuildAuthorization,
     BuildAuthorizationVerifier,
@@ -45,12 +51,22 @@ from literate_ai.security import (
 
 from ._process import run_bounded_process
 from .hex import HexToolchain
+from .otp_applications import (
+    OtpApplicationClosure,
+    observe_otp_application_closure,
+    require_otp_application_closure_unchanged,
+)
 from .python import (
     BuildError,
     _require_source_tree_unchanged,
     canonical_tree_digest,
+    executable_file_digest,
     require_unsandboxed_host_build_authorization,
 )
+from .rebar3 import Rebar3Toolchain
+
+MIX_BUILD_EVIDENCE_SCHEMA_V1 = "literate-ai/mix-build-evidence@1"
+MIX_BUILD_EVIDENCE_SCHEMA_V2 = "literate-ai/mix-build-evidence@2"
 
 _MAX_FILE_BYTES = 64 * 1024 * 1024
 _MAX_FILES = 8192
@@ -78,6 +94,20 @@ Enum.each(data["packages"], fn pkg ->
   :ok = Application.load(app)
   unless List.to_string(Application.spec(app, :vsn)) == pkg["version"],
     do: raise("retained application version mismatch")
+end)
+otp_root = normalize.(List.to_string(:code.root_dir()))
+Enum.each(Map.get(data, "otp_applications", []), fn otp ->
+  app = String.to_atom(otp["name"])
+  case Application.load(app) do
+    :ok -> :ok
+    {:error, {:already_loaded, ^app}} -> :ok
+    other -> raise("retained OTP application load failed: " <> inspect(other))
+  end
+  unless List.to_string(Application.spec(app, :vsn)) == otp["version"],
+    do: raise("retained OTP application version mismatch")
+  lib_dir = normalize.(List.to_string(:code.lib_dir(app)))
+  unless String.starts_with?(lib_dir, otp_root <> "/") or lib_dir == otp_root,
+    do: raise("retained OTP application escaped selected OTP root")
 end)
 files = Enum.map(data["modules"], fn path ->
   {:ok, {module, _}} = :beam_lib.chunks(String.to_charlist(path), [])
@@ -184,7 +214,7 @@ def _require_metadata(metadata: object, lock: MixLock) -> None:
             info.get("app"),
             info.get("version"),
             info.get("build_tools"),
-        ) != (package.name, package.name, package.version, ["mix"]):
+        ) != (package.name, package.name, package.version, list(package.managers)):
             raise BuildError(
                 "builder.mix_metadata_mismatch", "Hex metadata names another package"
             )
@@ -459,6 +489,7 @@ def verify_mix_artifact(
     artifact: MixBuildArtifact,
     *,
     toolchain: HexToolchain,
+    rebar3_toolchain: Rebar3Toolchain | None = None,
     history_verifier: Callable[[Mapping[str, object]], None] | None = None,
 ) -> dict[str, object]:
     """Revalidate against independently retained build identities, never self-pin."""
@@ -468,11 +499,22 @@ def verify_mix_artifact(
         or canonical_tree_digest(artifact.artifact_path) != artifact.artifact_digest
     ):
         raise BuildError("builder.mix_artifact_changed", "Retained Mix tree differs")
+    if rebar3_toolchain is not None and (
+        not isinstance(rebar3_toolchain, Rebar3Toolchain)
+        or rebar3_toolchain.elixir != toolchain.mix.elixir
+    ):
+        raise BuildError(
+            "builder.rebar3_toolchain_mismatch",
+            "Rebar3 toolchain differs from selected Elixir installation",
+        )
     root = artifact.artifact_path
     files = _files(root)
     manifest_path = ".literate/mix/evidence-manifest.json"
     try:
         document = json.loads(files.pop(manifest_path))
+        schema = document.get("schema")
+        if schema not in {MIX_BUILD_EVIDENCE_SCHEMA_V1, MIX_BUILD_EVIDENCE_SCHEMA_V2}:
+            raise ValueError("Mix evidence has an unsupported schema")
         if (
             canonical_identity(document).uri != artifact.dependency_evidence_identity
             or document["source_bundle_digest"] != artifact.source_bundle_digest
@@ -501,12 +543,13 @@ def verify_mix_artifact(
             history_verifier(document)
         else:
             require_unsandboxed_host_build_authorization(request, authorization)
+            expected_builder = GuardedMixBuilder.provider_bound_builder_id(
+                document.get("provider_libraries", []),
+                library_import_surface=document.get("library_import_surface"),
+                rebar3_toolchain_identity=document.get("rebar3_toolchain_identity"),
+            )
             if (
-                request.builder_id
-                != GuardedMixBuilder.provider_bound_builder_id(
-                    document.get("provider_libraries", []),
-                    library_import_surface=document.get("library_import_surface"),
-                )
+                request.builder_id != expected_builder
                 or "elixir-mix-tree" not in request.allowed_outputs
             ):
                 raise ValueError("Mix historical builder or output differs")
@@ -530,6 +573,86 @@ def verify_mix_artifact(
         if acquired != document["acquired_archives"]:
             raise ValueError("Mix acquired bytes differ from retained evidence")
         _require_metadata(document["native_metadata"], lock)
+        if schema == MIX_BUILD_EVIDENCE_SCHEMA_V1:
+            if (
+                project.schema != "literate-ai/mix-project@1"
+                or project.extra_applications
+                or any(pkg.managers != ("mix",) for pkg in lock.packages)
+                or any(
+                    key in document
+                    for key in (
+                        "selected_managers",
+                        "rebar3_toolchain_identity",
+                        "otp_applications",
+                    )
+                )
+            ):
+                raise ValueError("Mix v1 evidence cannot cover v2 authority")
+        else:
+            selected_managers = document.get("selected_managers")
+            expected_managers = []
+            uses_rebar3 = False
+            for package in lock.packages:
+                archive_bytes = files[
+                    f".literate/mix/{package.name}-{package.version}.tar"
+                ]
+                archive_contents = verified_hex_contents(archive_bytes, package=package)
+                selected = select_package_build_manager(
+                    package,
+                    archive_files=archive_contents,
+                    admitted_managers=project.admitted_build_managers,
+                )
+                if selected == "rebar3":
+                    uses_rebar3 = True
+                expected_managers.append(
+                    {
+                        "package": package.name,
+                        "managers": list(package.managers),
+                        "selected": selected,
+                    }
+                )
+            if selected_managers != expected_managers:
+                raise ValueError(
+                    "Mix selected build managers differ from archive custody"
+                )
+            recorded_rebar3 = document.get("rebar3_toolchain_identity")
+            if uses_rebar3:
+                if not isinstance(recorded_rebar3, str):
+                    raise ValueError(
+                        "Rebar3 build lacks bound rebar3 toolchain identity"
+                    )
+                ContentIdentity.parse_uri(recorded_rebar3)
+                if (
+                    rebar3_toolchain is None
+                    or rebar3_toolchain.identity != recorded_rebar3
+                ):
+                    raise ValueError(
+                        "Rebar3 build differs from selected rebar3 toolchain"
+                    )
+            elif recorded_rebar3 is not None:
+                raise ValueError("Mix-only graph must not bind a rebar3 toolchain")
+            recorded_otp = document.get("otp_applications")
+            if project.extra_applications:
+                if not isinstance(recorded_otp, Mapping):
+                    raise ValueError("Mix v2 build omits OTP application closure")
+                closure = OtpApplicationClosure.from_dict(recorded_otp)
+                if (
+                    closure.declared != project.extra_applications
+                    or closure.elixir_toolchain_identity
+                    != toolchain.mix.elixir.identity
+                    or closure.otp_version != toolchain.mix.elixir.otp_version
+                    or (
+                        {item.name for item in closure.applications}
+                        & {project.app, *(pkg.name for pkg in lock.packages)}
+                    )
+                ):
+                    raise ValueError(
+                        "Mix OTP application closure differs from authority"
+                    )
+            elif recorded_otp is not None:
+                raise ValueError(
+                    "Undeclared OTP applications present in Mix v2 evidence"
+                )
         provider_records = document.get("provider_libraries", [])
         provider_layout = document.get("provider_layout", "digest-v1")
         if provider_layout not in ("ordinal-v1", "digest-v1"):
@@ -602,7 +725,13 @@ class GuardedMixBuilder:
     builder_id = "builder:elixir-mix@1"
 
     @classmethod
-    def provider_bound_builder_id(cls, records, *, library_import_surface=None):
+    def provider_bound_builder_id(
+        cls,
+        records,
+        *,
+        library_import_surface=None,
+        rebar3_toolchain_identity=None,
+    ):
         """Bind the acknowledged request to every compiled provider input."""
         if not isinstance(records, list):
             raise TypeError("Provider builder binding requires a record list")
@@ -610,33 +739,47 @@ class GuardedMixBuilder:
             surface = LibraryImportSurface.from_dict(library_import_surface)
             if surface.language != "elixir":
                 raise ValueError("Mix library authority requires Elixir")
-        if not records and library_import_surface is None:
+        if rebar3_toolchain_identity is not None:
+            ContentIdentity.parse_uri(rebar3_toolchain_identity)
+        if (
+            not records
+            and library_import_surface is None
+            and rebar3_toolchain_identity is None
+        ):
             return cls.builder_id
-        return canonical_identity(
-            {
-                "builder_id": cls.builder_id,
-                "provider_libraries": records,
-                **(
-                    {"library_import_surface": library_import_surface}
-                    if library_import_surface is not None
-                    else {}
-                ),
-            }
-        ).uri
+        payload = {
+            "builder_id": cls.builder_id,
+            "provider_libraries": records,
+        }
+        if library_import_surface is not None:
+            payload["library_import_surface"] = library_import_surface
+        if rebar3_toolchain_identity is not None:
+            payload["rebar3_toolchain_identity"] = rebar3_toolchain_identity
+        return canonical_identity(payload).uri
 
     def __init__(
         self,
         toolchain: HexToolchain,
         authorization_verifier: BuildAuthorizationVerifier | None = None,
         *,
+        rebar3_toolchain: Rebar3Toolchain | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         timeout_seconds: float = 900,
     ):
         if not isinstance(toolchain, HexToolchain):
             raise TypeError("Mix build requires an observed loadable Hex toolchain")
+        if rebar3_toolchain is not None:
+            if not isinstance(rebar3_toolchain, Rebar3Toolchain):
+                raise TypeError("Rebar3 toolchain must be a typed Rebar3Toolchain")
+            if rebar3_toolchain.elixir != toolchain.mix.elixir:
+                raise BuildError(
+                    "builder.rebar3_toolchain_mismatch",
+                    "Rebar3 toolchain differs from selected Elixir installation",
+                )
         if timeout_seconds <= 0:
             raise ValueError("Mix process timeout must be positive")
         self.toolchain = toolchain
+        self.rebar3_toolchain = rebar3_toolchain
         self.authorization_verifier = (
             authorization_verifier or FailClosedBuildAuthorizationVerifier()
         )
@@ -670,6 +813,9 @@ class GuardedMixBuilder:
                 [item.to_dict() for item in provider_libraries],
                 library_import_surface=library_import_surface.to_dict()
                 if library_import_surface
+                else None,
+                rebar3_toolchain_identity=self.rebar3_toolchain.identity
+                if self.rebar3_toolchain is not None
                 else None,
             )
             or request.toolchain_digest != self.toolchain.identity
@@ -895,7 +1041,7 @@ class GuardedMixBuilder:
             environment = {
                 name: value
                 for name, value in os.environ.items()
-                if not name.upper().startswith(("MIX_", "HEX_"))
+                if not name.upper().startswith(("MIX_", "HEX_", "REBAR_"))
                 and name.upper()
                 not in {"ERL_LIBS", "ERL_FLAGS", "ERL_AFLAGS", "ELIXIR_ERL_OPTIONS"}
             }
@@ -908,8 +1054,15 @@ class GuardedMixBuilder:
                     "MIX_DEPS_PATH": str(objects / "deps"),
                     "MIX_ENV": "prod",
                     "MIX_EXS": str(projection / "source/mix.exs"),
+                    "REBAR_CACHE_DIR": str(objects / "rebar3-cache"),
+                    "REBAR_GLOBAL_CONFIG_DIR": str(objects / "rebar3-config"),
+                    "REBAR_OFFLINE": "1",
                 }
             )
+            staged_rebar3: Path | None = None
+            expected_rebar3_digest: str | None = None
+            otp_closure: OtpApplicationClosure | None = None
+            otp_roots: tuple[tuple[str, Path], ...] = ()
             command = (
                 *self.toolchain.mix.elixir.command,
                 *(token for path in provider_paths for token in ("-pa", str(path))),
@@ -933,7 +1086,24 @@ class GuardedMixBuilder:
                         "builder.mix_projection_changed", "Mix input projection changed"
                     )
 
-            def run(argv, *, cwd, phase):
+            def require_rebar3_and_otp():
+                if staged_rebar3 is not None:
+                    assert self.rebar3_toolchain is not None
+                    self.rebar3_toolchain.require_unchanged(environment)
+                    if (
+                        path_is_link_or_reparse(staged_rebar3)
+                        or not staged_rebar3.is_file()
+                        or executable_file_digest(staged_rebar3)
+                        != expected_rebar3_digest
+                    ):
+                        raise BuildError(
+                            "builder.rebar3_toolchain_changed",
+                            "Staged Rebar3 executable differs from its pin",
+                        )
+                if otp_closure is not None:
+                    require_otp_application_closure_unchanged(otp_closure, otp_roots)
+
+            def run(argv, *, cwd, phase, extra_env=None):
                 require_authority()
                 for item, copied in zip(
                     provider_libraries, retained_providers, strict=True
@@ -941,6 +1111,7 @@ class GuardedMixBuilder:
                     item.require_unchanged()
                     copied.require_unchanged()
                 self.toolchain.require_unchanged(environment)
+                require_rebar3_and_otp()
                 _require_source_tree_unchanged(source, source_tree_digest)
                 require_projection()
                 before = canonical_tree_digest(copied_ebin)
@@ -952,11 +1123,12 @@ class GuardedMixBuilder:
                         "builder.hex_toolchain_changed",
                         "Staged Hex differs from its pin",
                     )
+                phase_env = {**environment, **extra_env} if extra_env else environment
                 try:
                     result = run_bounded_process(
                         argv,
                         cwd=cwd,
-                        environment=environment,
+                        environment=phase_env,
                         timeout_seconds=self.timeout_seconds,
                         stdout_limit_bytes=4 * 1024 * 1024,
                         stderr_limit_bytes=4 * 1024 * 1024,
@@ -970,6 +1142,7 @@ class GuardedMixBuilder:
                         item.require_unchanged()
                         copied.require_unchanged()
                     self.toolchain.require_unchanged(environment)
+                    require_rebar3_and_otp()
                     _require_source_tree_unchanged(source, source_tree_digest)
                     require_projection()
                     if canonical_tree_digest(copied_ebin) != before:
@@ -1094,18 +1267,59 @@ class GuardedMixBuilder:
             (evidence / "mix.exs").write_bytes(native_project)
             acquired = []
             archive_paths = []
+            selected_managers = []
+            uses_rebar3 = False
             _require_dependency_inventory(objects / "deps", lock)
             for package in lock.packages:
                 archive_name = f"{package.name}-{package.version}.tar"
                 content = _read(objects / "hex-home/packages/hexpm" / archive_name)
                 acquired.append(verify_hex_archive(content, package=package).to_dict())
+                verified_contents = verified_hex_contents(content, package=package)
+                selected_manager = select_package_build_manager(
+                    package,
+                    archive_files=verified_contents,
+                    admitted_managers=project.admitted_build_managers,
+                )
+                if selected_manager == "rebar3":
+                    uses_rebar3 = True
+                selected_managers.append(
+                    {
+                        "package": package.name,
+                        "managers": list(package.managers),
+                        "selected": selected_manager,
+                    }
+                )
                 _rebind_dependency_tree(
                     objects / "deps" / package.name,
-                    verified_hex_contents(content, package=package),
+                    verified_contents,
                 )
                 archive_path = evidence / archive_name
                 archive_path.write_bytes(content)
                 archive_paths.append(str(archive_path))
+            if uses_rebar3:
+                if self.rebar3_toolchain is None:
+                    raise BuildError(
+                        "builder.rebar3_toolchain_required",
+                        "Admitted Rebar3 dependency requires an observed "
+                        "Rebar3Toolchain",
+                    )
+                self.rebar3_toolchain.require_unchanged(environment)
+                rebar3_dir = objects / "rebar3"
+                rebar3_dir.mkdir(parents=True, exist_ok=True)
+                staged_rebar3 = rebar3_dir / "rebar3"
+                shutil.copy2(self.rebar3_toolchain.executable, staged_rebar3)
+                expected_rebar3_digest = self.rebar3_toolchain.file_bindings[0][1]
+                if executable_file_digest(staged_rebar3) != expected_rebar3_digest:
+                    raise BuildError(
+                        "builder.rebar3_toolchain_changed",
+                        "Staged Rebar3 executable differs from observed digest",
+                    )
+                environment["MIX_REBAR3"] = str(staged_rebar3)
+            elif self.rebar3_toolchain is not None and standard_authority is None:
+                raise BuildError(
+                    "builder.rebar3_toolchain_unused",
+                    "Mix-only dependency graph must not bind an unused Rebar3 tool",
+                )
             requirements = [item.to_dict() for item in project.dependencies]
             requirements.extend(
                 {"name": item.name, "requirement": item.requirement}
@@ -1138,10 +1352,43 @@ class GuardedMixBuilder:
             )
             metadata = json.loads(native.stdout)
             _require_metadata(metadata, lock)
+            if project.extra_applications:
+                require_authority()
+                self.toolchain.require_unchanged(environment)
+                require_rebar3_and_otp()
+                _require_source_tree_unchanged(source, source_tree_digest)
+                require_projection()
+                otp_closure, otp_roots, otp_stdout, otp_stderr = (
+                    observe_otp_application_closure(
+                        self.toolchain.mix.elixir,
+                        project.extra_applications,
+                        environment=environment,
+                        probe_input_path=objects / "otp-probe.json",
+                        forbidden_names=frozenset(
+                            {project.app, *(p.name for p in lock.packages)}
+                        ),
+                        timeout_seconds=self.timeout_seconds,
+                    )
+                )
+                (
+                    evidence / "process" / "otp-application-verification.stdout"
+                ).write_bytes(otp_stdout)
+                (
+                    evidence / "process" / "otp-application-verification.stderr"
+                ).write_bytes(otp_stderr)
+                phases.append(
+                    {
+                        "phase": "otp-application-verification",
+                        "returncode": 0,
+                        "stdout_sha256": hashlib.sha256(otp_stdout).hexdigest(),
+                        "stderr_sha256": hashlib.sha256(otp_stderr).hexdigest(),
+                    }
+                )
             run(
                 (*command, "compile", "--warnings-as-errors"),
                 cwd=projection / "source",
                 phase="compile",
+                extra_env={"HEX_OFFLINE": "1"},
             )
             if project.dependencies and _read(lock_path) != lock_bytes:
                 raise BuildError(
@@ -1151,6 +1398,7 @@ class GuardedMixBuilder:
                 (*command, "hex.build", "--output", str(evidence / "package.tar")),
                 cwd=projection / "source",
                 phase="package",
+                extra_env={"HEX_OFFLINE": "1"},
             )
             if project.dependencies and _read(lock_path) != lock_bytes:
                 raise BuildError(
@@ -1212,20 +1460,24 @@ class GuardedMixBuilder:
                     if name.endswith(".beam")
                 )
             probe_path = objects / "runtime-probe.json"
+            probe_payload = {
+                "packages": [
+                    *provider_packages,
+                    *(
+                        pkg
+                        for pkg in packages
+                        if pkg["name"] not in runtime_applications
+                    ),
+                ],
+                "modules": modules,
+            }
+            if otp_closure is not None:
+                probe_payload["otp_applications"] = [
+                    {"name": item.name, "version": item.version}
+                    for item in otp_closure.applications
+                ]
             probe_path.write_text(
-                json.dumps(
-                    {
-                        "packages": [
-                            *provider_packages,
-                            *(
-                                pkg
-                                for pkg in packages
-                                if pkg["name"] not in runtime_applications
-                            ),
-                        ],
-                        "modules": modules,
-                    }
-                ),
+                json.dumps(probe_payload),
                 encoding="utf-8",
             )
             inventory = run(
@@ -1388,8 +1640,17 @@ class GuardedMixBuilder:
                             "builder.mix_evidence_changed",
                             "Native process evidence changed",
                         )
+            is_v2_evidence = (
+                project.schema == MIX_PROJECT_SCHEMA_V2
+                or uses_rebar3
+                or bool(project.extra_applications)
+            )
             document = {
-                "schema": "literate-ai/mix-build-evidence@1",
+                "schema": (
+                    MIX_BUILD_EVIDENCE_SCHEMA_V2
+                    if is_v2_evidence
+                    else MIX_BUILD_EVIDENCE_SCHEMA_V1
+                ),
                 "builder_id": self.builder_id,
                 "request": request.to_dict(),
                 "authorization": authorization.to_dict(),
@@ -1410,6 +1671,16 @@ class GuardedMixBuilder:
                     for name, content in _files(retained).items()
                 ],
             }
+            if is_v2_evidence:
+                document["selected_managers"] = selected_managers
+                document["rebar3_toolchain_identity"] = (
+                    self.rebar3_toolchain.identity
+                    if uses_rebar3 and self.rebar3_toolchain is not None
+                    else None
+                )
+                document["otp_applications"] = (
+                    otp_closure.to_dict() if otp_closure is not None else None
+                )
             if standard_authority is not None:
                 document["standard_authority"] = dict(standard_authority)
             if library_import_surface is not None:

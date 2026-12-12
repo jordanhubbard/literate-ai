@@ -86,11 +86,20 @@ from .materialization import (
 )
 from .mix import MixToolchain, discover_mix_toolchain
 from .mix_project import (
+    MIX_BUILD_EVIDENCE_SCHEMA_V1,
+    MIX_BUILD_EVIDENCE_SCHEMA_V2,
     GuardedMixBuilder,
     MixBuildArtifact,
     MixProviderApplication,
     MixProviderLibrary,
     verify_mix_artifact,
+)
+from .otp_applications import (
+    OTP_APPLICATION_CLOSURE_SCHEMA,
+    OtpApplicationClosure,
+    OtpApplicationEvidence,
+    observe_otp_application_closure,
+    require_otp_application_closure_unchanged,
 )
 from .python import (
     UNSANDBOXED_HOST_BUILD_PRIVILEGES,
@@ -103,6 +112,11 @@ from .python import (
     discover_python_toolchain,
     executable_file_digest,
     require_unsandboxed_host_build_authorization,
+)
+from .rebar3 import (
+    REBAR3_TOOLCHAIN_SCHEMA,
+    Rebar3Toolchain,
+    discover_rebar3_toolchain,
 )
 from .rust import (
     DEFAULT_RUST_BUILD_TIMEOUT_SECONDS,
@@ -202,10 +216,17 @@ __all__ = [
     "JavaScriptBuildArtifact",
     "MaterializedArtifactRoot",
     "MakeToolchain",
+    "MIX_BUILD_EVIDENCE_SCHEMA_V1",
+    "MIX_BUILD_EVIDENCE_SCHEMA_V2",
     "MixToolchain",
     "MixBuildArtifact",
     "MixProviderLibrary",
     "MixProviderApplication",
+    "OTP_APPLICATION_CLOSURE_SCHEMA",
+    "OtpApplicationClosure",
+    "OtpApplicationEvidence",
+    "REBAR3_TOOLCHAIN_SCHEMA",
+    "Rebar3Toolchain",
     "NativeBuildArtifact",
     "NodeToolchain",
     "NpmToolchain",
@@ -219,6 +240,9 @@ __all__ = [
     "UNSANDBOXED_HOST_BUILD_PROFILE",
     "canonical_tree_digest",
     "discover_mix_toolchain",
+    "discover_rebar3_toolchain",
+    "observe_otp_application_closure",
+    "require_otp_application_closure_unchanged",
     "bazel_resolver_identity",
     "controlled_node_environment",
     "discover_cpp_toolchain",

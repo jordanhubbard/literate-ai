@@ -6,10 +6,21 @@ import hashlib
 import json
 import re
 
-from literate_ai.adapters.builders.mix_project import _require_metadata
+from literate_ai.adapters.builders.mix_project import (
+    MIX_BUILD_EVIDENCE_SCHEMA_V1,
+    MIX_BUILD_EVIDENCE_SCHEMA_V2,
+    _require_metadata,
+)
+from literate_ai.adapters.builders.otp_applications import OtpApplicationClosure
 from literate_ai.adapters.builders.python import BuildError
-from literate_ai.adapters.dependencies.hex_archive import verify_hex_archive
-from literate_ai.adapters.dependencies.mix_lock import MixLock
+from literate_ai.adapters.dependencies.hex_archive import (
+    verified_hex_contents,
+    verify_hex_archive,
+)
+from literate_ai.adapters.dependencies.mix_lock import (
+    MixLock,
+    select_package_build_manager,
+)
 from literate_ai.adapters.dependencies.types import DependencyObservationError
 from literate_ai.adapters.directory_artifacts import read_directory_export
 from literate_ai.application.standard_project_lifecycle import (
@@ -23,25 +34,47 @@ from literate_ai.contracts import (
 )
 from literate_ai.contracts.elixir_libraries import elixir_namespace
 from literate_ai.contracts.identity import canonical_json_bytes
-from literate_ai.contracts.mix_projects import MixProjectIntent
+from literate_ai.contracts.mix_projects import MIX_PROJECT_SCHEMA, MixProjectIntent
 from literate_ai.security import AuthorizationError, BuildAuthorization, BuildRequest
 
+MIX_BUILD_EVIDENCE_SCHEMAS = frozenset(
+    {MIX_BUILD_EVIDENCE_SCHEMA_V1, MIX_BUILD_EVIDENCE_SCHEMA_V2}
+)
 
-def mix_target_document(plan):
+
+def mix_target_document(plan, *, rebar3_toolchain_identity: str | None = None):
+    if rebar3_toolchain_identity is None:
+        return {
+            "schema": "literate-ai/standard-mix-target@1",
+            "component_revision": plan.component_revision.uri,
+            "build_system_resolver_identity": (
+                plan.request.build_system_resolver_identity.uri
+            ),
+            "hex_toolchain_identity": plan.request.build_system_toolchain_identity.uri,
+            "manifest": "source/mix-project.json",
+        }
     return {
-        "schema": "literate-ai/standard-mix-target@1",
+        "schema": "literate-ai/standard-mix-target@2",
         "component_revision": plan.component_revision.uri,
         "build_system_resolver_identity": (
             plan.request.build_system_resolver_identity.uri
         ),
         "hex_toolchain_identity": plan.request.build_system_toolchain_identity.uri,
+        "rebar3_toolchain_identity": rebar3_toolchain_identity,
         "manifest": "source/mix-project.json",
     }
 
 
-def is_mix_request(plan, request):
+def is_mix_request(plan, request, *, rebar3_toolchain_identity: str | None = None):
     """Recognize only the independently planned, exact Standard Mix target."""
-    return request.builder_id == canonical_identity(mix_target_document(plan)).uri
+    return (
+        request.builder_id
+        == canonical_identity(
+            mix_target_document(
+                plan, rebar3_toolchain_identity=rebar3_toolchain_identity
+            )
+        ).uri
+    )
 
 
 def verify_qualification_mix_build(
@@ -80,13 +113,32 @@ def verify_qualification_mix_build(
             "files",
             "standard_authority",
         }
-        if set(observation) not in (keys, keys | {"library_import_surface"}):
+        v2_keys = keys | {
+            "selected_managers",
+            "rebar3_toolchain_identity",
+            "otp_applications",
+        }
+        schema = observation.get("schema")
+        if schema == MIX_BUILD_EVIDENCE_SCHEMA_V1:
+            allowed_key_sets = (keys, keys | {"library_import_surface"})
+        elif schema == MIX_BUILD_EVIDENCE_SCHEMA_V2:
+            allowed_key_sets = (v2_keys, v2_keys | {"library_import_surface"})
+        else:
             mismatch()
         if (
-            observation["schema"] != "literate-ai/mix-build-evidence@1"
+            set(observation) not in allowed_key_sets
             or observation["builder_id"] != "builder:elixir-mix@1"
         ):
             mismatch()
+        rebar3_identity = (
+            observation["rebar3_toolchain_identity"]
+            if schema == MIX_BUILD_EVIDENCE_SCHEMA_V2
+            else None
+        )
+        if rebar3_identity is not None:
+            if not isinstance(rebar3_identity, str):
+                mismatch()
+            ContentIdentity.parse_uri(rebar3_identity)
         authority = observation["standard_authority"]
         if (
             set(authority)
@@ -118,7 +170,10 @@ def verify_qualification_mix_build(
             reader.read_json(ContentIdentity.parse_uri(current_grant.request_digest))
         )
         same(historical.to_dict(), current_request.to_dict())
-        same(mix_target_document(origin), mix_target_document(plan))
+        same(
+            mix_target_document(origin, rebar3_toolchain_identity=rebar3_identity),
+            mix_target_document(plan, rebar3_toolchain_identity=rebar3_identity),
+        )
         contract = current_commands.get(plan.component_revision)
         if (
             contract is None
@@ -137,7 +192,9 @@ def verify_qualification_mix_build(
             contract.library_import_surface.to_dict() if contract.is_library else None,
         )
         if (
-            not is_mix_request(plan, historical)
+            not is_mix_request(
+                plan, historical, rebar3_toolchain_identity=rebar3_identity
+            )
             or observation["request_identity"]
             != canonical_identity(historical.to_dict()).uri
             or observation["authorization_id"] != grant.authorization_id
@@ -234,6 +291,57 @@ def verify_qualification_mix_build(
             observation["acquired_archives"],
         )
         _require_metadata(observation["native_metadata"], lock)
+        if schema == MIX_BUILD_EVIDENCE_SCHEMA_V1:
+            if (
+                project.schema != MIX_PROJECT_SCHEMA
+                or project.extra_applications
+                or any(pkg.managers != ("mix",) for pkg in lock.packages)
+            ):
+                mismatch()
+        else:
+            expected_managers = []
+            uses_rebar3 = False
+            for package in lock.packages:
+                archive_bytes = payload[
+                    f".literate/mix/{package.name}-{package.version}.tar"
+                ]
+                archive_contents = verified_hex_contents(archive_bytes, package=package)
+                selected = select_package_build_manager(
+                    package,
+                    archive_files=archive_contents,
+                    admitted_managers=project.admitted_build_managers,
+                )
+                if selected == "rebar3":
+                    uses_rebar3 = True
+                expected_managers.append(
+                    {
+                        "package": package.name,
+                        "managers": list(package.managers),
+                        "selected": selected,
+                    }
+                )
+            same(observation["selected_managers"], expected_managers)
+            if uses_rebar3 and rebar3_identity is None:
+                mismatch()
+            if not uses_rebar3 and rebar3_identity is not None:
+                mismatch()
+            recorded_otp = observation["otp_applications"]
+            if project.extra_applications:
+                if not isinstance(recorded_otp, dict):
+                    mismatch()
+                closure = OtpApplicationClosure.from_dict(recorded_otp)
+                if (
+                    closure.declared != project.extra_applications
+                    or closure.elixir_toolchain_identity
+                    != plan.request.language_compiler_identity.uri
+                    or (
+                        {item.name for item in closure.applications}
+                        & {project.app, *(pkg.name for pkg in lock.packages)}
+                    )
+                ):
+                    mismatch()
+            elif recorded_otp is not None:
+                mismatch()
 
         def directory(prefix, pin, application=None):
             data = {
@@ -485,6 +593,7 @@ def verify_qualification_mix_build(
         expected += [
             "deps-get",
             "dependency-verification",
+            *(["otp-application-verification"] if project.extra_applications else []),
             "compile",
             "package",
             "retained-module-inventory",
