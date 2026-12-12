@@ -3301,6 +3301,9 @@ def _complete_standard_lifecycle_qualification(
         qualification_identity,
     )
     migration = getattr(verified_promotion, "standard_rebind_migration", None)
+    migrations = getattr(verified_promotion, "standard_rebind_migrations", ())
+    if not migrations and migration is not None:
+        migrations = (migration,)
     verified = VerifiedSourcePromotionEvidence(
         verified_promotion.promotion_input_audits,
         authority_projection=current_projection,
@@ -3316,10 +3319,11 @@ def _complete_standard_lifecycle_qualification(
             verified_promotion.inverse_evidence_custody_identity
         ),
         standard_rebind_migration=migration,
+        standard_rebind_migrations=migrations,
         static_intake_review=intake_review,
         static_intake_validation=intake_validation,
     )
-    if migration is not None:
+    if migrations:
         migration_root = project.root / "provenance" / "qualification-rebind"
         migration_root.mkdir(parents=True, exist_ok=True)
         if migration_root.is_symlink() or not migration_root.is_dir():
@@ -3327,20 +3331,21 @@ def _complete_standard_lifecycle_qualification(
                 "qualification.rebind_migration_path_unsafe",
                 "qualification rebind migration root must be a direct directory",
             )
-        migration_path = migration_root / f"{migration.identity.digest}.json"
-        migration_bytes = _json_text(migration.to_dict()).encode()
-        if migration_path.exists():
-            if (
-                migration_path.is_symlink()
-                or migration_path.read_bytes() != migration_bytes
-            ):
-                raise CliFailure(
-                    "qualification.rebind_migration_conflict",
-                    "qualification rebind migration identity is occupied by "
-                    "different bytes",
-                )
-        else:
-            _write_new_json(migration_path, migration.to_dict())
+        for item in migrations:
+            migration_path = migration_root / f"{item.identity.digest}.json"
+            migration_bytes = _json_text(item.to_dict()).encode()
+            if migration_path.exists():
+                if (
+                    migration_path.is_symlink()
+                    or migration_path.read_bytes() != migration_bytes
+                ):
+                    raise CliFailure(
+                        "qualification.rebind_migration_conflict",
+                        "qualification rebind migration identity is occupied by "
+                        "different bytes",
+                    )
+            else:
+                _write_new_json(migration_path, item.to_dict())
     qualification_root = project.root / "provenance" / "qualification"
     qualification_root.mkdir(parents=True, exist_ok=True)
     if qualification_root.is_symlink() or not qualification_root.is_dir():

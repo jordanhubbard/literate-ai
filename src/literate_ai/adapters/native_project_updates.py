@@ -9,15 +9,17 @@ import os
 import stat
 import tempfile
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from literate_ai._cache_lock import CacheLockError, exclusive_cache_lock
 from literate_ai._filesystem import ensure_safe_directory, stat_is_link_or_reparse
 from literate_ai.adapters.conversion_authority import (
     NATIVE_PROJECTS_FILE,
+    NATIVE_PROJECTS_SCHEMA,
     ConversionAuthorityError,
     _named_file_matches,
     _native_project_roots,
+    _require_no_child_publication,
     require_native_project_path,
 )
 from literate_ai.application.standard_lifecycle_rebind import (
@@ -41,11 +43,19 @@ from literate_ai.projects import (
     LoadedProject,
     ProjectConfigurationStore,
     ProjectError,
+    load_project,
     parse_project_configuration,
     serialize_project_configuration,
 )
 
 REGISTERED_REBIND_PLAN_SCHEMA = "literate-ai/registered-child-rebind-plan@1"
+REGISTERED_REGISTRY_REFRESH_PLAN_SCHEMA = (
+    "literate-ai/registered-child-registry-refresh-plan@1"
+)
+REGISTERED_REGISTRY_REFRESH_SCHEMA = "literate-ai/registered-child-registry-refresh@1"
+REGISTERED_REGISTRY_REFRESH_RECOVERY_SCHEMA = (
+    "literate-ai/registered-child-registry-refresh-recovery@1"
+)
 
 
 def _error(code: str, message: str) -> None:
@@ -447,5 +457,398 @@ def _apply_locked(
     if recovery is not None:
         result["recovery"] = recovery
     result.pop("identity", None)
+    result["identity"] = canonical_identity(result).uri
+    return result
+
+
+@dataclass(frozen=True)
+class _RegisteredRegistryRefresh:
+    parent: LoadedProject
+    child: Path
+    registry_path: Path
+    registry: bytes
+    proposed_registry: bytes
+    manifest: bytes
+    parent_manifest: bytes
+    child_path: str
+    child_project_id: str
+    recorded_definition_identity: str
+    observed_definition_identity: str
+    change_required: bool
+    plan_fields: dict[str, object]
+
+
+def _capture_registry_refresh(
+    parent_path: Path, child_path: Path
+) -> _RegisteredRegistryRefresh:
+    try:
+        return _capture_registry_refresh_unchecked(parent_path, child_path)
+    except StandardLifecycleRebindError:
+        raise
+    except (
+        ConversionAuthorityError,
+        ProjectError,
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        json.JSONDecodeError,
+    ) as exc:
+        raise StandardLifecycleRebindError(
+            "standard_rebind.registered_metadata_invalid",
+            "registered parent or child metadata is stale, unavailable or unsafe",
+        ) from exc
+
+
+def _capture_registry_refresh_unchecked(
+    parent_path: Path, child_path: Path
+) -> _RegisteredRegistryRefresh:
+    if parent_path.is_symlink():
+        _error("registered_metadata_invalid", "registered parent must not be a symlink")
+    parent_snapshot = ProjectConfigurationStore(parent_path).read()
+    parent = LoadedProject(parent_snapshot.root, parent_snapshot.definition)
+    _require_no_child_publication(parent.root)
+    registry_path = parent.context.framework_path(NATIVE_PROJECTS_FILE)
+    require_native_project_path(parent, registry_path)
+    if (
+        not registry_path.exists()
+        or registry_path.is_symlink()
+        or not registry_path.is_file()
+    ):
+        _error(
+            "registered_metadata_invalid",
+            "native project registry is missing, unsafe, or invalid",
+        )
+    registry_bytes = _read(registry_path)
+    parent_manifest = _read(ProjectConfigurationStore.manifest_path(parent.root))
+    if parent_manifest != parent_snapshot.content:
+        _error("registered_metadata_changed", "parent changed during observation")
+    registry_data = json.loads(registry_bytes)
+    if (
+        not isinstance(registry_data, dict)
+        or set(registry_data) != {"schema", "projects"}
+        or registry_data["schema"] != NATIVE_PROJECTS_SCHEMA
+        or not isinstance(registry_data["projects"], list)
+    ):
+        _error(
+            "registered_metadata_invalid",
+            "native project registry is missing, unsafe, or invalid",
+        )
+
+    absolute_child = child_path.absolute()
+    try:
+        relative = absolute_child.relative_to(parent_path.absolute())
+    except ValueError:
+        relative = absolute_child.relative_to(parent.root)
+    candidate_child = parent.root / relative
+    require_native_project_path(parent, candidate_child)
+    child_manifest_path = ProjectConfigurationStore.manifest_path(candidate_child)
+    require_native_project_path(parent, child_manifest_path)
+    child_snapshot = ProjectConfigurationStore.discover(candidate_child)
+    if child_snapshot is not None:
+        candidate_child = child_snapshot.root
+    require_native_project_path(parent, candidate_child)
+    child_project = load_project(candidate_child)
+    if child_project.root != candidate_child.resolve(strict=True):
+        _error("registered_metadata_invalid", "selected child path is unsafe")
+    child_manifest_path = ProjectConfigurationStore.manifest_path(child_project.root)
+    require_native_project_path(parent, child_manifest_path)
+    child_manifest = _read(child_manifest_path)
+    parsed_child = parse_project_configuration(child_manifest)
+    child_definition_value = json.loads(child_manifest)
+    observed_definition_identity = canonical_identity(child_definition_value).uri
+
+    expected_parent_posix = PurePosixPath(
+        parent.context.framework_path(".literate/native-projects")
+        .relative_to(parent.root)
+        .as_posix()
+    )
+    seen_paths: set[str] = set()
+    seen_ids: set[str] = set()
+    selected_entry: dict[str, str] | None = None
+    drifted_others: list[str] = []
+    for entry in registry_data["projects"]:
+        if not isinstance(entry, dict) or set(entry) != {
+            "path",
+            "project_id",
+            "project_definition_identity",
+        }:
+            _error(
+                "registered_metadata_invalid",
+                "native project registry contains an invalid entry",
+            )
+        entry_rel = entry["path"]
+        rel_posix = PurePosixPath(entry_rel) if isinstance(entry_rel, str) else None
+        if (
+            rel_posix is None
+            or entry_rel != rel_posix.as_posix()
+            or "\\" in entry_rel
+            or rel_posix.parent != expected_parent_posix
+            or rel_posix.name in {"", ".", ".."}
+            or entry_rel in seen_paths
+        ):
+            _error(
+                "registered_metadata_invalid",
+                "native project registry contains an unsafe child path",
+            )
+        entry_id = entry["project_id"]
+        if not isinstance(entry_id, str) or not entry_id or entry_id in seen_ids:
+            _error(
+                "registered_metadata_invalid",
+                "native project registry contains an invalid or duplicate project_id",
+            )
+        entry_root = parent.root.joinpath(*Path(entry_rel).parts)
+        require_native_project_path(parent, entry_root)
+        entry_project = load_project(entry_root)
+        if entry_project.root != entry_root.resolve(strict=True):
+            _error(
+                "registered_metadata_invalid",
+                "registered child root could not be resolved directly",
+            )
+        if entry_project.definition.project_id != entry_id:
+            _error(
+                "registered_metadata_invalid",
+                "registered child project_id does not match registry entry",
+            )
+        seen_paths.add(entry_rel)
+        seen_ids.add(entry_id)
+        if entry_project.root == child_project.root:
+            if parsed_child.project_id != entry_id:
+                _error(
+                    "registered_metadata_invalid",
+                    "selected child project_id changed",
+                )
+            selected_entry = entry
+        else:
+            other_manifest_path = ProjectConfigurationStore.manifest_path(
+                entry_project.root
+            )
+            require_native_project_path(parent, other_manifest_path)
+            other_manifest = _read(other_manifest_path)
+            other_identity = canonical_identity(json.loads(other_manifest)).uri
+            if other_identity != entry["project_definition_identity"]:
+                drifted_others.append(entry_rel)
+
+    if selected_entry is None:
+        _error(
+            "child_not_registered",
+            "selected child is not registered by this parent",
+        )
+    if drifted_others:
+        _error(
+            "other_child_drifted",
+            f"unrelated registered child drifted: {drifted_others[0]}",
+        )
+
+    recorded_definition_identity = selected_entry["project_definition_identity"]
+    change_required = recorded_definition_identity != observed_definition_identity
+    proposed_data = json.loads(registry_bytes)
+    for item in proposed_data["projects"]:
+        if item["path"] == selected_entry["path"]:
+            item["project_definition_identity"] = observed_definition_identity
+    proposed_registry = (
+        canonical_json_bytes(proposed_data) + b"\n"
+        if change_required
+        else registry_bytes
+    )
+
+    if (
+        _read(registry_path) != registry_bytes
+        or _read(child_manifest_path) != child_manifest
+        or _read(ProjectConfigurationStore.manifest_path(parent.root))
+        != parent_manifest
+    ):
+        _error(
+            "registered_metadata_changed", "parent or child changed during observation"
+        )
+
+    plan_fields: dict[str, object] = {
+        "schema": REGISTERED_REGISTRY_REFRESH_PLAN_SCHEMA,
+        "parent_project_id": parent.definition.project_id,
+        "parent_configuration_identity": _digest(parent_manifest),
+        "registry_identity": _digest(registry_bytes),
+        "child_path": selected_entry["path"],
+        "child_project_id": selected_entry["project_id"],
+        "child_configuration_identity": _digest(child_manifest),
+        "recorded_project_definition_identity": recorded_definition_identity,
+        "observed_project_definition_identity": observed_definition_identity,
+        "change_required": change_required,
+        "proposed_registry_identity": _digest(proposed_registry),
+    }
+    return _RegisteredRegistryRefresh(
+        parent=parent,
+        child=child_project.root,
+        registry_path=registry_path,
+        registry=registry_bytes,
+        proposed_registry=proposed_registry,
+        manifest=child_manifest,
+        parent_manifest=parent_manifest,
+        child_path=selected_entry["path"],
+        child_project_id=selected_entry["project_id"],
+        recorded_definition_identity=recorded_definition_identity,
+        observed_definition_identity=observed_definition_identity,
+        change_required=change_required,
+        plan_fields=plan_fields,
+    )
+
+
+def plan_registered_native_registry_refresh(
+    parent: Path,
+    child: Path,
+) -> dict[str, object]:
+    """Plan a reviewed refresh of one child's parent-registry identity."""
+
+    captured = _capture_registry_refresh(parent, child)
+    result = dict(captured.plan_fields)
+    result["identity"] = canonical_identity(result).uri
+    return result
+
+
+def _retain_registry_refresh_metadata(
+    captured: _RegisteredRegistryRefresh,
+    plan: dict[str, object],
+    updated_registry: bytes,
+) -> dict[str, str]:
+    document = {
+        "schema": REGISTERED_REGISTRY_REFRESH_RECOVERY_SCHEMA,
+        "plan": plan,
+        "before": {
+            "child_manifest_base64": base64.b64encode(captured.manifest).decode(
+                "ascii"
+            ),
+            "registry_base64": base64.b64encode(captured.registry).decode("ascii"),
+        },
+        "after": {
+            "child_manifest_base64": base64.b64encode(captured.manifest).decode(
+                "ascii"
+            ),
+            "registry_base64": base64.b64encode(updated_registry).decode("ascii"),
+        },
+    }
+    identity = canonical_identity(document).uri
+    updates_dir = captured.parent.context.framework_path(".literate/native-updates")
+    path = updates_dir / (str(plan["identity"])[7:23] + ".json")
+    require_native_project_path(captured.parent, path)
+    ensure_safe_directory(path.parent)
+    content = canonical_json_bytes(document) + b"\n"
+    descriptor, temporary = tempfile.mkstemp(prefix=".refresh.", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        require_native_project_path(captured.parent, path)
+        os.link(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return {
+        "path": path.relative_to(captured.parent.root).as_posix(),
+        "identity": identity,
+    }
+
+
+def apply_registered_native_registry_refresh(
+    parent: Path,
+    child: Path,
+    plan: dict[str, object],
+    *,
+    authorize_refresh: bool,
+) -> dict[str, object]:
+    """Atomically apply one reviewed parent-registry identity refresh."""
+
+    if authorize_refresh is not True:
+        _error("authorization_required", "apply requires --authorize-refresh")
+    expected_keys = {
+        "schema",
+        "parent_project_id",
+        "parent_configuration_identity",
+        "registry_identity",
+        "child_path",
+        "child_project_id",
+        "child_configuration_identity",
+        "recorded_project_definition_identity",
+        "observed_project_definition_identity",
+        "change_required",
+        "proposed_registry_identity",
+        "identity",
+    }
+    if (
+        not isinstance(plan, dict)
+        or set(plan) != expected_keys
+        or plan.get("schema") != REGISTERED_REGISTRY_REFRESH_PLAN_SCHEMA
+        or canonical_identity({k: v for k, v in plan.items() if k != "identity"}).uri
+        != plan.get("identity")
+    ):
+        _error("plan_invalid", "registered-child registry refresh plan is invalid")
+
+    initial = _capture_registry_refresh(parent, child)
+    try:
+        with exclusive_cache_lock(initial.registry_path.with_suffix(".lock")):
+            captured = _capture_registry_refresh(parent, child)
+            if captured.plan_fields != {
+                k: v for k, v in plan.items() if k != "identity"
+            }:
+                _error(
+                    "registered_metadata_changed",
+                    "reviewed parent, registry, or child changed",
+                )
+            return _apply_registry_refresh_locked(captured, plan)
+    except CacheLockError as exc:
+        raise StandardLifecycleRebindError(
+            "standard_rebind.registry_locked",
+            "native registry is already being updated",
+        ) from exc
+
+
+def _apply_registry_refresh_locked(
+    captured: _RegisteredRegistryRefresh,
+    plan: dict[str, object],
+) -> dict[str, object]:
+    parent = captured.parent
+    registry_path = captured.registry_path
+    updated_registry = captured.proposed_registry
+    recovery: dict[str, str] | None = None
+    try:
+        if captured.change_required:
+            _replace_metadata(
+                parent, registry_path, captured.registry, updated_registry
+            )
+            _native_project_roots(parent)
+            recovery = _retain_registry_refresh_metadata(
+                captured, plan, updated_registry
+            )
+        else:
+            _native_project_roots(parent)
+    except BaseException:
+        try:
+            current_registry = _read(registry_path)
+            if current_registry != captured.registry:
+                _replace_metadata(
+                    parent, registry_path, updated_registry, captured.registry
+                )
+        except (OSError, ValueError, ConversionAuthorityError, ProjectError) as exc:
+            raise StandardLifecycleRebindError(
+                "standard_rebind.registered_rollback_failed",
+                "registered-child registry refresh failed; concurrent metadata "
+                "blocked rollback",
+            ) from exc
+        raise
+    result: dict[str, object] = {
+        "schema": REGISTERED_REGISTRY_REFRESH_SCHEMA,
+        "plan_identity": plan["identity"],
+        "changed": captured.change_required,
+        "child_path": captured.child_path,
+        "child_project_id": captured.child_project_id,
+        "previous_project_definition_identity": captured.recorded_definition_identity,
+        "project_definition_identity": captured.observed_definition_identity,
+        "registration": {
+            "previous_registry_identity": _digest(captured.registry),
+            "registry_identity": _digest(updated_registry),
+            "child_path": captured.child_path,
+        },
+    }
+    if recovery is not None:
+        result["recovery"] = recovery
     result["identity"] = canonical_identity(result).uri
     return result

@@ -20,7 +20,7 @@ import shutil
 import stat
 import tempfile
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from enum import StrEnum
@@ -279,16 +279,30 @@ class GenerationInputAudit:
         project_root: Path,
         *,
         standard_rebind_migration: QualificationStandardRebindMigration | None = None,
+        standard_rebind_migrations: tuple[
+            QualificationStandardRebindMigration, ...
+        ] = (),
     ) -> None:
         """Resolve every audited target and require the exact recorded bytes."""
 
+        chain = standard_rebind_migrations
+        if not chain and standard_rebind_migration is not None:
+            chain = (standard_rebind_migration,)
+        elif (
+            chain
+            and standard_rebind_migration is not None
+            and chain[-1] != standard_rebind_migration
+        ):
+            raise SourcePromotionError(
+                "promotion.rebind_migration_ambiguous",
+                "conflicting single and chained rebind migration arguments",
+            )
         root = _require_direct_directory(Path(project_root), label="promoted project")
         for entry in self.entries:
-            migration_target = (
-                entry.target_path
-                in {"literate.project.json", "litai/literate.project.json"}
-                and standard_rebind_migration is not None
-            )
+            migration_target = entry.target_path in {
+                "literate.project.json",
+                "litai/literate.project.json",
+            } and bool(chain)
             content = _read_regular_file(
                 root,
                 _portable_path(entry.target_path, label="audit target path"),
@@ -297,7 +311,8 @@ class GenerationInputAudit:
                 ),
             )
             if migration_target:
-                standard_rebind_migration.verify(
+                verify_rebind_migration_chain(
+                    chain,
                     audit=self,
                     entry=entry,
                     current_content=content,
@@ -359,6 +374,7 @@ class QualificationStandardRebindMigration:
     generation_input_audit_identity: str
     prior_project_configuration_base64: str
     current_project_configuration_identity: str
+    previous_migration_identity: str | None = None
 
     SCHEMA: ClassVar[str] = QUALIFICATION_REBIND_MIGRATION_SCHEMA
 
@@ -383,6 +399,11 @@ class QualificationStandardRebindMigration:
             ),
         ):
             _content_identity(value, label)
+        if self.previous_migration_identity is not None:
+            _content_identity(
+                self.previous_migration_identity,
+                "previous rebind migration identity",
+            )
         self.prior_project_configuration_bytes()
 
     @property
@@ -422,6 +443,12 @@ class QualificationStandardRebindMigration:
         entry: GenerationInputAuditEntry,
         current_content: bytes,
     ) -> None:
+        if self.previous_migration_identity is not None:
+            raise SourcePromotionError(
+                "promotion.rebind_migration_mismatch",
+                "chained qualification rebind migration requires full chain "
+                "verification",
+            )
         if self.generation_input_audit_identity != audit.identity:
             raise SourcePromotionError(
                 "promotion.rebind_migration_mismatch",
@@ -444,92 +471,10 @@ class QualificationStandardRebindMigration:
                 "promotion.rebind_migration_mismatch",
                 "current project configuration changed after migration review",
             )
-        try:
-            prior = json.loads(prior_content)
-            current = json.loads(current_content)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise SourcePromotionError(
-                "promotion.rebind_migration_invalid",
-                "qualification rebind migration project configuration is invalid JSON",
-            ) from exc
-        if not isinstance(prior, dict) or not isinstance(current, dict):
-            raise SourcePromotionError(
-                "promotion.rebind_migration_invalid",
-                "qualification rebind migration requires project objects",
-            )
-        prior_driver = prior.get("lifecycle_driver")
-        current_driver = current.get("lifecycle_driver")
-        prior_receipt = prior.get("test_receipt_policy")
-        current_receipt = current.get("test_receipt_policy")
-        try:
-            prior_binding = StandardProjectLifecycleDriver.from_dict(
-                prior_driver, path="migration.prior.lifecycle_driver"
-            )
-            current_binding = StandardProjectLifecycleDriver.from_dict(
-                current_driver, path="migration.current.lifecycle_driver"
-            )
-        except (TypeError, ValueError) as exc:
-            raise SourcePromotionError(
-                "promotion.rebind_migration_invalid",
-                "qualification migration requires Standard lifecycle bindings",
-            ) from exc
-        if prior_binding.policy_identity != current_binding.policy_identity:
-            raise SourcePromotionError(
-                "promotion.rebind_migration_policy_changed",
-                "qualification migration cannot change Standard policy authority",
-            )
-        if (
-            prior_binding.framework_distribution_identity
-            == current_binding.framework_distribution_identity
-        ):
-            raise SourcePromotionError(
-                "promotion.rebind_migration_unnecessary",
-                "qualification migration requires a Standard distribution change",
-            )
-        if not isinstance(prior_receipt, dict) or not isinstance(current_receipt, dict):
-            raise SourcePromotionError(
-                "promotion.rebind_migration_invalid",
-                "qualification migration requires test receipt policies",
-            )
-        try:
-            prior_runner = ContentIdentity.from_dict(
-                prior_receipt.get("runner_identity"),
-                path="migration.prior.test_receipt_policy.runner_identity",
-            )
-            current_runner = ContentIdentity.from_dict(
-                current_receipt.get("runner_identity"),
-                path="migration.current.test_receipt_policy.runner_identity",
-            )
-        except (TypeError, ValueError) as exc:
-            raise SourcePromotionError(
-                "promotion.rebind_migration_invalid",
-                "qualification migration receipt runner is invalid",
-            ) from exc
-        if prior_runner != prior_binding.identity:
-            raise SourcePromotionError(
-                "promotion.rebind_migration_invalid",
-                "prior receipt runner does not bind the prior Standard driver",
-            )
-        if current_runner != current_binding.identity:
-            raise SourcePromotionError(
-                "promotion.rebind_migration_invalid",
-                "current receipt runner does not bind the current Standard driver",
-            )
-        normalized_prior = copy.deepcopy(prior)
-        normalized_current = copy.deepcopy(current)
-        normalized_prior["lifecycle_driver"] = normalized_current["lifecycle_driver"]
-        normalized_prior_receipt = normalized_prior["test_receipt_policy"]
-        normalized_prior_receipt["runner_identity"] = normalized_current[
-            "test_receipt_policy"
-        ]["runner_identity"]
-        if normalized_prior != normalized_current:
-            raise SourcePromotionError(
-                "promotion.rebind_migration_scope_exceeded",
-                "project configuration changed beyond a Standard binding rebind",
-            )
+        _verify_standard_binding_transition(prior_content, current_content)
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        result: dict[str, object] = {
             "schema": self.SCHEMA,
             "component_coordinate": self.component_coordinate,
             "prior_qualified_projection_identity": (
@@ -543,23 +488,41 @@ class QualificationStandardRebindMigration:
                 self.current_project_configuration_identity
             ),
         }
+        if self.previous_migration_identity is not None:
+            result["previous_migration_identity"] = self.previous_migration_identity
+        return result
 
     @classmethod
     def from_dict(
         cls, value: Mapping[str, Any]
     ) -> QualificationStandardRebindMigration:
+        base_fields = {
+            "schema",
+            "component_coordinate",
+            "prior_qualified_projection_identity",
+            "generation_input_audit_identity",
+            "prior_project_configuration_base64",
+            "current_project_configuration_identity",
+        }
+        allowed_fields = (
+            base_fields | {"previous_migration_identity"}
+            if isinstance(value, Mapping) and "previous_migration_identity" in value
+            else base_fields
+        )
         data = _exact_mapping(
             value,
             path="QualificationStandardRebindMigration",
-            fields={
-                "schema",
-                "component_coordinate",
-                "prior_qualified_projection_identity",
-                "generation_input_audit_identity",
-                "prior_project_configuration_base64",
-                "current_project_configuration_identity",
-            },
+            fields=allowed_fields,
             schema=cls.SCHEMA,
+        )
+        previous = (
+            _string(
+                data["previous_migration_identity"],
+                "QualificationStandardRebindMigration",
+                "previous_migration_identity",
+            )
+            if "previous_migration_identity" in data
+            else None
         )
         return cls(
             component_coordinate=_string(
@@ -587,7 +550,230 @@ class QualificationStandardRebindMigration:
                 "QualificationStandardRebindMigration",
                 "current_project_configuration_identity",
             ),
+            previous_migration_identity=previous,
         )
+
+
+def _verify_standard_binding_transition(
+    prior_content: bytes, current_content: bytes
+) -> None:
+    try:
+        prior = json.loads(prior_content)
+        current = json.loads(current_content)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SourcePromotionError(
+            "promotion.rebind_migration_invalid",
+            "qualification rebind migration project configuration is invalid JSON",
+        ) from exc
+    if not isinstance(prior, dict) or not isinstance(current, dict):
+        raise SourcePromotionError(
+            "promotion.rebind_migration_invalid",
+            "qualification rebind migration requires project objects",
+        )
+    prior_driver = prior.get("lifecycle_driver")
+    current_driver = current.get("lifecycle_driver")
+    prior_receipt = prior.get("test_receipt_policy")
+    current_receipt = current.get("test_receipt_policy")
+    try:
+        prior_binding = StandardProjectLifecycleDriver.from_dict(
+            prior_driver, path="migration.prior.lifecycle_driver"
+        )
+        current_binding = StandardProjectLifecycleDriver.from_dict(
+            current_driver, path="migration.current.lifecycle_driver"
+        )
+    except (TypeError, ValueError) as exc:
+        raise SourcePromotionError(
+            "promotion.rebind_migration_invalid",
+            "qualification migration requires Standard lifecycle bindings",
+        ) from exc
+    if prior_binding.policy_identity != current_binding.policy_identity:
+        raise SourcePromotionError(
+            "promotion.rebind_migration_policy_changed",
+            "qualification migration cannot change Standard policy authority",
+        )
+    if (
+        prior_binding.framework_distribution_identity
+        == current_binding.framework_distribution_identity
+    ):
+        raise SourcePromotionError(
+            "promotion.rebind_migration_unnecessary",
+            "qualification migration requires a Standard distribution change",
+        )
+    if not isinstance(prior_receipt, dict) or not isinstance(current_receipt, dict):
+        raise SourcePromotionError(
+            "promotion.rebind_migration_invalid",
+            "qualification migration requires test receipt policies",
+        )
+    try:
+        prior_runner = ContentIdentity.from_dict(
+            prior_receipt.get("runner_identity"),
+            path="migration.prior.test_receipt_policy.runner_identity",
+        )
+        current_runner = ContentIdentity.from_dict(
+            current_receipt.get("runner_identity"),
+            path="migration.current.test_receipt_policy.runner_identity",
+        )
+    except (TypeError, ValueError) as exc:
+        raise SourcePromotionError(
+            "promotion.rebind_migration_invalid",
+            "qualification migration receipt runner is invalid",
+        ) from exc
+    if prior_runner != prior_binding.identity:
+        raise SourcePromotionError(
+            "promotion.rebind_migration_invalid",
+            "prior receipt runner does not bind the prior Standard driver",
+        )
+    if current_runner != current_binding.identity:
+        raise SourcePromotionError(
+            "promotion.rebind_migration_invalid",
+            "current receipt runner does not bind the current Standard driver",
+        )
+    normalized_prior = copy.deepcopy(prior)
+    normalized_current = copy.deepcopy(current)
+    normalized_prior["lifecycle_driver"] = normalized_current["lifecycle_driver"]
+    normalized_prior_receipt = normalized_prior["test_receipt_policy"]
+    normalized_prior_receipt["runner_identity"] = normalized_current[
+        "test_receipt_policy"
+    ]["runner_identity"]
+    if normalized_prior != normalized_current:
+        raise SourcePromotionError(
+            "promotion.rebind_migration_scope_exceeded",
+            "project configuration changed beyond a Standard binding rebind",
+        )
+
+
+def order_rebind_migration_chain(
+    migrations: Sequence[QualificationStandardRebindMigration],
+) -> tuple[QualificationStandardRebindMigration, ...]:
+    """Order one linear Standard-rebind migration chain from root A->B to head."""
+
+    if not migrations:
+        return ()
+    by_id: dict[str, QualificationStandardRebindMigration] = {}
+    for item in migrations:
+        if not isinstance(item, QualificationStandardRebindMigration):
+            raise SourcePromotionError(
+                "promotion.rebind_migration_invalid",
+                "qualification rebind migration must be typed evidence",
+            )
+        uri = item.identity.uri
+        if uri in by_id:
+            raise SourcePromotionError(
+                "promotion.rebind_migration_ambiguous",
+                "duplicate qualification rebind migration identity in chain",
+            )
+        by_id[uri] = item
+    roots = [item for item in migrations if item.previous_migration_identity is None]
+    if len(roots) > 1:
+        raise SourcePromotionError(
+            "promotion.rebind_migration_ambiguous",
+            "authority names more than one root qualification rebind migration",
+        )
+    if not roots:
+        raise SourcePromotionError(
+            "promotion.rebind_migration_mismatch",
+            "qualification rebind migration chain has no root migration",
+        )
+    children: dict[str, list[QualificationStandardRebindMigration]] = {}
+    for item in migrations:
+        if item.previous_migration_identity is not None:
+            if item.previous_migration_identity not in by_id:
+                raise SourcePromotionError(
+                    "promotion.rebind_migration_mismatch",
+                    "qualification rebind migration references a missing prior link",
+                )
+            children.setdefault(item.previous_migration_identity, []).append(item)
+    for followers in children.values():
+        if len(followers) > 1:
+            raise SourcePromotionError(
+                "promotion.rebind_migration_ambiguous",
+                "qualification rebind migration chain branches ambiguously",
+            )
+    ordered: list[QualificationStandardRebindMigration] = []
+    seen_projections: set[str] = set()
+    current: QualificationStandardRebindMigration | None = roots[0]
+    root_coordinate = roots[0].component_coordinate
+    root_audit = roots[0].generation_input_audit_identity
+    while current is not None:
+        if (
+            current.component_coordinate != root_coordinate
+            or current.generation_input_audit_identity != root_audit
+        ):
+            raise SourcePromotionError(
+                "promotion.rebind_migration_mismatch",
+                "qualification rebind migration chain mixes Components or audits",
+            )
+        if current.prior_qualified_projection_identity in seen_projections:
+            raise SourcePromotionError(
+                "promotion.rebind_migration_ambiguous",
+                "qualification rebind migration chain reuses a prior projection",
+            )
+        seen_projections.add(current.prior_qualified_projection_identity)
+        ordered.append(current)
+        next_items = children.get(current.identity.uri, ())
+        current = next_items[0] if next_items else None
+    if len(ordered) != len(migrations):
+        raise SourcePromotionError(
+            "promotion.rebind_migration_mismatch",
+            "qualification rebind migration chain is disconnected or cyclic",
+        )
+    return tuple(ordered)
+
+
+def verify_rebind_migration_chain(
+    migrations: Sequence[QualificationStandardRebindMigration],
+    *,
+    audit: GenerationInputAudit,
+    entry: GenerationInputAuditEntry,
+    current_content: bytes,
+) -> tuple[QualificationStandardRebindMigration, ...]:
+    """Verify every hop of an ordered A->B->...->C Standard-rebind chain."""
+
+    chain = order_rebind_migration_chain(migrations)
+    if not chain:
+        raise SourcePromotionError(
+            "promotion.rebind_migration_invalid",
+            "qualification rebind migration chain must not be empty",
+        )
+    if chain[0].generation_input_audit_identity != audit.identity:
+        raise SourcePromotionError(
+            "promotion.rebind_migration_mismatch",
+            "qualification rebind migration names a different promotion audit",
+        )
+    first_prior = chain[0].prior_project_configuration_bytes()
+    if (
+        len(first_prior) != entry.byte_count
+        or _bytes_identity(first_prior) != entry.content_identity
+    ):
+        raise SourcePromotionError(
+            "promotion.rebind_migration_mismatch",
+            "prior project configuration does not match the promotion audit",
+        )
+    for index, link in enumerate(chain):
+        prior_content = link.prior_project_configuration_bytes()
+        if index + 1 < len(chain):
+            next_content = chain[index + 1].prior_project_configuration_bytes()
+            if (
+                _bytes_identity(next_content)
+                != link.current_project_configuration_identity
+            ):
+                raise SourcePromotionError(
+                    "promotion.rebind_migration_mismatch",
+                    "qualification rebind migration chain skipped or substituted "
+                    "an intermediate project configuration",
+                )
+        else:
+            next_content = current_content
+            if (
+                _bytes_identity(next_content)
+                != link.current_project_configuration_identity
+            ):
+                raise SourcePromotionError(
+                    "promotion.rebind_migration_mismatch",
+                    "current project configuration changed after migration review",
+                )
+        _verify_standard_binding_transition(prior_content, next_content)
+    return chain
 
 
 @dataclass(frozen=True, slots=True)
@@ -742,6 +928,7 @@ class VerifiedSourcePromotionEvidence:
     inverse_evidence_custody: Mapping[str, Any] | None = None
     inverse_evidence_custody_identity: ContentIdentity | None = None
     standard_rebind_migration: QualificationStandardRebindMigration | None = None
+    standard_rebind_migrations: tuple[QualificationStandardRebindMigration, ...] = ()
     authored_asset_bindings: tuple[ReviewedSourceAssetBinding, ...] = dataclass_field(
         default=(), metadata={"omit_empty": True}
     )
@@ -882,49 +1069,75 @@ class VerifiedSourcePromotionEvidence:
                 "promotion.authoring_provenance_invalid",
                 "promotion authoring provenance must be typed",
             )
-        if self.standard_rebind_migration is not None:
-            if not isinstance(
-                self.standard_rebind_migration,
-                QualificationStandardRebindMigration,
-            ):
-                raise SourcePromotionError(
-                    "promotion.rebind_migration_invalid",
-                    "qualification rebind migration must be typed evidence",
+        if (
+            self.standard_rebind_migrations
+            or self.standard_rebind_migration is not None
+        ):
+            if self.standard_rebind_migrations:
+                ordered_migrations = order_rebind_migration_chain(
+                    self.standard_rebind_migrations
                 )
+                if (
+                    self.standard_rebind_migration is not None
+                    and self.standard_rebind_migration != ordered_migrations[-1]
+                ):
+                    raise SourcePromotionError(
+                        "promotion.rebind_migration_ambiguous",
+                        "standard_rebind_migration must match the head of "
+                        "standard_rebind_migrations",
+                    )
+            else:
+                assert self.standard_rebind_migration is not None
+                if not isinstance(
+                    self.standard_rebind_migration,
+                    QualificationStandardRebindMigration,
+                ):
+                    raise SourcePromotionError(
+                        "promotion.rebind_migration_invalid",
+                        "qualification rebind migration must be typed evidence",
+                    )
+                ordered_migrations = (self.standard_rebind_migration,)
             projection = self.authority_projection
-            if projection is None or (
-                self.standard_rebind_migration.component_coordinate
-                != projection.component_coordinate
+            if projection is None or any(
+                item.component_coordinate != projection.component_coordinate
+                for item in ordered_migrations
             ):
                 raise SourcePromotionError(
                     "promotion.rebind_migration_mismatch",
                     "qualification rebind migration names a different Component",
                 )
+            for historical in ordered_migrations[:-1]:
+                if historical.identity not in projection.evidence_identities:
+                    raise SourcePromotionError(
+                        "promotion.rebind_migration_mismatch",
+                        "historical qualification rebind migration is missing from "
+                        "current authority",
+                    )
+            head = ordered_migrations[-1]
             if (
-                projection.identity.uri
-                != self.standard_rebind_migration.prior_qualified_projection_identity
-                and self.standard_rebind_migration.identity
-                not in projection.evidence_identities
+                projection.identity.uri != head.prior_qualified_projection_identity
+                and head.identity not in projection.evidence_identities
             ):
                 raise SourcePromotionError(
                     "promotion.rebind_migration_mismatch",
                     "qualification rebind migration is not bound to current authority",
                 )
-            matching_audits = tuple(
-                audit
-                for audit in self.promotion_input_audits
-                if audit.identity
-                == self.generation_closure.promotion_input_audit_identity.uri
-            )
-            if len(matching_audits) != 1 or (
-                matching_audits[0].materialized_tree_identity
-                != self.generation_closure.promotion_tree_identity.uri
-            ):
-                raise SourcePromotionError(
-                    "promotion.lifecycle_evidence_drift",
-                    "generation closure does not bind its exact promotion "
-                    "audit and tree",
+            if self.generation_closure is not None:
+                matching_audits = tuple(
+                    audit
+                    for audit in self.promotion_input_audits
+                    if audit.identity
+                    == self.generation_closure.promotion_input_audit_identity.uri
                 )
+                if len(matching_audits) != 1 or (
+                    matching_audits[0].materialized_tree_identity
+                    != self.generation_closure.promotion_tree_identity.uri
+                ):
+                    raise SourcePromotionError(
+                        "promotion.lifecycle_evidence_drift",
+                        "generation closure does not bind its exact promotion "
+                        "audit and tree",
+                    )
 
     @property
     def qualification_evidence_identities(self) -> tuple[ContentIdentity, ...]:
@@ -935,12 +1148,19 @@ class VerifiedSourcePromotionEvidence:
         if self.generation_closure is not None:
             qualification = self.generation_closure.qualification_evidence_identity
             identities[qualification.uri] = qualification
+        migration_identities = (
+            tuple(item.identity for item in self.standard_rebind_migrations)
+            if self.standard_rebind_migrations
+            else (
+                ()
+                if self.standard_rebind_migration is None
+                else (self.standard_rebind_migration.identity,)
+            )
+        )
         for identity in (
             self.translation_identity,
             self.inverse_evidence_custody_identity,
-            None
-            if self.standard_rebind_migration is None
-            else self.standard_rebind_migration.identity,
+            *migration_identities,
             None
             if self.static_intake_validation is None
             else ContentIdentity.parse_uri(self.static_intake_validation.identity),
@@ -2075,14 +2295,15 @@ def verify_source_promotion_evidence(
                 "qualification rebind migration does not match its identity",
             )
         persisted_migrations.append(migration)
-    if len(persisted_migrations) > 1:
-        raise SourcePromotionError(
-            "promotion.rebind_migration_ambiguous",
-            "authority names more than one qualification rebind migration",
-        )
-    standard_rebind_migration = (
-        persisted_migrations[0] if persisted_migrations else None
+    persisted_chain = (
+        order_rebind_migration_chain(persisted_migrations)
+        if persisted_migrations
+        else ()
     )
+    standard_rebind_migrations: tuple[QualificationStandardRebindMigration, ...] = (
+        persisted_chain
+    )
+    standard_rebind_migration = persisted_chain[-1] if persisted_chain else None
     parsed_audits: dict[str, GenerationInputAudit] = {}
     canonical_references: list[dict[str, str]] = []
     for index, reference in enumerate(references):
@@ -2122,7 +2343,7 @@ def verify_source_promotion_evidence(
                 "promotion.evidence_mismatch",
                 "generation input audit does not match its content identity",
             )
-        audit_migration = standard_rebind_migration
+        audit_chain = standard_rebind_migrations
         manifest_target = next(
             (
                 entry.target_path
@@ -2133,31 +2354,53 @@ def verify_source_promotion_evidence(
             None,
         )
         if prior_project_configuration is not None and manifest_target is not None:
-            if audit_migration is not None:
-                raise SourcePromotionError(
-                    "promotion.rebind_migration_ambiguous",
-                    "caller and authority both supplied rebind migration evidence",
-                )
             current_configuration = _read_regular_file(
                 Path(project_root),
                 PurePosixPath(manifest_target),
                 max_bytes=1024 * 1024,
             )
-            audit_migration = QualificationStandardRebindMigration(
-                component_coordinate=projection.component_coordinate,
-                prior_qualified_projection_identity=projection.identity.uri,
-                generation_input_audit_identity=audit.identity,
-                prior_project_configuration_base64=base64.b64encode(
-                    prior_project_configuration
-                ).decode("ascii"),
-                current_project_configuration_identity=_bytes_identity(
-                    current_configuration
-                ),
-            )
-            standard_rebind_migration = audit_migration
+            current_id = _bytes_identity(current_configuration)
+            prior_id = _bytes_identity(prior_project_configuration)
+            if audit_chain:
+                head = audit_chain[-1]
+                if current_id == head.current_project_configuration_identity:
+                    raise SourcePromotionError(
+                        "promotion.rebind_migration_ambiguous",
+                        "caller and authority both supplied rebind migration evidence",
+                    )
+                if prior_id != head.current_project_configuration_identity:
+                    raise SourcePromotionError(
+                        "promotion.rebind_migration_mismatch",
+                        "prior project configuration does not continue the retained "
+                        "rebind migration chain",
+                    )
+                next_migration = QualificationStandardRebindMigration(
+                    component_coordinate=projection.component_coordinate,
+                    prior_qualified_projection_identity=projection.identity.uri,
+                    generation_input_audit_identity=audit.identity,
+                    prior_project_configuration_base64=base64.b64encode(
+                        prior_project_configuration
+                    ).decode("ascii"),
+                    current_project_configuration_identity=current_id,
+                    previous_migration_identity=head.identity.uri,
+                )
+                audit_chain = (*audit_chain, next_migration)
+            else:
+                next_migration = QualificationStandardRebindMigration(
+                    component_coordinate=projection.component_coordinate,
+                    prior_qualified_projection_identity=projection.identity.uri,
+                    generation_input_audit_identity=audit.identity,
+                    prior_project_configuration_base64=base64.b64encode(
+                        prior_project_configuration
+                    ).decode("ascii"),
+                    current_project_configuration_identity=current_id,
+                )
+                audit_chain = (next_migration,)
+            standard_rebind_migrations = audit_chain
+            standard_rebind_migration = audit_chain[-1]
         audit.verify(
             Path(project_root),
-            standard_rebind_migration=audit_migration,
+            standard_rebind_migrations=audit_chain,
         )
         parsed_audits[identity.uri] = audit
         canonical_references.append(reference)
@@ -2236,6 +2479,7 @@ def verify_source_promotion_evidence(
             inverse_evidence_custody=inverse_evidence_custody,
             inverse_evidence_custody_identity=inverse_evidence_custody_identity,
             standard_rebind_migration=standard_rebind_migration,
+            standard_rebind_migrations=standard_rebind_migrations,
             authored_asset_bindings=asset_bindings,
             authoring_provenance=authoring_provenance,
             static_intake_review=intake_review,
@@ -2349,6 +2593,7 @@ def verify_source_promotion_evidence(
         inverse_evidence_custody=inverse_evidence_custody,
         inverse_evidence_custody_identity=inverse_evidence_custody_identity,
         standard_rebind_migration=standard_rebind_migration,
+        standard_rebind_migrations=standard_rebind_migrations,
         authored_asset_bindings=asset_bindings,
         authoring_provenance=authoring_provenance,
         static_intake_review=intake_review,
@@ -2366,6 +2611,8 @@ __all__ = [
     "GenerationInputAudit",
     "GenerationInputAuditEntry",
     "generation_input_subset_identity",
+    "order_rebind_migration_chain",
+    "verify_rebind_migration_chain",
     "PromotionInputKind",
     "SourcePromotionError",
     "SourcePromotionInput",

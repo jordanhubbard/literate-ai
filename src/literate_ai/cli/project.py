@@ -146,10 +146,12 @@ PROJECT_INITIALIZATION_SCHEMA = "literate-ai/project-initialization@6"
 
 
 def project_lifecycle_from_args(args) -> dict[str, Any]:
-    """Plan or apply a reviewed Standard first binding or distribution rebind."""
+    """Plan or apply a reviewed Standard binding or parent-registry refresh."""
 
     from literate_ai.adapters.native_project_updates import (
+        apply_registered_native_registry_refresh,
         apply_registered_standard_rebind,
+        plan_registered_native_registry_refresh,
         plan_registered_standard_rebind,
         registered_parent_for_child,
     )
@@ -160,6 +162,101 @@ def project_lifecycle_from_args(args) -> dict[str, Any]:
     )
 
     try:
+        subcommand = getattr(args, "project_lifecycle_command", "rebind-standard")
+        if subcommand == "refresh-native-registry":
+            parent = getattr(args, "registered_parent", None)
+            if not parent:
+                raise CliFailure(
+                    "standard_rebind.registered_parent_required",
+                    "refresh-native-registry requires --registered-parent PROJECT",
+                )
+            if args.apply:
+                if args.output is not None:
+                    raise CliFailure(
+                        "standard_rebind.output_unexpected",
+                        "--output is accepted only while planning",
+                    )
+                if args.plan is None:
+                    raise CliFailure(
+                        "standard_rebind.plan_required",
+                        "--apply requires the reviewed registry refresh plan path",
+                    )
+                plan_path = Path(args.plan)
+                if plan_path.is_symlink() or not plan_path.is_file():
+                    raise CliFailure(
+                        "standard_rebind.plan_unavailable",
+                        "reviewed registry refresh plan is unavailable or unsafe",
+                    )
+                try:
+                    raw = plan_path.read_bytes()
+                    if not raw or len(raw) > 1024 * 1024:
+                        raise ValueError
+                    plan = json.loads(raw)
+                except (
+                    OSError,
+                    UnicodeError,
+                    json.JSONDecodeError,
+                    ValueError,
+                ) as exc:
+                    raise CliFailure(
+                        "standard_rebind.plan_invalid",
+                        "reviewed registry refresh plan is invalid",
+                    ) from exc
+                if not isinstance(plan, dict):
+                    raise CliFailure(
+                        "standard_rebind.plan_invalid",
+                        "reviewed registry refresh plan must be a JSON object",
+                    )
+                return apply_registered_native_registry_refresh(
+                    Path(parent),
+                    Path(args.project),
+                    plan,
+                    authorize_refresh=bool(getattr(args, "authorize_refresh", False)),
+                )
+            if args.plan is not None:
+                raise CliFailure(
+                    "standard_rebind.plan_unexpected",
+                    "a plan path is accepted only with --apply",
+                )
+            if getattr(args, "authorize_refresh", False):
+                raise CliFailure(
+                    "standard_rebind.authorization_unexpected",
+                    "--authorize-refresh is accepted only with --apply",
+                )
+            result = plan_registered_native_registry_refresh(
+                Path(parent),
+                Path(args.project),
+            )
+            if args.output is not None:
+                output = Path(args.output)
+                try:
+                    output_parent = output.parent.resolve(strict=True)
+                    if (
+                        output.exists()
+                        or output.is_symlink()
+                        or not output_parent.is_dir()
+                    ):
+                        raise OSError
+                    descriptor = os.open(
+                        output_parent / output.name,
+                        os.O_WRONLY
+                        | os.O_CREAT
+                        | os.O_EXCL
+                        | getattr(os, "O_BINARY", 0),
+                        0o600,
+                    )
+                    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                        json.dump(result, stream, indent=2)
+                        stream.write("\n")
+                except OSError as exc:
+                    raise CliFailure(
+                        "standard_rebind.output_unavailable",
+                        "registry refresh plan output must be a new file in an "
+                        "existing directory",
+                    ) from exc
+                result["output"] = str(output_parent / output.name)
+            return result
+
         parent = getattr(args, "registered_parent", None)
         if parent is None and registered_parent_for_child(Path(args.project)):
             raise CliFailure(
