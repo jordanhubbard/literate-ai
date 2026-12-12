@@ -413,7 +413,48 @@ _NATIVE_CLI_ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,126}")
 _NATIVE_CLI_SECRET_NAME = re.compile(
     r"(?:secret|token|password|credential|private[_-]?key|api[_-]?key)", re.I
 )
+_NATIVE_CLI_FORBIDDEN_ENV_NAMES = frozenset(
+    {
+        "BASH_ENV",
+        "COMSPEC",
+        "ENV",
+        "GCONV_PATH",
+        "HOME",
+        "HOSTALIASES",
+        "IFS",
+        "LANG",
+        "LC_ALL",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "PATH",
+        "PATHEXT",
+        "PERL5LIB",
+        "RESOLV_HOST_CONF",
+        "RUBYLIB",
+        "RUBYOPT",
+        "SYSTEMROOT",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "TZ",
+        "USERPROFILE",
+        "WINDIR",
+    }
+)
+_NATIVE_CLI_FORBIDDEN_ENV_PREFIXES = ("LD_", "DYLD_", "PYTHON", "LC_", "BASH_")
 _NATIVE_CLI_PLACEHOLDER = re.compile(r"\{(?:work|file:([^{}]+))\}")
+
+
+def _native_cli_environment_forbidden(name: str) -> bool:
+    upper = name.upper()
+    return upper in _NATIVE_CLI_FORBIDDEN_ENV_NAMES or any(
+        upper.startswith(prefix) for prefix in _NATIVE_CLI_FORBIDDEN_ENV_PREFIXES
+    )
+
+
+def _native_cli_ancestors(relative: str) -> tuple[str, ...]:
+    parts = PurePosixPath(relative).parts
+    return tuple("/".join(parts[:index]) for index in range(1, len(parts)))
 
 
 def _native_cli_relative_path(value: object, path: Path, label: str) -> str:
@@ -570,6 +611,7 @@ def load_native_cli_acceptance(
             not isinstance(name, str)
             or _NATIVE_CLI_ENVIRONMENT_NAME.fullmatch(name) is None
             or _NATIVE_CLI_SECRET_NAME.search(name) is not None
+            or _native_cli_environment_forbidden(name)
             or not isinstance(value, str)
             or len(value) > 4096
             or "\x00" in value
@@ -657,6 +699,15 @@ def load_native_cli_acceptance(
                 f"{path} fixtures exceed the filesystem budget or are not canonical",
             )
         fixture_paths = {item.path for item in fixtures}
+        fixture_ancestors: set[str] = set()
+        for fixture_path in fixture_paths:
+            ancestors = _native_cli_ancestors(fixture_path)
+            if any(ancestor in fixture_paths for ancestor in ancestors):
+                raise ComponentAcceptanceError(
+                    "component_acceptance.case_invalid",
+                    f"{path} fixtures contain a path/prefix collision",
+                )
+            fixture_ancestors.update(ancestors)
         for argument in arguments:
             stripped = _NATIVE_CLI_PLACEHOLDER.sub("", argument)
             if "{" in stripped or "}" in stripped:
@@ -737,6 +788,22 @@ def load_native_cli_acceptance(
                 "component_acceptance.case_invalid",
                 f"{path} filesystem projection must be canonical and unique",
             )
+        filesystem_files = {item.path for item in filesystem if item.kind == "file"}
+        for item in filesystem:
+            if item.path in fixture_paths or item.path in fixture_ancestors:
+                raise ComponentAcceptanceError(
+                    "component_acceptance.case_invalid",
+                    f"{path} filesystem projection collides with an input fixture",
+                )
+            ancestors = _native_cli_ancestors(item.path)
+            if any(
+                ancestor in fixture_paths or ancestor in filesystem_files
+                for ancestor in ancestors
+            ):
+                raise ComponentAcceptanceError(
+                    "component_acceptance.case_invalid",
+                    f"{path} filesystem projection contains a path/prefix collision",
+                )
         expected_exit = raw["expected_exit_code"]
         if (
             not isinstance(expected_exit, int)

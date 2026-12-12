@@ -40,6 +40,7 @@ from .standard_local_types import (
     _call_run_with_tree_kill,
     _child_process_environment,
 )
+from .standard_runtime import STANDARD_NATIVE_RUNTIME_DRIVER
 
 
 class _StandardLocalProjectAcceptanceMixin:
@@ -143,6 +144,8 @@ class _StandardLocalProjectAcceptanceMixin:
         root_integration_test_identity: ContentIdentity,
         packaged_execution_identity: ContentIdentity,
         package_entrypoint: PackageEntrypoint | None,
+        *,
+        expected_target_identity: ContentIdentity | None = None,
     ) -> ContentIdentity:
         from literate_ai.adapters.component_acceptance import NativeCliAcceptance
 
@@ -163,11 +166,16 @@ class _StandardLocalProjectAcceptanceMixin:
                     "native-cli acceptance could not select one packaged entrypoint"
                 )
             selected = matching[0]
+        target_to_match = (
+            contract.target_identity
+            if expected_target_identity is None
+            else expected_target_identity
+        )
         if (
             selected.name != contract.entrypoint.name
             or selected.kind != NATIVE_CLI_ENTRYPOINT_KIND
             or package_result.entrypoints != package_plan.entrypoints
-            or package_plan.target_identity != contract.target_identity
+            or package_plan.target_identity != target_to_match
         ):
             raise LocalStandardLifecycleError(
                 "native-cli package entrypoint or target differs from its contract"
@@ -192,26 +200,72 @@ class _StandardLocalProjectAcceptanceMixin:
         sdk_resources = custody.native_sdk_resources
         sdk_execution = sdk_resources is not None and bool(sdk_resources.inputs)
         base_command = None
-        base_environment = None
         if not sdk_execution:
             base_command = self._packaged_argv(
                 custody, ComponentCommandPhase.EXECUTE, selected
             )
             if base_command and base_command[-1] == LITAI_SMOKE_MODE_FLAG:
                 base_command = base_command[:-1]
+            if (
+                len(base_command) >= 5
+                and base_command[-4] == "-c"
+                and base_command[-3] == STANDARD_NATIVE_RUNTIME_DRIVER
+            ):
+                unwrapped = Path(base_command[-1])
+                if (
+                    _call_path_is_link_or_reparse(unwrapped)
+                    or not unwrapped.is_file()
+                    or unwrapped.resolve(strict=True) != executable.resolve(strict=True)
+                ):
+                    raise LocalStandardLifecycleError(
+                        "native-cli runtime command does not target packaged executable"
+                    )
+                base_command = (str(executable),)
             if not base_command:
                 raise LocalStandardLifecycleError(
                     "native-cli packaged command is empty"
                 )
-            base_environment = _child_process_environment(
-                self._packaged_environment(custody)
-            )
-            base_environment.update(dict(contract.environment))
-            base_environment = self._packaged_runtime_environment(
-                base_environment, custody, ComponentCommandPhase.EXECUTE, selected
+
+        def _minimal_case_environment(case_root: Path) -> dict[str, str]:
+            if os.name == "nt":
+                environment = {
+                    name: os.environ[name]
+                    for name in ("SYSTEMROOT", "WINDIR", "COMSPEC")
+                    if os.environ.get(name)
+                }
+                environment.update(
+                    {
+                        "USERPROFILE": str(case_root),
+                        "TEMP": str(case_root),
+                        "TMP": str(case_root),
+                        "TZ": "UTC",
+                    }
+                )
+            else:
+                environment = {
+                    "HOME": str(case_root),
+                    "LANG": "C.UTF-8",
+                    "LC_ALL": "C.UTF-8",
+                    "TMPDIR": str(case_root),
+                    "TZ": "UTC",
+                }
+            if all(uri in self._exports_by_identity for uri in custody.artifact_paths):
+                environment.update(self._packaged_provider_environment_values(custody))
+            environment.update(dict(contract.environment))
+            return self._packaged_runtime_environment(
+                environment, custody, ComponentCommandPhase.EXECUTE, selected
             )
 
         for case in contract.cases:
+            if (
+                _call_local_tree_identity(custody.root) != custody.tree_identity
+                or _call_path_is_link_or_reparse(executable)
+                or not executable.is_file()
+                or executable.read_bytes() != executable_bytes
+            ):
+                raise LocalStandardLifecycleError(
+                    "native-cli acceptance package custody changed before execution"
+                )
             with tempfile.TemporaryDirectory(
                 prefix="litai-native-cli-acceptance-", dir=self.object_root
             ) as temporary:
@@ -252,9 +306,8 @@ class _StandardLocalProjectAcceptanceMixin:
                         environment = dict(scope.environment)
                     else:
                         assert base_command is not None
-                        assert base_environment is not None
                         command = (*base_command, *arguments)
-                        environment = dict(base_environment)
+                        environment = _minimal_case_environment(work)
                     stdin_file = stack.enter_context(tempfile.TemporaryFile())
                     stdout_file = stack.enter_context(tempfile.TemporaryFile())
                     stderr_file = stack.enter_context(tempfile.TemporaryFile())
@@ -270,6 +323,7 @@ class _StandardLocalProjectAcceptanceMixin:
                             stdout=stdout_file,
                             stderr=stderr_file,
                             timeout=case.timeout_seconds,
+                            umask=0o022 if os.name != "nt" else None,
                         )
                     except subprocess.TimeoutExpired as exc:
                         raise LocalStandardLifecycleError(
@@ -372,6 +426,7 @@ class _StandardLocalProjectAcceptanceMixin:
                 "entrypoint_identity": contract.entrypoint_identity.uri,
                 "packaged_executable_identity": executable_identity,
                 "target_identity": contract.target_identity.uri,
+                "package_target_identity": package_plan.target_identity.uri,
                 "observations": observations,
             }
         )
@@ -630,6 +685,29 @@ class _StandardLocalProjectAcceptanceMixin:
             except ComponentAcceptanceError as exc:
                 raise LocalStandardLifecycleError(f"{exc.code}: {exc.message}") from exc
             custody = self.project_package_custody(package_plan, package_result)
+            expected_package_target = (
+                root_contract.artifact_export.target_identity
+                if root_contract is not None
+                else None
+            )
+            if (
+                root_contract is not None
+                and _selected_entrypoint is not None
+                and root_contract.entrypoint_contracts
+            ):
+                matching_contracts = tuple(
+                    item
+                    for item in root_contract.entrypoint_contracts
+                    if item.deployment_unit == _selected_entrypoint.deployment_unit
+                )
+                if len(matching_contracts) != 1:
+                    raise LocalStandardLifecycleError(
+                        "native-cli multi-entrypoint acceptance could not bind "
+                        "one command contract"
+                    )
+                expected_package_target = matching_contracts[
+                    0
+                ].artifact_export.target_identity
             return self._accept_native_cli(
                 custody,
                 package_plan,
@@ -638,6 +716,7 @@ class _StandardLocalProjectAcceptanceMixin:
                 root_integration_test_identity,
                 packaged_execution_identity,
                 _selected_entrypoint,
+                expected_target_identity=expected_package_target,
             )
         if entrypoint_kind != PORTABLE_APPLICATION_ENTRYPOINT_KIND:
             # Entrypoint kinds without defined verifier interaction semantics remain

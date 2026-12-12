@@ -422,6 +422,7 @@ def run_with_tree_kill(
     stdout: int | None = subprocess.PIPE,
     stderr: int | None = subprocess.PIPE,
     check: bool = False,
+    umask: int | None = None,
 ) -> subprocess.CompletedProcess[Any]:
     """`subprocess.run(timeout=...)`-compatible call with whole-tree kill.
 
@@ -439,6 +440,9 @@ def run_with_tree_kill(
 
     ownership = create_process_tree_ownership()
     try:
+        popen_kwargs: dict[str, Any] = dict(ownership.popen_options)
+        if umask is not None and os.name != "nt":
+            popen_kwargs["umask"] = umask
         process = subprocess.Popen(
             args,
             cwd=cwd,
@@ -447,7 +451,7 @@ def run_with_tree_kill(
             stdout=stdout,
             stderr=stderr,
             text=text,
-            **ownership.popen_options,
+            **popen_kwargs,
         )
         ownership.bind(process.pid)
         try:
