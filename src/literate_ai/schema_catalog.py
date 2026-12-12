@@ -383,6 +383,10 @@ _COMPATIBILITY_WRITE_CONTRACT_ALLOWLIST = frozenset(
         "literate-ai/task-record@1",
         "literate-ai/task-ledger@1",
         "literate-ai/task-queue-view@1",
+        "literate-ai/deployment-recovery-request@1",
+        "literate-ai/deployment-recovery-receipt@1",
+        "literate-ai/platform-cell-evidence@1",
+        "literate-ai/delivery-evidence-boundary-report@1",
     }
 )
 _COMPATIBILITY_READ_PATH_ALLOWLIST = frozenset(

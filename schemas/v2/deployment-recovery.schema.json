@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:literate-ai:schema:v2:deployment-recovery-contracts",
+  "title": "Fail-closed stub deployment failure and recovery contracts",
+  "oneOf": [
+    {"$ref": "literate-ai/deployment-recovery-request@1"},
+    {"$ref": "literate-ai/deployment-recovery-receipt@1"}
+  ],
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,64}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "nullable_sha256": {
+      "oneOf": [
+        {"$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/sha256"},
+        {"type": "null"}
+      ]
+    },
+    "deployment_recovery_request": {
+      "$id": "literate-ai/deployment-recovery-request@1",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "deployment_id",
+        "idempotency_key",
+        "environment",
+        "release_revision",
+        "artifact_digest",
+        "rollback_artifact_digest",
+        "timeout_seconds",
+        "simulation_only"
+      ],
+      "properties": {
+        "schema": {"const": "literate-ai/deployment-recovery-request@1"},
+        "deployment_id": {
+          "$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/identifier"
+        },
+        "idempotency_key": {
+          "$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/identifier"
+        },
+        "environment": {
+          "$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/identifier"
+        },
+        "release_revision": {
+          "$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/revision"
+        },
+        "artifact_digest": {
+          "$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/sha256"
+        },
+        "rollback_artifact_digest": {
+          "$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/sha256"
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        },
+        "simulation_only": {"const": true}
+      }
+    },
+    "deployment_recovery_receipt": {
+      "$id": "literate-ai/deployment-recovery-receipt@1",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "deployment_id",
+        "idempotency_key",
+        "request_identity",
+        "environment",
+        "release_revision",
+        "target_artifact_digest",
+        "rollback_artifact_digest",
+        "outcome",
+        "active_artifact_digest",
+        "simulation_only",
+        "production_deployment_qualified",
+        "blind_retry_permitted",
+        "observed_state_reconciliation_required",
+        "diagnostic_summary"
+      ],
+      "properties": {
+        "schema": {"const": "literate-ai/deployment-recovery-receipt@1"},
+        "deployment_id": {
+          "$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/identifier"
+        },
+        "idempotency_key": {
+          "$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/identifier"
+        },
+        "request_identity": {
+          "$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/sha256"
+        },
+        "environment": {
+          "$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/identifier"
+        },
+        "release_revision": {
+          "$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/revision"
+        },
+        "target_artifact_digest": {
+          "$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/sha256"
+        },
+        "rollback_artifact_digest": {
+          "$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/sha256"
+        },
+        "outcome": {
+          "enum": [
+            "applied",
+            "rolled-back",
+            "rollback-failed",
+            "uncertain-apply",
+            "refused"
+          ]
+        },
+        "active_artifact_digest": {
+          "$ref": "urn:literate-ai:schema:v2:deployment-recovery-contracts#/$defs/nullable_sha256"
+        },
+        "simulation_only": {"const": true},
+        "production_deployment_qualified": {"const": false},
+        "blind_retry_permitted": {"type": "boolean"},
+        "observed_state_reconciliation_required": {"type": "boolean"},
+        "diagnostic_summary": {
+          "type": "string",
+          "maxLength": 2048
+        }
+      }
+    }
+  }
+}

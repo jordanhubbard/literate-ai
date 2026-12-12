@@ -12,7 +12,11 @@ from unittest.mock import patch
 
 from literate_ai.cli.release import add_release_parser, release_from_args
 from literate_ai.evidence_ledger import EVIDENCE_LEDGER_SCHEMA, EVIDENCE_NODE_SCHEMA
-from literate_ai.evidence_timing import summarize_module_timing, summarize_timing
+from literate_ai.evidence_timing import (
+    compare_timing_summaries,
+    summarize_module_timing,
+    summarize_timing,
+)
 from literate_ai.parallel_unittest_timing import (
     FILENAME,
     ROLE,
@@ -467,6 +471,62 @@ class EvidenceTimingTests(unittest.TestCase):
             self.assertEqual(invocation["coverage"], "complete")
             self.assertEqual(invocation["elapsed_seconds"], 11)
             self.assertEqual(stale.read_bytes(), before["index.json"])
+
+    def test_compare_timing_summaries_measures_deltas_and_refuses_flawed_or_stale_runs(
+        self,
+    ) -> None:
+        baseline = summarize_timing(
+            {
+                "schema": EVIDENCE_LEDGER_SCHEMA,
+                "run_id": "baseline-run",
+                "created_at": stamp(0),
+                "closed_at": stamp(40),
+                "state": "passed",
+                "nodes": [node("root", 0, 40)],
+            }
+        )
+        candidate = summarize_timing(
+            {
+                "schema": EVIDENCE_LEDGER_SCHEMA,
+                "run_id": "candidate-run",
+                "created_at": stamp(0),
+                "closed_at": stamp(20),
+                "state": "passed",
+                "nodes": [node("root", 0, 20)],
+            }
+        )
+        compared = compare_timing_summaries(
+            baseline,
+            candidate,
+            baseline_native_jobs=10,
+            candidate_native_jobs=4,
+        )
+        self.assertTrue(compared["comparable"])
+        self.assertEqual(compared["refusal_reasons"], [])
+        self.assertEqual(compared["wall_time_delta_seconds"], -20.0)
+        self.assertAlmostEqual(compared["wall_time_reduction_ratio"], 0.5)
+        self.assertEqual(compared["native_jobs_delta"], -6)
+        self.assertAlmostEqual(compared["native_jobs_reduction_ratio"], 0.6)
+        self.assertTrue(compared["meets_wall_time_target"])
+        self.assertTrue(compared["meets_duplicate_job_target"])
+
+        stale = compare_timing_summaries(
+            baseline,
+            candidate,
+            baseline_native_jobs=10,
+            candidate_native_jobs=4,
+            candidate_stale=True,
+        )
+        self.assertFalse(stale["comparable"])
+        self.assertIn("candidate_stale_qualification", stale["refusal_reasons"])
+        self.assertIsNone(stale["wall_time_delta_seconds"])
+        self.assertFalse(stale["meets_wall_time_target"])
+
+        flawed = summarize_timing(run(node("dup", 1, 5), node("dup", 1, 9)))
+        refused = compare_timing_summaries(baseline, flawed)
+        self.assertFalse(refused["comparable"])
+        self.assertIn("candidate_has_timing_issues", refused["refusal_reasons"])
+        self.assertIsNone(refused["wall_time_reduction_ratio"])
 
 
 if __name__ == "__main__":
