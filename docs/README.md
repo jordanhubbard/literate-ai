@@ -165,6 +165,7 @@ lists the per-project fields and their defaults.
 - [Live qualification pins one coding CLI and model](decisions/0017-explicit-live-test-coding-cli.md)
 - [Never-empty per-agent model stack](decisions/0018-never-empty-per-agent-model-stack.md)
 - [Opt-in external source intelligence](decisions/0019-opt-in-external-source-intelligence.md)
+- [Explicit on-demand derived source intelligence](decisions/0088-explicit-on-demand-source-intelligence.md)
 - [Paginated large Component-lock review](decisions/0020-paginated-component-lock-review.md)
 - [Operator-local MCP catalog](decisions/0021-operator-local-mcp-catalog.md)
 - [Shared author and recipient vocabulary](decisions/0022-channel-author-recipient-vocabulary.md)

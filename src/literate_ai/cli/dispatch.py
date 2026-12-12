@@ -2482,6 +2482,14 @@ def _parser() -> JsonArgumentParser:
             "--binary",
             help="explicit provider command override for this invocation",
         )
+        source_intelligence_parser.add_argument(
+            "--on-demand",
+            action="store_true",
+            help=(
+                "explicitly run the supported derived source-intelligence adapter "
+                "for this invocation without changing automatic project policy"
+            ),
+        )
     project_mac_contract = project_commands.add_parser(
         "mac-contract",
         help="project .mac/project.yaml from one resolved CycloneDX BOM",

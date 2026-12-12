@@ -2659,17 +2659,24 @@ def _validate_template_skill_catalog(active_flavors: frozenset[str]) -> None:
 
 
 def _source_intelligence_policy(provider_id: str) -> ProjectSourceIntelligencePolicy:
-    if provider_id not in {"none", "codegraph-cli"}:
+    from literate_ai.project_source_index import (
+        DEFAULT_CODEGRAPH_ARTIFACT_PATH,
+        DEFAULT_CODEGRAPH_COMMAND,
+        DEFAULT_CODEGRAPH_MINIMUM_VERSION,
+        DEFAULT_CODEGRAPH_PROVIDER_ID,
+    )
+
+    if provider_id not in {"none", DEFAULT_CODEGRAPH_PROVIDER_ID}:
         raise ProjectInitializationError(
             "project.init_source_intelligence_unsupported",
             "source-intelligence provider must be none or codegraph-cli",
         )
-    enabled = provider_id == "codegraph-cli"
+    enabled = provider_id == DEFAULT_CODEGRAPH_PROVIDER_ID
     return ProjectSourceIntelligencePolicy(
         provider_id=provider_id,
-        command="codegraph" if enabled else None,
-        minimum_version="1.1.1" if enabled else None,
-        artifact_path=".codegraph/codegraph.db" if enabled else None,
+        command=DEFAULT_CODEGRAPH_COMMAND if enabled else None,
+        minimum_version=DEFAULT_CODEGRAPH_MINIMUM_VERSION if enabled else None,
+        artifact_path=DEFAULT_CODEGRAPH_ARTIFACT_PATH if enabled else None,
         stages=(
             (
                 (
