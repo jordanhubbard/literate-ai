@@ -292,6 +292,9 @@ class RetainedInitialPlacementAndRelocationTests(unittest.TestCase):
         self.assertEqual(code, 0, rapplied)
         _earn_and_require_receipt(self, dot_root, "root-refreshed")
 
+    @unittest.skipIf(
+        os.name == "nt", "retained relocation requires POSIX exclusive rename"
+    )
     def test_relocation_preserves_modes_symlinks_hardlinks_git_and_refuses_old_receipts(
         self,
     ) -> None:
@@ -462,6 +465,9 @@ class RetainedInitialPlacementAndRelocationTests(unittest.TestCase):
             self, root, "components/app-wrapper", "after-subdir"
         )
 
+    @unittest.skipIf(
+        os.name == "nt", "retained relocation requires POSIX exclusive rename"
+    )
     def test_relocate_subdir_to_root_shared_ancestor_and_back_with_nested_project(
         self,
     ) -> None:
@@ -583,6 +589,9 @@ class RetainedInitialPlacementAndRelocationTests(unittest.TestCase):
             self, root, "components/service-wrapper", "at-service-sub"
         )
 
+    @unittest.skipIf(
+        os.name == "nt", "retained relocation requires POSIX exclusive rename"
+    )
     def test_wrapper_only_rename_preserves_implementation_and_requires_requalification(
         self,
     ) -> None:
@@ -627,6 +636,9 @@ class RetainedInitialPlacementAndRelocationTests(unittest.TestCase):
             self, root, "components/second-wrapper", "wrapper-renamed"
         )
 
+    @unittest.skipIf(
+        os.name == "nt", "retained relocation requires POSIX exclusive rename"
+    )
     def test_negative_controls_stale_plan_collisions_links_hardlinks_cross_device(
         self,
     ) -> None:
@@ -752,6 +764,9 @@ class RetainedInitialPlacementAndRelocationTests(unittest.TestCase):
             self.assertEqual(code, 2, locked)
             self.assertEqual(locked["error"]["code"], "lifecycle.project_locked")
 
+    @unittest.skipIf(
+        os.name == "nt", "retained relocation requires POSIX exclusive rename"
+    )
     def test_interrupted_root_move_and_metadata_publication_roll_back_exactly(
         self,
     ) -> None:
@@ -806,6 +821,9 @@ class RetainedInitialPlacementAndRelocationTests(unittest.TestCase):
         self.assertEqual(_snapshot_tree(root), snap_before)
         self.assertFalse(relocation._recovery_journal_path(root).exists())
 
+    @unittest.skipIf(
+        os.name == "nt", "retained relocation requires POSIX exclusive rename"
+    )
     def test_foreign_change_preserved_and_recovery_requires_authorization(
         self,
     ) -> None:

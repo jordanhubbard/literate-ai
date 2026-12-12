@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import tarfile
@@ -88,6 +89,10 @@ def _invoke_cli(*argv: str) -> tuple[int, dict]:
     return status, doc
 
 
+@unittest.skipIf(
+    os.name == "nt" or shutil.which("cc") is None,
+    "POSIX C fixture runner required",
+)
 class RetainedUnitFrontDoorE2ETests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

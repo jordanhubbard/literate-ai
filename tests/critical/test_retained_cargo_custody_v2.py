@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import os
-import resource
 import sys
 import tempfile
 import tracemalloc
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+try:
+    import resource
+except ImportError:
+    resource = None
 
 from literate_ai.adapters.retained_cargo_input_scope_v2 import (
     capture_retained_cargo_input_scope_v2,
@@ -38,6 +42,7 @@ def _id(seed: str) -> ContentIdentity:
     )
 
 
+@unittest.skipIf(os.name == "nt", "POSIX symlink/hardlink/rlimit custody test")
 class RetainedCargoCustodyV2Tests(unittest.TestCase):
     def test_closed_relative_symlinks_chained_symlinks_and_complete_hardlinks(self):
         with tempfile.TemporaryDirectory() as directory:

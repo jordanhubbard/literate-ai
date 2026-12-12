@@ -318,10 +318,16 @@ class NativeCargoSharedTests(unittest.TestCase):
 )
 class NativeCargoSharedStandardTests(unittest.TestCase):
     def test_explicit_layout_builds_independent_exact_exports_and_keeps_legacy(self):
+        short_temp_dir = (
+            os.environ.get("RUNNER_TEMP") or None if os.name == "nt" else None
+        )
         for layout in ("embedded", "shared-siblings"):
             with (
                 self.subTest(layout=layout),
-                tempfile.TemporaryDirectory(prefix="cargo-layout-") as temporary,
+                tempfile.TemporaryDirectory(
+                    prefix="nc-" if os.name == "nt" else "cargo-layout-",
+                    dir=short_temp_dir,
+                ) as temporary,
             ):
                 root = Path(temporary).resolve(strict=True)
                 helper = standard_fixture.NativeCargoStandardTests("runTest")

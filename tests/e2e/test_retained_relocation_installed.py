@@ -48,6 +48,7 @@ def _author_real_python_project(root: Path, python_exe: str) -> None:
     )
 
 
+@unittest.skipIf(os.name == "nt", "retained relocation requires POSIX exclusive rename")
 class InstalledWheelRetainedRelocationTests(unittest.TestCase):
     """Non-editable installed-wheel journeys across subdir, root, and custom dirs."""
 

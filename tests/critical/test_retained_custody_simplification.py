@@ -192,6 +192,7 @@ class RetainedPackageTreeCustodyTests(unittest.TestCase):
             self.assertEqual(fresh.directories, relocated.directories)
             self.assertEqual(fresh.nodes, relocated.nodes)
 
+    @unittest.skipIf(os.name == "nt", "POSIX dir_fd descriptor exhaustion test")
     def test_descriptor_exhaustion_refuses_and_closes_all_opened_fds(self):
         with tempfile.TemporaryDirectory() as temporary:
             stage = Path(temporary).resolve() / "stage"

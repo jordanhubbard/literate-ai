@@ -158,9 +158,16 @@ class InstalledWheelProjectLayoutQualificationTests(unittest.TestCase):
         )
         # Expose pure third-party dependencies (e.g. pyyaml, jsonschema) via .pth
         # WITHOUT adding the editable repository src/ tree.
-        venv_site = next(
-            p for p in (cls.venv / "lib").glob("python*/site-packages") if p.is_dir()
-        )
+        if os.name == "nt":
+            venv_site = cls.venv / "Lib" / "site-packages"
+            if not venv_site.is_dir():
+                raise AssertionError(f"missing venv site-packages: {venv_site}")
+        else:
+            venv_site = next(
+                p
+                for p in (cls.venv / "lib").glob("python*/site-packages")
+                if p.is_dir()
+            )
         # Verify literate_ai is imported from the installed wheel, not repo src/.
         (venv_site / "_deps_only.pth").write_text(
             f"{site_packages}\n", encoding="utf-8"
@@ -171,7 +178,10 @@ class InstalledWheelProjectLayoutQualificationTests(unittest.TestCase):
             "import literate_ai; print(literate_ai.__file__)",
             cwd=cls.work,
         ).stdout.strip()
-        if str(REPO_ROOT / "src") in check_origin or str(cls.venv) not in check_origin:
+        resolved_origin = Path(check_origin).resolve()
+        if resolved_origin.is_relative_to(
+            (REPO_ROOT / "src").resolve()
+        ) or not resolved_origin.is_relative_to(cls.venv.resolve()):
             raise AssertionError(
                 f"isolated venv loaded unexpected literate_ai origin: {check_origin}"
             )
@@ -299,6 +309,9 @@ class InstalledWheelProjectLayoutQualificationTests(unittest.TestCase):
             "# Wheel Adopted App\n",
         )
 
+    @unittest.skipIf(
+        os.name == "nt", "exclusive legacy migration requires POSIX custody"
+    )
     def test_wheel_legacy_root_project_auto_migrates_on_litai_update(self) -> None:
         project = self.work / "wheel-legacy-update"
         # Scaffold a legacy root-layout derived project using the installed wheel.
@@ -389,6 +402,9 @@ class InstalledWheelProjectLayoutQualificationTests(unittest.TestCase):
                 env=self.iso_env,
             )
 
+    @unittest.skipIf(
+        os.name == "nt", "exclusive legacy migration requires POSIX custody"
+    )
     def test_wheel_fail_closed_negative_controls_and_recovery(self) -> None:
         def make_legacy(name: str) -> Path:
             target = self.work / name

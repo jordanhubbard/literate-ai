@@ -254,15 +254,19 @@ def _remove_windows_run_contents(path, check):
 
 
 @contextmanager
-def hold_qualification_workspace_namespace(path):
+def hold_qualification_workspace_namespace(path, *, read_only: bool = False):
     """Retain actual ancestor identities until the run owner releases custody.
 
     POSIX reuses the bounded retained-input directory owner, without its optional
     handle-free fallback. Windows holds native directory handles with deletion
     sharing disabled and compares current names through the same native API.
+    When ``read_only`` is true on Windows, the target directory handle also
+    disables write sharing while ancestors remain open with write sharing.
     Neither branch serializes handles or restores an owner from saved metadata.
     """
 
+    if type(read_only) is not bool:
+        raise TypeError("read_only must be boolean")
     path = Path(path).absolute()
     require_safe_directory(path)
     active = True
@@ -281,7 +285,9 @@ def hold_qualification_workspace_namespace(path):
             held = []
             for ancestor in ancestors:
                 handle = kernel.open_reparse_aware(
-                    str(ancestor), share_delete=False, share_write=True
+                    str(ancestor),
+                    share_delete=False,
+                    share_write=not (read_only and ancestor == path),
                 )
                 stack.callback(kernel.close, handle)
                 held.append((ancestor, handle, kernel.file_identity(handle)))
