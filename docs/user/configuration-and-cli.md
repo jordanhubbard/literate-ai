@@ -101,6 +101,7 @@ litai project layout recover
 litai project layout finalize
 litai project layout renew
 litai project lifecycle rebind-standard
+litai project lifecycle refresh-native-registry
 litai project documentation-update
 litai project documentation-review
 litai project agent-entrypoints
@@ -201,6 +202,8 @@ litai worker update
 litai worker remove
 litai worker test
 litai worker probe
+litai worker probe-debian-tool
+litai worker package-debian
 litai worker health
 litai worker provision
 litai worker provisioner command-help

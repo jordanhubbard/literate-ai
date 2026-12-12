@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -758,7 +759,14 @@ class RustLibraryHarnessContractTests(unittest.TestCase):
                 {
                     "phase": "execute",
                     "argv": [
-                        str(harness / "target/debug/litai-library-acceptance"),
+                        str(
+                            harness
+                            / (
+                                "target/debug/litai-library-acceptance.exe"
+                                if os.name == "nt"
+                                else "target/debug/litai-library-acceptance"
+                            )
+                        ),
                         str(export),
                         surface_doc,
                         cases_doc,

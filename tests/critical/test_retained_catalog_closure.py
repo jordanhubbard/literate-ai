@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -628,14 +630,15 @@ class RetainedCatalogClosureTests(unittest.TestCase):
                         "tree/calc/main.c",
                         "out/calc.o",
                         "-o",
-                        "out/calc",
+                        calc_exe := ("out/calc.exe" if os.name == "nt" else "out/calc"),
                     ),
                     acceptance_command=(
-                        "python3",
+                        sys.executable,
                         "-c",
                         (
                             "import subprocess; "
-                            "out = subprocess.check_output(['./out/calc'], text=True); "
+                            f"out = subprocess.check_output("
+                            f"['./{calc_exe}'], text=True); "
                             "assert out.strip() == '42', out"
                         ),
                     ),
@@ -674,7 +677,7 @@ class RetainedCatalogClosureTests(unittest.TestCase):
                 units=native_units,
                 workspace_root=workspace,
                 run_acceptance=False,
-                declared_artifacts={self.calc.coordinate.uri: ("out/calc",)},
+                declared_artifacts={self.calc.coordinate.uri: (calc_exe,)},
             )
             self.assertEqual(
                 built_only.unit_execution(self.calc.coordinate.uri).state,
@@ -697,7 +700,7 @@ class RetainedCatalogClosureTests(unittest.TestCase):
                 units=native_units,
                 workspace_root=workspace,
                 run_acceptance=True,
-                declared_artifacts={self.calc.coordinate.uri: ("out/calc",)},
+                declared_artifacts={self.calc.coordinate.uri: (calc_exe,)},
             )
             calc_exec = accepted.unit_execution(self.calc.coordinate.uri)
             self.assertEqual(calc_exec.state, RetainedUnitLifecycleState.ACCEPTED)
@@ -706,7 +709,7 @@ class RetainedCatalogClosureTests(unittest.TestCase):
             self.assertEqual(len(calc_exec.artifact_digests), 1)
             self.assertEqual(
                 subprocess.check_output(
-                    [str(workspace / "out/calc")], text=True
+                    [str(workspace / calc_exe)], text=True
                 ).strip(),
                 "42",
             )
