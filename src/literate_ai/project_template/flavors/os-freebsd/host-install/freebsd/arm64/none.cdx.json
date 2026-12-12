@@ -306,6 +306,38 @@
           "value": "[\"/usr/local/bin\",\"/usr/local/sbin\"]"
         }
       ]
+    },
+    {
+      "type": "application",
+      "bom-ref": "urn:literate-ai:host-install:freebsd:package:llvm",
+      "name": "FreeBSD llvm",
+      "version": ">=12,<100",
+      "properties": [
+        {
+          "name": "literate-ai:host-install:realization-kind",
+          "value": "native-package"
+        },
+        {
+          "name": "literate-ai:host-install:manager-package",
+          "value": "llvm"
+        },
+        {
+          "name": "literate-ai:host-install:base-capabilities",
+          "value": "[\"cxx\"]"
+        },
+        {
+          "name": "literate-ai:host-install:path-entries",
+          "value": "[\"/usr/local/bin\",\"/usr/local/sbin\"]"
+        },
+        {
+          "name": "literate-ai:host-install:probe-candidates",
+          "value": "[\"/usr/local/bin/clang++\",\"clang++\",\"c++\"]"
+        },
+        {
+          "name": "literate-ai:host-install:probe-arguments",
+          "value": "[\"--version\"]"
+        }
+      ]
     }
   ],
   "dependencies": [
@@ -321,7 +353,8 @@
         "urn:literate-ai:host-install:freebsd:package:node24",
         "urn:literate-ai:host-install:freebsd:package:npm-node24",
         "urn:literate-ai:host-install:freebsd:package:rust",
-        "urn:literate-ai:host-install:freebsd:package:cmake-core"
+        "urn:literate-ai:host-install:freebsd:package:cmake-core",
+        "urn:literate-ai:host-install:freebsd:package:llvm"
       ]
     },
     {
@@ -362,6 +395,10 @@
     },
     {
       "ref": "urn:literate-ai:host-install:freebsd:package:cmake-core",
+      "dependsOn": []
+    },
+    {
+      "ref": "urn:literate-ai:host-install:freebsd:package:llvm",
       "dependsOn": []
     }
   ]

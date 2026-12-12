@@ -10,6 +10,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -358,6 +359,90 @@ class ComponentCatalogSnapshot:
                 "project configuration changed during lock planning",
             ) from exc
 
+    def require_node_inputs_unchanged(
+        self,
+        nodes: tuple[ResolvedComponentNodeInput, ...],
+        *,
+        roots_by_identity: Mapping[str, Path] | None = None,
+        authorings_by_identity: Mapping[str, _LoadedAuthoring] | None = None,
+    ) -> None:
+        """Recheck exact bytes for selected nodes without scanning the full catalog."""
+
+        closure = PinnedInputClosure.for_project(self.project)
+        entries_by_identity = (
+            authorings_by_identity
+            if authorings_by_identity is not None
+            else {item.authoring.identity.uri: item for item in self._authorings}
+        )
+        roots = (
+            roots_by_identity
+            if roots_by_identity is not None
+            else {uri: item.root for uri, item in entries_by_identity.items()}
+        )
+        try:
+            for node_index, node in enumerate(nodes):
+                uri = node.authoring.identity.uri
+                entry = entries_by_identity.get(uri)
+                node_root = roots.get(uri)
+                if entry is None or node_root is None:
+                    raise ComponentLockPlanningError(
+                        "component_lock.stale",
+                        "selected Component authoring is absent from catalog",
+                    )
+                closure.pin(
+                    node_root / "component.md",
+                    boundary=self.boundary,
+                    label=f"component-authoring:{node_index}",
+                    expected_identity=entry.source_identity,
+                )
+                references = (
+                    *node.specifications,
+                    *node.authoring_inputs,
+                    node.workflow_definition,
+                    node.routing_policy,
+                    *node.acceptance_contracts,
+                    *node.public_interfaces,
+                    *(
+                        item.dependency.integration_contract
+                        for item in node.repository_sources
+                        if item.dependency.integration_contract is not None
+                    ),
+                )
+                for reference_index, reference in enumerate(references):
+                    closure.pin(
+                        _component_reference_path(
+                            node_root, reference, boundary=self.boundary
+                        ),
+                        boundary=self.boundary,
+                        label=f"component-content:{node_index}:{reference_index}",
+                        expected_identity=reference.identity,
+                    )
+                for asset_index, asset in enumerate(node.assets):
+                    current = _resolved_asset(
+                        node_root, asset.selector, boundary=self.boundary
+                    )
+                    if current.blob != asset.blob:
+                        raise ComponentLockPlanningError(
+                            "component_lock.asset_changed",
+                            f"asset {asset.selector.asset_id!r} changed during lock "
+                            "planning",
+                        )
+                    local_path = _asset_local_path(
+                        node_root, asset.selector.source, boundary=self.boundary
+                    )
+                    if local_path is not None:
+                        closure.pin(
+                            local_path,
+                            boundary=self.boundary,
+                            label=f"component-asset:{node_index}:{asset_index}",
+                            expected_identity=ContentIdentity.parse_uri(
+                                asset.blob.identity
+                            ),
+                        )
+            closure.require_unchanged()
+        except PinnedInputClosureError as exc:
+            raise ComponentLockPlanningError(exc.code, exc.message) from exc
+
     def locked_input_closure(
         self,
         lock: ComponentLock,
@@ -565,6 +650,88 @@ def _effective_authority_graph_identity(project, *, lineage_flavors=None) -> str
     )
 
 
+@dataclass(frozen=True, slots=True)
+class CatalogPlanIndex:
+    """Precomputed O(1)-lookup indices for one immutable ComponentCatalogSnapshot."""
+
+    snapshot: ComponentCatalogSnapshot
+    coordinates: frozenset[str]
+    roots_by_authoring: Mapping[str, Path]
+    authorings_by_identity: Mapping[str, _LoadedAuthoring]
+    authorings_by_root: Mapping[Path, ComponentAuthoring]
+    providers_by_capability: Mapping[str, tuple[ComponentAuthoring, ...]]
+    catalog_identity: ContentIdentity
+    effective_authority_graph: str | None
+
+    @classmethod
+    def build(
+        cls,
+        snapshot: ComponentCatalogSnapshot,
+        *,
+        lineage_flavors=None,
+    ) -> CatalogPlanIndex:
+        if not isinstance(snapshot, ComponentCatalogSnapshot):
+            raise TypeError("CatalogPlanIndex requires a ComponentCatalogSnapshot")
+        authorings = snapshot.authorings
+        loaded_authorings = snapshot._authorings
+        flavors = snapshot._flavors
+        coordinates = frozenset(item.coordinate.uri for item in authorings)
+        roots_by_authoring = {
+            item.authoring.identity.uri: item.root for item in loaded_authorings
+        }
+        authorings_by_identity = {
+            item.authoring.identity.uri: item for item in loaded_authorings
+        }
+        authorings_by_root = {item.root: item.authoring for item in loaded_authorings}
+        grouped: dict[str, list[ComponentAuthoring]] = {}
+        for authoring in authorings:
+            seen_names: set[str] = set()
+            for capability in authoring.provides:
+                if capability.name not in seen_names:
+                    seen_names.add(capability.name)
+                    grouped.setdefault(capability.name, []).append(authoring)
+        providers_by_capability = {
+            name: tuple(items) for name, items in grouped.items()
+        }
+        effective_authority_graph = _effective_authority_graph_identity(
+            snapshot.project,
+            **(
+                {"lineage_flavors": lineage_flavors}
+                if lineage_flavors is not None
+                else {}
+            ),
+        )
+        catalog_identity = canonical_identity(
+            {
+                "schema": "literate-ai/component-lock-catalog@2",
+                "effective_authority_graph": effective_authority_graph,
+                "authorings": [
+                    item.identity.uri
+                    for item in sorted(authorings, key=lambda value: value.identity.uri)
+                ],
+                "flavors": [
+                    {
+                        "revision": item.revision.identity.uri,
+                        "source": item.source_identity.uri,
+                    }
+                    for item in sorted(
+                        flavors, key=lambda value: value.revision.identity.uri
+                    )
+                ],
+            }
+        )
+        return cls(
+            snapshot=snapshot,
+            coordinates=coordinates,
+            roots_by_authoring=roots_by_authoring,
+            authorings_by_identity=authorings_by_identity,
+            authorings_by_root=authorings_by_root,
+            providers_by_capability=providers_by_capability,
+            catalog_identity=catalog_identity,
+            effective_authority_graph=effective_authority_graph,
+        )
+
+
 class FilesystemComponentLockPlanner:
     """Build exact pure-resolver inputs from one project-local Component graph."""
 
@@ -627,6 +794,9 @@ class FilesystemComponentLockPlanner:
         flavor_selectors: tuple[str, ...] = (),
         locked_repository_sources: tuple[RepositorySourceLock, ...] | None = None,
         lineage_flavors=None,
+        catalog_index: CatalogPlanIndex | None = None,
+        root_override: Path | None = None,
+        verify_catalog: bool = True,
     ) -> ComponentLockResolutionPlan:
         """Reproduce captured authority, optionally replaying its exact source locks.
 
@@ -636,16 +806,50 @@ class FilesystemComponentLockPlanner:
 
         if not isinstance(snapshot, ComponentCatalogSnapshot):
             raise TypeError("Component lock planning requires a catalog snapshot")
+        if catalog_index is not None and catalog_index.snapshot is not snapshot:
+            raise ValueError("catalog_index must match the supplied catalog snapshot")
         project = snapshot.project
         boundary = snapshot.boundary
         authorings = snapshot.authorings
         loaded_authorings = snapshot._authorings
-        root_authoring = snapshot.root_authoring
+        if catalog_index is not None:
+            lookup_root = snapshot.root if root_override is None else root_override
+            root_authoring = catalog_index.authorings_by_root.get(lookup_root)
+            if root_authoring is None:
+                raise ComponentLockPlanningError(
+                    "component_lock.component_missing",
+                    "Component directory must contain a matching component.md",
+                )
+            coordinates = catalog_index.coordinates
+            roots_by_authoring = catalog_index.roots_by_authoring
+            providers_by_capability = catalog_index.providers_by_capability
+        else:
+            if root_override is not None:
+                root_authoring = next(
+                    (
+                        item.authoring
+                        for item in loaded_authorings
+                        if item.root == root_override
+                    ),
+                    None,
+                )
+                if root_authoring is None:
+                    raise ComponentLockPlanningError(
+                        "component_lock.component_missing",
+                        "Component directory must contain a matching component.md",
+                    )
+            else:
+                root_authoring = snapshot.root_authoring
+            coordinates = frozenset(item.coordinate.uri for item in authorings)
+            roots_by_authoring = {
+                item.authoring.identity.uri: item.root for item in loaded_authorings
+            }
+            providers_by_capability = None
         flavors = snapshot._flavors
         _require_known_selectors(
             flavors,
             flavor_selectors,
-            coordinates=frozenset(item.coordinate.uri for item in authorings),
+            coordinates=coordinates,
         )
         defaults = (
             ()
@@ -658,11 +862,9 @@ class FilesystemComponentLockPlanner:
             flavors,
             defaults=defaults,
             selectors=flavor_selectors,
+            providers_by_capability=providers_by_capability,
         )
         selected_authorings = closure.authorings
-        roots_by_authoring = {
-            item.authoring.identity.uri: item.root for item in loaded_authorings
-        }
 
         _require_known_selectors(
             flavors,
@@ -738,31 +940,37 @@ class FilesystemComponentLockPlanner:
                 "selected_node_flavors": selected_node_flavors,
             }
         )
-        catalog_identity = canonical_identity(
-            {
-                "schema": "literate-ai/component-lock-catalog@2",
-                "effective_authority_graph": _effective_authority_graph_identity(
-                    project,
-                    **(
-                        {"lineage_flavors": lineage_flavors}
-                        if lineage_flavors is not None
-                        else {}
+        catalog_identity = (
+            catalog_index.catalog_identity
+            if catalog_index is not None
+            else canonical_identity(
+                {
+                    "schema": "literate-ai/component-lock-catalog@2",
+                    "effective_authority_graph": _effective_authority_graph_identity(
+                        project,
+                        **(
+                            {"lineage_flavors": lineage_flavors}
+                            if lineage_flavors is not None
+                            else {}
+                        ),
                     ),
-                ),
-                "authorings": [
-                    item.identity.uri
-                    for item in sorted(authorings, key=lambda value: value.identity.uri)
-                ],
-                "flavors": [
-                    {
-                        "revision": item.revision.identity.uri,
-                        "source": item.source_identity.uri,
-                    }
-                    for item in sorted(
-                        flavors, key=lambda value: value.revision.identity.uri
-                    )
-                ],
-            }
+                    "authorings": [
+                        item.identity.uri
+                        for item in sorted(
+                            authorings, key=lambda value: value.identity.uri
+                        )
+                    ],
+                    "flavors": [
+                        {
+                            "revision": item.revision.identity.uri,
+                            "source": item.source_identity.uri,
+                        }
+                        for item in sorted(
+                            flavors, key=lambda value: value.revision.identity.uri
+                        )
+                    ],
+                }
+            )
         )
         plan = ComponentLockResolutionPlan(
             target_name=target_name,
@@ -775,7 +983,18 @@ class FilesystemComponentLockPlanner:
             requirement_providers=closure.providers,
             provider_resolutions=provider_resolutions,
         )
-        snapshot.require_unchanged(nodes=tuple(resolved_nodes))
+        if verify_catalog:
+            snapshot.require_unchanged(nodes=tuple(resolved_nodes))
+        else:
+            snapshot.require_node_inputs_unchanged(
+                tuple(resolved_nodes),
+                roots_by_identity=roots_by_authoring,
+                authorings_by_identity=(
+                    None
+                    if catalog_index is None
+                    else catalog_index.authorings_by_identity
+                ),
+            )
         return plan
 
     def snapshot(
@@ -952,6 +1171,7 @@ def _component_closure(
     *,
     defaults: tuple[str, ...],
     selectors: tuple[str, ...],
+    providers_by_capability: Mapping[str, tuple[ComponentAuthoring, ...]] | None = None,
 ) -> _ComponentClosure:
     selected: dict[str, ComponentAuthoring] = {root.identity.uri: root}
     providers: list[RequirementProviderInput] = []
@@ -998,8 +1218,13 @@ def _component_closure(
             )
         )
         for requirement in effective_requirements:
+            pool = (
+                catalog
+                if providers_by_capability is None
+                else providers_by_capability.get(requirement.capability, ())
+            )
             candidates = tuple(
-                item for item in catalog if _provider_satisfies(item, requirement)
+                item for item in pool if _provider_satisfies(item, requirement)
             )
             if not candidates and requirement.optional:
                 continue
