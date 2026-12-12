@@ -148,7 +148,12 @@ class _WindowsAccess:
         )
         try:
             node = path.lstat()
-            if stat_is_link_or_reparse(node) or _signature(before) != _signature(node):
+            if (
+                stat_is_link_or_reparse(node)
+                or _signature(before) != _signature(node)
+                or (before.st_mode, before.st_ctime_ns)
+                != (node.st_mode, node.st_ctime_ns)
+            ):
                 raise EvidenceFileError("evidence entry changed during observation")
             return node, self.kernel.file_identity(handle)
         finally:
@@ -339,8 +344,8 @@ def copy_evidence_files(
                     )
                     if native != original_directories[ancestor]:
                         raise EvidenceFileError("evidence parent lineage changed")
-            current, native = access.metadata(parts)
-            if (_signature(current), native) != (signature, expected):
+            before_named, native = access.metadata(parts)
+            if (_signature(before_named), native) != (signature, expected):
                 raise EvidenceFileError("evidence input changed before read")
             relative = prefix + "/" + ("/".join(parts) if directory else source.name)
             canonical_relative_posix_path(relative, label="evidence output")
@@ -393,14 +398,20 @@ def copy_evidence_files(
                         target.chmod(target.stat().st_mode | 0o111)
                     else:
                         os.fchmod(output, os.fstat(output).st_mode | 0o111)
+                opened_after = os.fstat(descriptor)
                 if (
                     size != opened.st_size
-                    or _signature(os.fstat(descriptor)) != signature
+                    or _signature(opened_after) != signature
+                    or (opened_after.st_mode, opened_after.st_ctime_ns)
+                    != (opened.st_mode, opened.st_ctime_ns)
                 ):
                     raise EvidenceFileError("evidence changed during streaming")
                 output_identity = _descriptor_identity(target_access, output)
             current, native = access.metadata(parts)
-            if (_signature(current), native) != (signature, expected):
+            if (_signature(current), native) != (signature, expected) or (
+                current.st_mode,
+                current.st_ctime_ns,
+            ) != (before_named.st_mode, before_named.st_ctime_ns):
                 raise EvidenceFileError("evidence changed after streaming")
             written, native = target_access.metadata(tuple(relative.split("/")))
             if native != output_identity or written.st_size != size:
@@ -523,8 +534,8 @@ def visit_evidence_files(
                 )
                 if native != directories[ancestor]:
                     raise EvidenceFileError("evidence parent lineage changed")
-            node, native = access.metadata(parts)
-            if (_signature(node), native) != (signature, expected_native):
+            before_named, native = access.metadata(parts)
+            if (_signature(before_named), native) != (signature, expected_native):
                 raise EvidenceFileError("evidence changed before consumption")
             descriptor = access.open(parts, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
             try:
@@ -542,7 +553,11 @@ def visit_evidence_files(
                     raise EvidenceFileError(
                         "evidence consumer did not close exact bytes"
                     )
-                if _signature(os.fstat(descriptor)) != signature:
+                opened_after = os.fstat(descriptor)
+                if _signature(opened_after) != signature or (
+                    opened_after.st_mode,
+                    opened_after.st_ctime_ns,
+                ) != (opened.st_mode, opened.st_ctime_ns):
                     raise EvidenceFileError("evidence changed during consumption")
                 if (
                     expected is not None
@@ -554,7 +569,10 @@ def visit_evidence_files(
             finally:
                 os.close(descriptor)
             node, native = access.metadata(parts)
-            if (_signature(node), native) != (signature, expected_native):
+            if (_signature(node), native) != (signature, expected_native) or (
+                node.st_mode,
+                node.st_ctime_ns,
+            ) != (before_named.st_mode, before_named.st_ctime_ns):
                 raise EvidenceFileError("evidence changed after consumption")
         access.current()
         if _census(access, (), maximum_files) != before:

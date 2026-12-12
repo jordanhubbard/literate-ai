@@ -17,7 +17,11 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from literate_ai._cache_lock import exclusive_cache_lock
-from literate_ai._filesystem import ensure_safe_directory, stat_is_link_or_reparse
+from literate_ai._filesystem import (
+    cross_api_mode,
+    ensure_safe_directory,
+    stat_is_link_or_reparse,
+)
 from literate_ai.contracts import (
     MAX_REMOTE_EVIDENCE_MANIFEST_BYTES,
     RemoteLifecycleEvidenceManifest,
@@ -83,7 +87,7 @@ def _facts(node, native):
     directory = stat.S_ISDIR(node.st_mode)
     return {
         "native": [str(value) for value in native],
-        "mode": str(node.st_mode),
+        "mode": str(cross_api_mode(node)),
         "uid": str(node.st_uid),
         "gid": str(node.st_gid),
         "size": None if directory else str(node.st_size),
@@ -304,10 +308,15 @@ def _control(path, limit=_LIMIT):
             def guard():
                 access.current()
                 current, key = access.metadata((path.name,))
+                descriptor_now = os.fstat(descriptor)
                 if (
                     key != native
                     or _signature(current) != _signature(opened)
-                    or _signature(os.fstat(descriptor)) != _signature(opened)
+                    or _signature(descriptor_now) != _signature(opened)
+                    or (current.st_mode, current.st_ctime_ns)
+                    != (node.st_mode, node.st_ctime_ns)
+                    or (descriptor_now.st_mode, descriptor_now.st_ctime_ns)
+                    != (opened.st_mode, opened.st_ctime_ns)
                 ):
                     _fail("original control inode changed; preserved")
 

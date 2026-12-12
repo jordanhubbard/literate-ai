@@ -4,9 +4,13 @@ import errno
 import os
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from literate_ai import _filesystem
+from literate_ai.adapters import evidence_staging as staging
 from literate_ai.adapters import remote_cleanup as cleanup
 from literate_ai.contracts import canonical_json_bytes
 
@@ -193,3 +197,164 @@ class CleanupOpenDiagnosticTests(unittest.TestCase):
         )
         self.assertEqual(counts, (1, 2, 0))
         self.assertFalse(hasattr(error, "__notes__"))
+
+    def _stat_view(
+        self,
+        base,
+        *,
+        st_mode=None,
+        st_ctime_ns=None,
+        st_birthtime_ns=None,
+    ):
+        return SimpleNamespace(
+            st_mode=base.st_mode if st_mode is None else st_mode,
+            st_uid=base.st_uid,
+            st_gid=base.st_gid,
+            st_size=base.st_size,
+            st_mtime_ns=base.st_mtime_ns,
+            st_ctime_ns=base.st_ctime_ns if st_ctime_ns is None else st_ctime_ns,
+            st_birthtime_ns=(
+                base.st_ctime_ns if st_birthtime_ns is None else st_birthtime_ns
+            ),
+            st_nlink=base.st_nlink,
+            st_file_attributes=0,
+        )
+
+    def test_windows_distinct_clocks_open_and_preserve_within_api_continuity(self):
+        real_stat = self.path.lstat()
+        birth = real_stat.st_mtime_ns - 5_000_000_000
+        change = real_stat.st_mtime_ns + 7_000_000_000
+        named_before = self._stat_view(
+            real_stat, st_mode=0o100777, st_ctime_ns=birth, st_birthtime_ns=birth
+        )
+        opened_fd = self._stat_view(
+            real_stat, st_mode=0o100666, st_ctime_ns=change, st_birthtime_ns=birth
+        )
+        native_key = (77, 1, 2)
+
+        def run_case(*, named_after=None, fd_after=None, fd_open=None):
+            named_calls = 0
+            fd_calls = 0
+
+            class StubAccess:
+                def metadata(self, parts):
+                    nonlocal named_calls
+                    named_calls += 1
+                    if named_calls == 1 or named_after is None:
+                        return named_before, native_key
+                    return named_after, native_key
+
+                def open(self, parts, flags):
+                    return os.open(self.path, flags)
+
+                def current(self):
+                    return None
+
+            stub = StubAccess()
+            stub.path = self.path
+
+            @contextmanager
+            def fake_access(_parent):
+                yield stub
+
+            def fake_fstat(_descriptor):
+                nonlocal fd_calls
+                fd_calls += 1
+                if fd_calls == 1:
+                    return opened_fd if fd_open is None else fd_open
+                return opened_fd if fd_after is None else fd_after
+
+            nt_os = SimpleNamespace(name="nt")
+            with (
+                patch.object(_filesystem, "os", nt_os),
+                patch.object(cleanup, "_access", side_effect=fake_access),
+                patch.object(cleanup, "_descriptor_identity", return_value=native_key),
+                patch.object(cleanup.os, "fstat", side_effect=fake_fstat),
+            ):
+                with cleanup._control(self.path) as (value, facts, guard):
+                    self.assertEqual(value, {"original": "preserve"})
+                    self.assertEqual(facts["mode"], str(0o100666))
+                    guard()
+                return facts
+
+        # Unchanged Windows CPython 3.12 distinct clocks + .exe mode pass cleanly.
+        facts = run_case()
+        self.assertEqual(facts["native"], ["77", "1", "2"])
+
+        # Within-descriptor NTFS ChangeTime drift after open must still refuse.
+        fd_change_drift = self._stat_view(
+            real_stat,
+            st_mode=0o100666,
+            st_ctime_ns=change + 100,
+            st_birthtime_ns=birth,
+        )
+        with self.assertRaisesRegex(
+            cleanup.RemoteCleanupError, "original control inode changed; preserved"
+        ):
+            run_case(fd_after=fd_change_drift)
+
+        # Within-named raw st_ctime_ns or st_mode drift after open must refuse.
+        for label, drifted in (
+            (
+                "named-ctime",
+                self._stat_view(
+                    real_stat,
+                    st_mode=0o100777,
+                    st_ctime_ns=birth + 100,
+                    st_birthtime_ns=birth,
+                ),
+            ),
+            (
+                "named-mode",
+                self._stat_view(
+                    real_stat,
+                    st_mode=0o100666,
+                    st_ctime_ns=birth,
+                    st_birthtime_ns=birth,
+                ),
+            ),
+        ):
+            with self.subTest(drift=label):
+                with self.assertRaisesRegex(
+                    cleanup.RemoteCleanupError,
+                    "original control inode changed; preserved",
+                ):
+                    run_case(named_after=drifted)
+
+        # Cross-API birth-clock mismatch at open must refuse with bounded note.
+        fd_birth_mismatch = self._stat_view(
+            real_stat,
+            st_mode=0o100666,
+            st_ctime_ns=change,
+            st_birthtime_ns=birth + 100,
+        )
+        with self.assertRaisesRegex(
+            cleanup.RemoteCleanupError, "control changed during open"
+        ) as raised:
+            run_case(fd_open=fd_birth_mismatch)
+        note = self.notes(raised.exception)
+        self.assertIn("branch=named/fd-signature", note)
+        self.assertIn("fields=('ctime_ns',)", note)
+
+    def test_facts_match_staging_mode_across_windows_named_and_fd_observations(self):
+        real_stat = self.path.lstat()
+        birth = real_stat.st_mtime_ns - 1_000_000
+        named_exe = self._stat_view(
+            real_stat, st_mode=0o100777, st_ctime_ns=birth, st_birthtime_ns=birth
+        )
+        fd_exe = self._stat_view(
+            real_stat,
+            st_mode=0o100666,
+            st_ctime_ns=birth + 9_000_000,
+            st_birthtime_ns=birth,
+        )
+        native = (9, 10, 11)
+        with patch.object(_filesystem, "os", SimpleNamespace(name="nt")):
+            staged = staging._facts(staging._value(named_exe, native))
+            self.assertEqual(cleanup._facts(named_exe, native), staged)
+            self.assertEqual(cleanup._facts(fd_exe, native), staged)
+            self.assertEqual(staged["mode"], str(0o100666))
+
+        with patch.object(_filesystem, "os", SimpleNamespace(name="posix")):
+            self.assertEqual(cleanup._facts(named_exe, native)["mode"], str(0o100777))
+            self.assertEqual(cleanup._facts(fd_exe, native)["mode"], str(0o100666))
