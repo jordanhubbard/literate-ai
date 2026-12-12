@@ -1265,10 +1265,51 @@ def assemble_filesystem_standard_rebuild_adapter(
     )
 
 
+def execute_production_action_dag(
+    specs,
+    *,
+    obj_dir: Path,
+    workers,
+    catalog_identity: ContentIdentity,
+    observation_identity: ContentIdentity,
+    run_key: str,
+    deadline_identity: ContentIdentity,
+    shared_cache=None,
+    max_parallelism: int | None = None,
+    action_policies=None,
+    worker_resources=None,
+    enable_recovery: bool = True,
+    fail_on_route_change: bool = False,
+):
+    """Run one production multi-worker lifecycle action DAG with shared cache."""
+    from literate_ai.adapters.production_action_dag import (
+        ProductionActionDagCoordinator,
+    )
+
+    coordinator = ProductionActionDagCoordinator(
+        obj_dir=obj_dir,
+        workers=workers,
+        catalog_identity=catalog_identity,
+        observation_identity=observation_identity,
+        shared_cache=shared_cache,
+    )
+    return coordinator.execute(
+        specs,
+        run_key=run_key,
+        deadline_identity=deadline_identity,
+        max_parallelism=max_parallelism,
+        action_policies=action_policies,
+        worker_resources=worker_resources,
+        enable_recovery=enable_recovery,
+        fail_on_route_change=fail_on_route_change,
+    )
+
+
 __all__ = [
     "FilesystemStandardRebuildAdapter",
     "FilesystemStandardRebuildError",
     "FilesystemStandardRebuildRequest",
     "FilesystemStandardRebuildResult",
     "assemble_filesystem_standard_rebuild_adapter",
+    "execute_production_action_dag",
 ]
