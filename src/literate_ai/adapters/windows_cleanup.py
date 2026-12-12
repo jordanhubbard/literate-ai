@@ -71,7 +71,12 @@ class _WindowsMetadataAccess(_WindowsAccess):
         with self._metadata_handle(path) as handle:
             native = self.kernel.file_identity(handle)
             node = path.lstat()
-            if stat_is_link_or_reparse(node) or _signature(node) != _signature(before):
+            if (
+                stat_is_link_or_reparse(node)
+                or _signature(node) != _signature(before)
+                or (node.st_mode, node.st_ctime_ns)
+                != (before.st_mode, before.st_ctime_ns)
+            ):
                 raise WindowsCleanupError("cleanup metadata changed during observation")
             # These queries permit existing writers/deleters; separately compare
             # the current native name to the exact original held handle.

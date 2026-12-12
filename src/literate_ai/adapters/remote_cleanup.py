@@ -308,10 +308,15 @@ def _control(path, limit=_LIMIT):
             def guard():
                 access.current()
                 current, key = access.metadata((path.name,))
+                descriptor_now = os.fstat(descriptor)
                 if (
                     key != native
                     or _signature(current) != _signature(opened)
-                    or _signature(os.fstat(descriptor)) != _signature(opened)
+                    or _signature(descriptor_now) != _signature(opened)
+                    or (current.st_mode, current.st_ctime_ns)
+                    != (node.st_mode, node.st_ctime_ns)
+                    or (descriptor_now.st_mode, descriptor_now.st_ctime_ns)
+                    != (opened.st_mode, opened.st_ctime_ns)
                 ):
                     _fail("original control inode changed; preserved")
 
