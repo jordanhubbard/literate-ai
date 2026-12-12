@@ -359,3 +359,103 @@ class RetainedScopeRefreshTests(unittest.TestCase):
         self.assertEqual(
             plan["new_inventory"]["source_scope"]["policy"], "git-visible@1"
         )
+
+    def test_qualified_parent_refresh_adds_file_invalidates_receipt_and_renews_current(
+        self,
+    ):
+        from literate_ai.adapters.conversion_authority import (
+            ConversionAuthorityError,
+            require_current_qualified_conversion_authority,
+        )
+
+        # Earn an initial current receipt before qualifying with a registered child.
+        self.receipt("initial")
+        _child, state, proof = self.qualified_child()
+
+        # Add a new retained file and update the captured Makefile to depend on it.
+        (self.source / "helper.txt").write_text("new retained dependency\n")
+        makefile = self.source / "Makefile"
+        makefile.write_text(
+            makefile.read_text().replace("test:\n", "test:\n\t@test -f helper.txt\n")
+        )
+
+        with mock.patch.object(
+            refresh, "_component_projection_identities", return_value=(proof,)
+        ):
+            plan = self.plan()
+            self.assertEqual(plan["added"], ["helper.txt"])
+            code, applied = self.apply(plan)
+            self.assertEqual(code, 0, applied)
+            self.assertTrue(applied["result"]["applied"])
+
+        # Old receipt is now stale, and conversion authority requires a fresh receipt.
+        code, stale = _invoke(
+            "project", "test-receipt", "require-current", "--project", str(self.root)
+        )
+        self.assertEqual(code, 2, stale)
+        with (
+            mock.patch(
+                "literate_ai.adapters.conversion_authority._component_projection_identities",
+                return_value=(proof,),
+            ),
+            self.assertRaises(ConversionAuthorityError) as caught,
+        ):
+            require_current_qualified_conversion_authority(
+                load_project(self.root), state
+            )
+        self.assertEqual(
+            caught.exception.code, "conversion_authority.retained_evidence_missing"
+        )
+
+        # Run retained harness and publish updated receipt covering helper.txt.
+        self.receipt("post-qualified-refresh")
+        code, current = _invoke(
+            "project", "test-receipt", "require-current", "--project", str(self.root)
+        )
+        self.assertEqual(code, 0, current)
+        self.assertEqual(current["result"]["state"], "current")
+        with mock.patch(
+            "literate_ai.adapters.conversion_authority._component_projection_identities",
+            return_value=(proof,),
+        ):
+            verified = require_current_qualified_conversion_authority(
+                load_project(self.root), state
+            )
+        self.assertEqual(verified, (proof,))
+
+    def test_contained_layout_refresh_history_requires_fresh_receipt(self):
+        from literate_ai.adapters.conversion_authority import (
+            ConversionAuthorityError,
+            evidence_for_conversion_stage,
+        )
+
+        # Simulate a contained project with refresh history under litai/.literate/.
+        project = load_project(self.root)
+        contained_dir = self.root / "litai" / ".literate" / "retained-scope-refresh"
+        contained_dir.mkdir(parents=True, exist_ok=True)
+        (contained_dir / ("a" * 64 + ".json")).write_text("{}\n", encoding="utf-8")
+
+        contained_project = replace(
+            project,
+            definition=replace(project.definition, framework_directory="litai"),
+        )
+        # Ensure root/.literate/retained-scope-refresh does NOT exist.
+        self.assertFalse((self.root / ".literate/retained-scope-refresh").exists())
+
+        with (
+            mock.patch(
+                "literate_ai.adapters.conversion_authority._current_receipt_identity",
+                side_effect=ConversionAuthorityError(
+                    "conversion_authority.retained_evidence_missing",
+                    "stale receipt after contained refresh",
+                ),
+            ) as receipt_check,
+            self.assertRaises(ConversionAuthorityError) as caught,
+        ):
+            evidence_for_conversion_stage(
+                contained_project, ConversionAuthorityStage.QUALIFIED
+            )
+        receipt_check.assert_called_once_with(contained_project)
+        self.assertEqual(
+            caught.exception.code, "conversion_authority.retained_evidence_missing"
+        )

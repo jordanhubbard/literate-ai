@@ -290,6 +290,37 @@ def _contained(root: Path, candidate: Path) -> bool:
     return candidate == root or root in candidate.parents
 
 
+def _is_designated_native_child_target(source_root: Path, project_target: Path) -> bool:
+    """Permit standalone child staging beneath an adopted parent's native-projects dir.
+
+    Under root-retained layout (ADR 0057), ``source_root`` can equal the adopted
+    project root. ADR 0062 requires new qualified children for an already-qualified
+    parent to be staged directly under ``.literate/native-projects/<child>`` before
+    atomic registration via ``litai project native-child plan-add``.
+    """
+    from literate_ai.adapters.conversion_authority import (
+        ConversionAuthorityError,
+        FilesystemConversionAuthorityStore,
+        require_native_project_path,
+    )
+
+    try:
+        adopted = discover_project(source_root)
+    except Exception:
+        return False
+    if adopted is None:
+        return False
+    native_root = adopted.context.framework_path(".literate/native-projects")
+    if project_target.parent != native_root or _contained(native_root, source_root):
+        return False
+    try:
+        require_native_project_path(adopted, project_target)
+        state = FilesystemConversionAuthorityStore(adopted.root).load_optional()
+    except ConversionAuthorityError:
+        return False
+    return state is not None
+
+
 def _source_root(descriptor: Path, case: dict[str, Any]) -> Path:
     raw = case["source_root"]
     if not isinstance(raw, str) or not raw.strip():
@@ -3903,6 +3934,20 @@ def _spec_from_args(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 if replacement_requested
                 else {ConversionAuthorityStage.RETAINED}
             ):
+                if (
+                    integration_state is not None
+                    and integration_state.stage is ConversionAuthorityStage.QUALIFIED
+                ):
+                    raise CliFailure(
+                        "promotion.integration_stage_invalid",
+                        "native promotion integration requires retained conversion "
+                        "authority; for an already-qualified parent, stage a "
+                        "standalone child beneath .literate/native-projects/ with "
+                        "--project-target, qualify it with `litai spec qualify`, "
+                        "and register it atomically via `litai project native-child "
+                        "plan-add` and `apply` (or qualify a genuinely authored "
+                        "Component graph via `litai project qualify plan`)",
+                    )
                 raise CliFailure(
                     "promotion.integration_stage_invalid",
                     "native promotion integration requires retained conversion "
@@ -3930,8 +3975,13 @@ def _spec_from_args(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             if project_target == target or (
                 integration_project is None
                 and (
-                    _contained(source_root, project_target)
-                    or _contained(project_target, source_root)
+                    _contained(project_target, source_root)
+                    or (
+                        _contained(source_root, project_target)
+                        and not _is_designated_native_child_target(
+                            source_root, project_target
+                        )
+                    )
                 )
             ):
                 raise CliFailure(
@@ -4652,7 +4702,10 @@ def _spec_from_args(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         except AuthorityProjectionStoreError as exc:
             raise CliFailure(
                 "qualification.authority_projection_required",
-                "qualification requires a valid Component authority projection",
+                "qualification requires a valid Component authority projection; "
+                "for a genuinely authored Component without source-promotion "
+                "history, use `litai project qualify plan` and "
+                "`litai project qualify apply`",
             ) from exc
         recertify_current_qualified = bool(args.recertify_current_qualified)
         prior_project_configuration = None

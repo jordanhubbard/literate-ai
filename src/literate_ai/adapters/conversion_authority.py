@@ -539,8 +539,14 @@ def evidence_for_conversion_stage(
 
     # Refresh preserves recorded stages and conversion evidence as history. No
     # later promotion may use that history in place of a freshly earned receipt.
-    if any((project.root / ".literate/retained-scope-refresh").glob("*.json")) or any(
-        (project.root / ".literate/retained-harness-readmission").glob("*.json")
+    history_roots = (
+        project.context.framework_path(".literate/retained-scope-refresh"),
+        project.context.framework_path(".literate/retained-harness-readmission"),
+        project.root / ".literate/retained-scope-refresh",
+        project.root / ".literate/retained-harness-readmission",
+    )
+    if any(
+        history.is_dir() and any(history.glob("*.json")) for history in history_roots
     ):
         _current_receipt_identity(project)
     if stage is ConversionAuthorityStage.RETAINED:

@@ -2867,8 +2867,17 @@ files), or the existing pruned-filesystem policy when Git is unavailable. It doe
 not redetect or replace admitted harness commands, edit source, or advance conversion
 stages. The default single-wrapper path executes no harness; refined Component
 execution occurs only with `--run-component-baselines`. Indirect source/metadata
-paths and already specification-authoritative projects refuse. Inspect a new plan
-after any input drift; an unchanged plan applies as a no-op.
+paths refuse. When an adopted project is already at `qualified`, refresh succeeds if
+and only if its qualification rests on independently registered, disjoint qualified
+native children outside the retained implementation and the parent itself holds no
+promoted Component authority projection; the plan binds the current native child
+registry and verified qualified projection identities, preserves `qualified`
+authority, and makes the old retained receipt stale until `project test-receipt
+run-retained` and `project test-receipt update` earn a current receipt covering the
+revised scope. Projects whose own source is promoted into the parent's Component
+authority projection remain refused because specification authority owns changes to
+promoted source. Inspect a new plan after any input drift; an unchanged plan applies
+as a no-op.
 
 The original baseline, wrapper parity, lift-shift evidence and receipt remain on
 disk. Reviewed refresh plans are retained beneath `.literate/retained-scope-refresh/`
