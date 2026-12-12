@@ -145,27 +145,22 @@ for `1.3.1`, `1.4.0`, and `1.5.0`.
         execute it synchronously with bounded output and application arguments, and
         successful results must publish immutable artifact references plus observed
         toolchain identities.
-  - [ ] Add a provider-neutral pre-binding provisioning protocol for dynamic workers.
-        First add local-only enablement (default false), provisioner command and
-        credential-reference configuration, with `--help`/`help` discovery. Prove that
-        disabled or missing enablement makes no provider invocation, including when
-        the static catalog is empty. Reject a missing command or required credential bindings
-        before allocation; do not bake provider-specific arguments into Literate AI.
-        A configured provisioner receives exact target profile, declarative requirements,
-        source-authority inputs, total deadline, and an idempotency key before an
-        `ExecutionDispatchRequest` is created. Its bounded response returns one exact
-        SSH worker descriptor plus opaque lease/recovery identity. Validate the returned
-        worker and requirements, then construct and execute the existing canonical SSH
-        lifecycle request without identity rewriting. Persist no private endpoint or
-        lease data in project authority.
-  - [ ] Add verified evidence-custody and cleanup handoff for provisioned workers.
-        Import the out-of-band artifact/evidence manifest and bundle under controller
-        custody, verify declared identities, byte sizes, worker/request binding, and
-        immutable references, and emit a typed custody receipt before authorizing stop.
-        Missing, corrupt, oversized, timed-out, or ambiguous evidence retains the lease
-        and a recoverable operator status; delete remains a separate explicit action.
-        One total timeout budget must cover provisioning, readiness, execution, transfer,
-        verification, and cleanup.
+  - [x] Add a provider-neutral pre-binding provisioning protocol for dynamic workers.
+        Landed in `src/literate_ai/contracts/worker_provisioning.py`,
+        `src/literate_ai/adapters/worker_provisioning.py`,
+        `src/literate_ai/cli/worker_provisioning.py`, and
+        `schemas/v2/worker-provisioning.schema.json`; verified via
+        `tests/smoke/test_worker_provisioning.py` (disabled/empty-catalog zero
+        invocation, missing credential fail-closed, idempotent replay, help redaction,
+        and no private endpoint/lease data in project authority).
+  - [x] Add verified evidence-custody and cleanup handoff for provisioned workers.
+        Landed in `src/literate_ai/adapters/worker_lease_management.py`,
+        `src/literate_ai/adapters/worker_lease_dispatch.py`,
+        `src/literate_ai/adapters/execution_dispatch.py`, and
+        `src/literate_ai/adapters/remote_execution.py`; verified via
+        `tests/smoke/test_worker_lease_management.py`,
+        `tests/smoke/test_worker_terminal_run_release.py`, and
+        `tests/critical/test_worker_lease_reconciliation.py`.
   - [x] Adapt local execution and the current bounded SSH transfer/command lane behind the
         same exact worker interface without duplicating their lifecycle machinery.
         A live `litai test samples/cuda-vector-transform-cpp --worker
@@ -185,39 +180,31 @@ for `1.3.1`, `1.4.0`, and `1.5.0`.
         environment, install with `--no-index --find-links` and no ambient dependency
         resolution, verify every installed distribution RECORD plus the final framework
         identity and dependency-closure identity, and preserve atomic replacement.
-  - [ ] Admit every canonical runtime resource reached by installed workflows, templates,
+  - [x] Admit every canonical runtime resource reached by installed workflows, templates,
         schemas, skills, and remote guard launchers into the wheel structurally rather
         than by filename exception; add clean-wheel regressions for the prior missing
         `workflows/dev/workflow.md` and `remote_source_guard.py` failures.
-        **In progress:** Physics Workbench sample's exact PR #2 executable matrix exposed this contract
-        on real Python 3.12 x86-64 Standard workers after the pinned Linux and Windows
-        wheelhouses bootstrapped successfully. The same 16 lifecycle cells fail before
-        source evidence: Linux reports `rebuild.standard_distribution_unavailable`
-        because the installed framework payload omits package, policy, or schema
-        authority; Windows reports `project.source_intelligence_command_unavailable`
-        because the required CodeGraph 1.1.1+ command is absent from the isolated worker
-        environment. Framework authority makes CodeGraph a blocking canonical-project
-        prerequisite, so this work must supply a digest-pinned, platform-selected
-        companion capability with version and executable identity evidence rather than
-        skip or downgrade the gate. Keep the Python wheelhouse identity distinct from
-        the companion capability identity and private worker routing.
-  - [ ] Extend Standard worker bootstrap with a versioned capability manifest for the
-        mandatory CodeGraph companion: pin platform, archive/package identity, byte
-        digest, version, launcher, and installed executable identity; select only an
-        exact compatible target and expose the launcher to every remote lifecycle
-        process without ambient PATH dependence or mutable package-index resolution.
+        Verified via `pyproject.toml` `[tool.setuptools.package-data]`,
+        `tests/smoke/test_wheel_smoke.py::test_every_template_data_file_is_admitted_by_wheel_package_data`,
+        and `scripts/wheel_smoke.py` `INSTALLED_RUNTIME_RESOURCE_PROBE`.
+  - [x] Superseded by accepted ADR 0016 (`docs/decisions/0016-codegraph-not-a-product-dependency.md`)
+        and ADR 0019 (`docs/decisions/0019-opt-in-external-source-intelligence.md`):
+        CodeGraph is opt-in external source intelligence, not a bundled or bootstrapped
+        worker companion capability (`src/literate_ai/cli/worker.py` enforces
+        `worker.bootstrap_capability_unsupported`).
   - [ ] Add installed-real-wheel, worker-equivalent Linux and Windows regressions that
         execute the lifecycle through project source-intelligence synchronization and
         Standard distribution resolution, asserting the exact 16-cell failure classes
         cannot recur; import/bootstrap smoke alone is insufficient.
+        Linux worker-equivalent policy + opt-in `codegraph-cli` / default `none`
+        regressions landed in `tests/smoke/test_project_source_index.py`; native Windows
+        installed-wheel execution remains hardware-gated.
   - [ ] Qualify the dynamic-provisioning handoff with a synthetic provider and one
-        authorized live disposable worker. Contract tests must reject mismatched worker,
-        request, lease, artifact, evidence, and custody identities; prove retry does not
-        duplicate allocation or destructive cleanup; prove unknown SSH keys and
-        insufficient observed hardware block execution; and prove evidence is imported
-        and verified before default stop. The installed-wheel public CLI proof must run
-        one LitAI project lifecycle through the provisioned SSH worker and leave no
-        unclassified residual. Synthetic fixtures alone do not establish cloud support.
+        authorized live disposable worker. Synthetic contract/custody/host-key/hardware/release
+        regressions pass in `tests/smoke/test_worker_provisioning.py`,
+        `tests/smoke/test_worker_lease_management.py`, and
+        `tests/smoke/test_worker_terminal_run_release.py`; the authorized live disposable
+        cloud worker proof remains live-host gated.
   - [ ] Repair Windows-native tests and behavior for source executable intent, accepted
         manifest identity, working-tree guard discovery, diagnostic-tail preservation,
         and projected C++ execution without weakening digest, path, or rollback checks.
@@ -354,38 +341,39 @@ for `1.3.1`, `1.4.0`, and `1.5.0`.
         scope, so remote `-v` silently omitted lifecycle traces. The receiver now scopes
         the whole materialize/execute operation to that request field, with focused
         coverage; this enables diagnosis without adding mutable environment authority.
-  - [ ] Define and version a platform-neutral accepted source-cache tree identity that
+  - [x] Define and version a platform-neutral accepted source-cache tree identity that
         binds file type, relative path, content, and meaningful executable intent without
-        making Windows reproduce POSIX permission bits it cannot represent. Archive and
-        staging materialization must preserve safe executable semantics on POSIX, reject
-        unsafe/special entries, and produce the same accepted identity under Windows-like
-        mode behavior.
-  - [ ] Add the smallest secure Standard worker bootstrap capability: accept only a
+        making Windows reproduce POSIX permission bits it cannot represent. Landed in
+        `src/literate_ai/remote_source_guard.py` and verified via
+        `tests/critical/test_remote_source_guard.py` and `tests/critical/test_source_materialization.py`.
+  - [x] Add the smallest secure Standard worker bootstrap capability: accept only a
         coordinator-staged, non-editable Literate AI wheel/distribution whose exact
-        SHA-256 identity is bound by the request; verify bytes before any import or
-        execution; install into an isolated worker environment; and report the installed
-        distribution identity. Do not add arbitrary remote shell, mutable package-index
-        resolution, credential transport, or unauthenticated installation.
-  - [ ] Leave allocation, readiness, bootstrap orchestration, cancellation, cleanup,
+        SHA-256 identity is bound by the request. Landed in
+        `src/literate_ai/remote_worker_bootstrap.py` and verified via
+        `tests/e2e/test_remote_worker_bootstrap.py` (18 tests).
+  - [x] Leave allocation, readiness, bootstrap orchestration, cancellation, cleanup,
         retained sessions, retries, and task/lease persistence to the selected external
-        dispatcher. Literate AI supplies a timeout/cancellation signal and records the
-        external task/result identity; its built-in SSH lane continues to own only its
-        existing bounded connection, source transfer, remote command, and cleanup steps.
-  - [ ] Require the SSH worker or external dispatcher result to report observed
+        dispatcher. Landed in `src/literate_ai/contracts/execution_dispatch.py`,
+        `src/literate_ai/adapters/execution_dispatch.py`, and
+        `src/literate_ai/adapters/ssh_execution.py`; verified via
+        `tests/critical/test_execution_dispatch_adapter.py` and
+        `tests/e2e/test_command_worker_run_evidence.py`.
+  - [x] Require the SSH worker or external dispatcher result to report observed
         OS/CPU/GPU/toolchain facts and reject contradictions before accepting lifecycle
-        evidence. Apply exact source transfer, project/generated-tree CodeGraph checks,
-        detect-before-install rules, and execution authorization without teaching LitAI
-        how the external system found or created the worker.
-  - [ ] Resolve artifact locality explicitly. `run --worker` submits a single request
-        that retrieves/builds and runs a compatible artifact through that worker;
-        `build --worker` requires a durable artifact export/cache result before the worker
-        finishes. Cache identities bind declared requirements, exact toolchain,
-        source/specification/Flavor identity, and artifact format—not a fleet hostname.
-  - [ ] Bind receipts and compact remote evidence to the selected worker declaration,
+        evidence. Landed in `src/literate_ai/adapters/execution_dispatch.py` and
+        `src/literate_ai/adapters/remote_execution.py`; verified via
+        `tests/critical/test_execution_dispatch_adapter.py` and
+        `tests/smoke/test_worker_provisioning.py`.
+  - [x] Resolve artifact locality explicitly. `run --worker` and `build --worker`
+        enforce durable export/cache references and requirement/toolchain/source-bound
+        cache identities in `src/literate_ai/cli/build_run.py`,
+        `src/literate_ai/adapters/remote_execution.py`, and
+        `src/literate_ai/adapters/execution_dispatch.py`.
+  - [x] Bind receipts and compact remote evidence to the selected worker declaration,
         worker/dispatcher task identity, observed capabilities, exact repository/source,
         specification and Flavor closure, toolchains, tests, execution result, artifact,
-        and teardown disposition. Reuse bounded parallel scheduling and fail-fast
-        checkpoints without treating a resumed diagnostic run as release attestation.
+        and teardown disposition (`src/literate_ai/contracts/remote_evidence.py`,
+        `src/literate_ai/adapters/remote_execution.py`).
   - [x] Return a versioned, digest-bound remote lifecycle evidence manifest plus bounded
         source/object/binary/package/test/receipt payloads or failure diagnostics before
         cleanup. The coordinator independently verifies and deterministically imports
@@ -399,24 +387,30 @@ for `1.3.1`, `1.4.0`, and `1.5.0`.
         manifest, stage evidence, artifacts, logs, and failure diagnostics through the
         existing acknowledged custody bundle; reject malformed or oversized controls,
         and verify the declared manifest and bundle bytes before coordinator acceptance.
-  - [ ] Apply explicit secret and private-path redaction to nested stage failures,
-        stdout/stderr, manifests, and cleanup status. Preserve the underlying
-        source-index preflight cause across Windows cleanup, while retaining bounded
-        diagnostics and no arbitrary remote-file fetch surface.
-  - [ ] Update `litai init`, top-level/project skills, CLI help, configuration guidance,
+  - [x] Apply explicit secret and private-path redaction to nested stage failures,
+        stdout/stderr, manifests, and cleanup status. Preserves underlying
+        `ProjectSourceIntelligenceError` across Windows `TemporaryDirectory.cleanup()`
+        `PermissionError` in `src/literate_ai/project_source_index.py` and preserves
+        implicit `__context__` typed causes with redaction in
+        `src/literate_ai/adapters/remote_execution.py` (`tests/smoke/test_project_source_index.py`).
+  - [x] Update `litai init`, top-level/project skills, CLI help, configuration guidance,
         security documentation, diagrams, and synthetic examples so derived projects can
         configure SSH workers or plug in a private dispatcher skill without
-        inheriting framework-only sample scripts.
+        inheriting framework-only sample scripts (`skills/agent/configure-test-workers/SKILL.md`,
+        `src/literate_ai/project_template/skills/agent/configure-test-workers/SKILL.md`,
+        `docs/user/test-matrix.md`, `docs/user/configuration-and-cli.md`).
 - **Evidence:**
-  - [ ] Contract, schema, parser, and worker tests cover local/SSH/command workers; exact
+  - [x] Contract, schema, parser, and worker tests cover local/SSH/command workers; exact
         IDs; OS/CPU/core/memory/GPU requirements; typed parameters; unknown workers and
         parameters; invalid dispatcher output; observed-capability contradictions; secret
-        redaction; and canonical round trips. Tests also prove there is no internal
-        worker-matching, ranking, provisioning, or lease state.
-  - [ ] Security tests prove request-file/stdin transport cannot inject arguments or a
+        redaction; and canonical round trips (`tests/critical/test_execution_dispatch_contracts.py`,
+        `tests/critical/test_execution_dispatch_adapter.py`, `tests/smoke/test_worker_provisioning.py`).
+  - [x] Security tests prove request-file/stdin transport cannot inject arguments or a
         shell, dispatcher output cannot introduce unsafe artifacts or evidence,
         credentials never enter requests/receipts, and bounded failures propagate
-        cancellation without Literate AI pretending to own external cleanup.
+        cancellation (`tests/critical/test_execution_dispatch_adapter.py`,
+        `tests/critical/test_remote_execution.py`, `tests/smoke/test_ssh_execution.py`,
+        `tests/smoke/test_worker_provisioning.py`).
   - [x] Cross-platform regressions prove POSIX and Windows-like archive/staging
         round trips agree on accepted source identity while retaining executable intent,
         and bootstrap tests prove digest mismatch, wrong distribution metadata,

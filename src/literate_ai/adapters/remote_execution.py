@@ -283,7 +283,11 @@ def _redact_diagnostic(value: object, *, limit: int = 8192) -> str:
 
 
 def _failure_diagnostic(exc: Exception) -> RemoteFailureDiagnostic:
-    cause = exc.__cause__
+    cause = (
+        exc.__cause__
+        if exc.__cause__ is not None
+        else (None if exc.__suppress_context__ else exc.__context__)
+    )
     stdout = getattr(exc, "stdout", None)
     stderr = getattr(exc, "stderr", None)
     if cause is not None:

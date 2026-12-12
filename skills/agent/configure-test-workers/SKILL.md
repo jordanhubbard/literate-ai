@@ -36,11 +36,13 @@ conventions.
 4. Static registrations are sufficient; do not provision merely because capacity is
    missing. Dynamic allocation requires explicit enablement in the user's local
    configuration, a user-supplied provisioner command, and user-supplied credential
-   bindings. When enabled, inspect that command's `--help` or `help` before using the
-   user's private routing workflow. Keep provider-specific arguments in that workflow;
-   do not invent framework configuration fields or imply that the planned automatic
-   provisioning handoff already exists. Materialize assignments outside version control.
-   Never copy routing commands, credentials, API keys, or resolved nodes into the project.
+   bindings. When enabled, inspect that command's `--help` or `help` before using
+   `litai worker provision` / `litai worker provisioner` (`observe`, `recover`,
+   `release`, `reconcile`) or the user's private routing workflow. Keep
+   provider-specific arguments in that workflow; automatic scheduling remains
+   separate and static workers stay supported. Materialize assignments outside
+   version control. Never copy routing commands, credentials, API keys, or
+   resolved nodes into the project.
 5. Run the detect-before-install skill on each assigned worker before Git acquisition or
    sample execution. Then follow the checkout-git-repository skill for any Git-backed
    workspace so shallow history, recursive submodules, and LFS hydration share one
