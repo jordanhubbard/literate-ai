@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:literate-ai:schema:v2:ipc-surface-stdio-acceptance",
+  "title": "Verifier-owned stdio JSON-RPC / MCP IPC-surface conformance contract (@3)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "specification_set_identity",
+    "protocol",
+    "declared_schema_identity",
+    "surface_version",
+    "compatibility",
+    "process",
+    "description_probe",
+    "request_cases"
+  ],
+  "properties": {
+    "schema": { "const": "literate-ai/ipc-surface-conformance-acceptance@3" },
+    "specification_set_identity": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "protocol": { "const": "mcp" },
+    "declared_schema_identity": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "surface_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "compatibility": { "type": "object" },
+    "process": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "arguments": { "type": "array", "items": { "type": "string" } },
+        "environment": { "type": "object", "additionalProperties": { "type": "string" } },
+        "startup_timeout_seconds": { "type": "number", "exclusiveMinimum": 0, "maximum": 300 },
+        "timeout_seconds": { "type": "number", "exclusiveMinimum": 0, "maximum": 300 },
+        "shutdown_timeout_seconds": { "type": "number", "exclusiveMinimum": 0, "maximum": 30 },
+        "stdout_limit_bytes": { "type": "integer", "minimum": 1, "maximum": 16777216 },
+        "stderr_limit_bytes": { "type": "integer", "minimum": 1, "maximum": 16777216 }
+      }
+    },
+    "description_probe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocol_version",
+        "client_name",
+        "client_version",
+        "expected_capabilities",
+        "initialize_request_id",
+        "discovery_request_ids",
+        "timeout_milliseconds"
+      ],
+      "properties": {
+        "protocol_version": { "const": "2025-11-25" },
+        "client_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "client_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "expected_capabilities": {
+          "type": "array",
+          "items": { "enum": ["tools", "resources"] }
+        },
+        "expected_tools": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "expected_resources": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "initialize_request_id": { "type": ["integer", "string"] },
+        "discovery_request_ids": { "type": "object" },
+        "expected_server_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "expected_server_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "permitted_notifications": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "timeout_milliseconds": { "type": "integer", "minimum": 1, "maximum": 120000 },
+        "max_frame_bytes": { "type": "integer", "minimum": 1, "maximum": 1048576 },
+        "max_nesting_depth": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "max_collection_items": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "max_messages_sent": { "type": "integer", "minimum": 1, "maximum": 128 },
+        "max_messages_received": { "type": "integer", "minimum": 1, "maximum": 128 }
+      }
+    },
+    "request_cases": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "request_id",
+          "method",
+          "params",
+          "expected_kind",
+          "expected_value",
+          "timeout_milliseconds"
+        ],
+        "properties": {
+          "request_id": { "type": ["integer", "string", "null"] },
+          "method": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "params": { "type": ["object", "array", "null"] },
+          "expected_kind": { "enum": ["result", "error"] },
+          "expected_value": {},
+          "comparison": { "enum": ["json-value", "byte-exact"] },
+          "expected_raw_bytes_hex": { "type": "string", "pattern": "^(?:[0-9a-f]{2})+$" },
+          "raw_request_line": { "type": "string", "minLength": 1 },
+          "timeout_milliseconds": { "type": "integer", "minimum": 1, "maximum": 120000 },
+          "permitted_notifications": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+        }
+      }
+    }
+  }
+}

@@ -646,6 +646,7 @@ class _StandardLocalServiceAcceptanceMixin:
         """
 
         from literate_ai.adapters._grpc_oracle import GrpcReflectionProbe
+        from literate_ai.adapters._stdio_oracle import StdioMcpDescriptionProbe
         from literate_ai.adapters.component_acceptance import (
             IpcSurfaceConformanceAcceptance,
         )
@@ -659,6 +660,70 @@ class _StandardLocalServiceAcceptanceMixin:
         if not isinstance(contract, IpcSurfaceConformanceAcceptance):
             raise LocalStandardLifecycleError(
                 "ipc-surface conformance contract is not typed"
+            )
+        if isinstance(contract.description_probe, StdioMcpDescriptionProbe):
+            from literate_ai.adapters.stdio_surface_acceptance import (
+                StdioIpcSurfaceProbe,
+            )
+
+            stdio_probe = (
+                self.ipc_surface_probe
+                if isinstance(self.ipc_surface_probe, StdioIpcSurfaceProbe)
+                else StdioIpcSurfaceProbe()
+            )
+            with self._packaged_service_command(
+                custody,
+                package_entrypoint,
+                arguments=tuple(contract.arguments),
+                environment=dict(contract.environment),
+            ) as scope:
+                try:
+                    trace_subprocess(
+                        scope.argv,
+                        cwd=custody.root,
+                        environment=dict(scope.environment),
+                    )
+                    observation = stdio_probe.observe_command(
+                        scope.argv,
+                        cwd=custody.root,
+                        environment=dict(scope.environment),
+                        contract=contract,
+                        timeout_seconds=contract.process_timeout_seconds,
+                    )
+                    decision = decide_ipc_surface_conformance(contract, observation)
+                except IpcSurfaceAcceptanceError as exc:
+                    raise LocalStandardLifecycleError(
+                        f"{exc.code}: {exc.message}"
+                    ) from exc
+            if _call_local_tree_identity(custody.root) != custody.tree_identity:
+                raise LocalStandardLifecycleError(
+                    "ipc-surface acceptance mutated immutable package custody"
+                )
+            tool_identity = stdio_probe.tool_identity
+            if not isinstance(tool_identity, ContentIdentity):
+                raise LocalStandardLifecycleError(
+                    "ipc-surface probe has no typed tool identity"
+                )
+            return self._service_acceptance_identity(
+                {
+                    "native_observation": {
+                        "served_description_hex": (
+                            observation.served_description_bytes.hex()
+                        ),
+                        "protocol_detail": observation.protocol_detail,
+                    },
+                    "schema": "literate-ai/local-ipc-surface-conformance-acceptance@1",
+                    "package_plan_identity": package_plan.identity.uri,
+                    "package_result_identity": package_result.identity.uri,
+                    "root_integration_test_identity": (
+                        root_integration_test_identity.uri
+                    ),
+                    "packaged_execution_identity": packaged_execution_identity.uri,
+                    "contract_identity": contract.identity.uri,
+                    "ipc_surface_probe_identity": tool_identity.uri,
+                    "conformance": decision,
+                },
+                scope,
             )
         probe = self.ipc_surface_probe
         if probe is None:

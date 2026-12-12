@@ -57,6 +57,11 @@ from literate_ai.adapters._grpc_oracle import (
     load_grpc_declarations,
 )
 from literate_ai.adapters._processes import run_with_tree_kill
+from literate_ai.adapters._stdio_oracle import (
+    StdioMcpDescriptionProbe,
+    StdioRpcCallCase,
+    load_stdio_declarations,
+)
 from literate_ai.adapters.lifecycle import LocalIndependentAcceptanceCase
 from literate_ai.contracts import (
     NATIVE_CLI_ENTRYPOINT_KIND,
@@ -79,6 +84,7 @@ LINT_RENDER_SCHEMA = "literate-ai/lint-render-acceptance@1"
 BROWSER_SCHEMA = "literate-ai/browser-interaction-acceptance@1"
 IPC_SURFACE_SCHEMA = "literate-ai/ipc-surface-conformance-acceptance@1"
 IPC_SURFACE_NATIVE_SCHEMA = "literate-ai/ipc-surface-conformance-acceptance@2"
+IPC_SURFACE_STDIO_SCHEMA = "literate-ai/ipc-surface-conformance-acceptance@3"
 LIBRARY_SCHEMA = "literate-ai/library-acceptance-oracle@1"
 ACCEPTANCE_DIRECTORY = "verification/acceptance"
 PYTHON_PLACEHOLDER = "{python}"
@@ -1143,8 +1149,12 @@ class IpcSurfaceConformanceAcceptance:
     compatibility: CompatibilityPromise
     arguments: tuple[str, ...]
     environment: tuple[tuple[str, str], ...]
-    description_probe: ServiceHttpProbe | GrpcReflectionProbe
-    request_cases: tuple[ServiceHttpProbe, ...] | tuple[GrpcBoundCallCase, ...]
+    description_probe: ServiceHttpProbe | GrpcReflectionProbe | StdioMcpDescriptionProbe
+    request_cases: (
+        tuple[ServiceHttpProbe, ...]
+        | tuple[GrpcBoundCallCase, ...]
+        | tuple[StdioRpcCallCase, ...]
+    )
     startup_timeout_seconds: float
     process_timeout_seconds: float
     shutdown_timeout_seconds: float
@@ -1157,13 +1167,15 @@ class IpcSurfaceConformanceAcceptance:
 
     @property
     def identity(self) -> ContentIdentity:
+        if isinstance(self.description_probe, StdioMcpDescriptionProbe):
+            schema = IPC_SURFACE_STDIO_SCHEMA
+        elif isinstance(self.description_probe, GrpcReflectionProbe):
+            schema = IPC_SURFACE_NATIVE_SCHEMA
+        else:
+            schema = IPC_SURFACE_SCHEMA
         return canonical_identity(
             {
-                "schema": (
-                    IPC_SURFACE_NATIVE_SCHEMA
-                    if isinstance(self.description_probe, GrpcReflectionProbe)
-                    else IPC_SURFACE_SCHEMA
-                ),
+                "schema": schema,
                 "component": self.component,
                 "specification_set_identity": self.specification_set_identity,
                 "protocol": self.protocol,
@@ -1174,12 +1186,15 @@ class IpcSurfaceConformanceAcceptance:
                 "environment": dict(self.environment),
                 "description_probe": (
                     self.description_probe.to_document()
-                    if isinstance(self.description_probe, GrpcReflectionProbe)
+                    if isinstance(
+                        self.description_probe,
+                        (GrpcReflectionProbe, StdioMcpDescriptionProbe),
+                    )
                     else _probe_identity_document(self.description_probe)
                 ),
                 "request_cases": [
                     case.to_document()
-                    if isinstance(case, GrpcBoundCallCase)
+                    if isinstance(case, (GrpcBoundCallCase, StdioRpcCallCase))
                     else _probe_identity_document(case)
                     for case in self.request_cases
                 ],
@@ -1780,7 +1795,12 @@ def load_ipc_surface_conformance_acceptance(
     """
 
     document = _read_document(
-        path, expected_schema=(IPC_SURFACE_SCHEMA, IPC_SURFACE_NATIVE_SCHEMA)
+        path,
+        expected_schema=(
+            IPC_SURFACE_SCHEMA,
+            IPC_SURFACE_NATIVE_SCHEMA,
+            IPC_SURFACE_STDIO_SCHEMA,
+        ),
     )
     _strict_keys(
         document,
@@ -1892,6 +1912,22 @@ def load_ipc_surface_conformance_acceptance(
             )
         try:
             description_probe, parsed_cases = load_grpc_declarations(
+                document.get("description_probe"),
+                request_cases,
+                declared_schema_identity,
+            )
+        except (ValueError, TypeError) as exc:
+            raise ComponentAcceptanceError(
+                "component_acceptance.contract_invalid", f"{path}: {exc}"
+            ) from exc
+    elif document["schema"] == IPC_SURFACE_STDIO_SCHEMA:
+        if protocol != "mcp":
+            raise ComponentAcceptanceError(
+                "component_acceptance.contract_invalid",
+                "native stdio IPC @3 requires protocol mcp",
+            )
+        try:
+            description_probe, parsed_cases = load_stdio_declarations(
                 document.get("description_probe"),
                 request_cases,
                 declared_schema_identity,
@@ -2751,6 +2787,7 @@ def resolve_component_acceptance_oracle(
                 if _declared_oracle_schema(path) in (
                     IPC_SURFACE_SCHEMA,
                     IPC_SURFACE_NATIVE_SCHEMA,
+                    IPC_SURFACE_STDIO_SCHEMA,
                 ):
                     oracle = load_ipc_surface_conformance_acceptance(path, name)
                 else:
@@ -2793,6 +2830,7 @@ def resolve_component_acceptance_oracle(
         if _declared_oracle_schema(path) in (
             IPC_SURFACE_SCHEMA,
             IPC_SURFACE_NATIVE_SCHEMA,
+            IPC_SURFACE_STDIO_SCHEMA,
         ):
             return load_ipc_surface_conformance_acceptance(path, name)
         return load_persistent_service_acceptance(path, name)
@@ -2832,6 +2870,7 @@ __all__ = [
     "INDEPENDENT_ACCEPTANCE_EXEMPT_SCHEMA",
     "IPC_SURFACE_SCHEMA",
     "IPC_SURFACE_NATIVE_SCHEMA",
+    "IPC_SURFACE_STDIO_SCHEMA",
     "LIBRARY_SCHEMA",
     "LINT_RENDER_SCHEMA",
     "NATIVE_CLI_SCHEMA",
