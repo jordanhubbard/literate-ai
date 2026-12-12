@@ -402,3 +402,132 @@ class WindowsGateIsolationTests(unittest.TestCase):
         self.assertIn(f"--basetemp={temporary / 'pytest'}", parallel)
         self.assertEqual(tuple(parallel[-4:]), self.gate._TEST_ROOTS)
         self.assertIn(f"--deselect={self.gate._ADMITTED_RECEIVER_TEST}", parallel)
+
+    def test_wheel_step_uses_unique_per_attempt_timing_reports_and_retains_on_failure(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "repo"
+            root.mkdir()
+            environment = root / "env"
+            python = self.gate._environment_python(environment)
+            python.parent.mkdir(parents=True)
+            python.touch()
+            reports = []
+            original_run = self.gate._run
+
+            def execute(argv, env, *, step):
+                self.assertEqual(step, "wheel")
+                self.assertIn("scripts/wheel_smoke.py", argv)
+                self.assertIn("--require-cache-continuation", argv)
+                report_index = argv.index("--timing-report") + 1
+                report = Path(argv[report_index])
+                self.assertEqual(report.name, "wheel-timings.json")
+                self.assertTrue(report.parent.name.startswith("wg-"))
+                self.assertEqual(report.parent.parent, root / "_build")
+                reports.append(report)
+                program = (
+                    "import json, sys\n"
+                    "from pathlib import Path\n"
+                    "target = Path(sys.argv[1])\n"
+                    "target.parent.mkdir(parents=True, exist_ok=True)\n"
+                    "payload = {'schema': 'literate-ai/wheel-smoke-timings@1', "
+                    "'spans': [{'stage': 'build-wheel', 'seconds': 1.25}]}\n"
+                    "tmp = target.with_name(target.name + '.tmp')\n"
+                    "tmp.write_text(json.dumps(payload), encoding='utf-8')\n"
+                    "tmp.replace(target)\n"
+                    "raise SystemExit(7)\n"
+                )
+                original_run(
+                    [sys.executable, "-c", program, str(report)], env, step=step
+                )
+
+            with (
+                patch.object(self.gate, "ROOT", root),
+                patch.object(self.gate, "_template_commands", return_value=[]),
+                patch.object(self.gate, "_run", side_effect=execute),
+            ):
+                for _ in range(2):
+                    self.assertEqual(
+                        self.gate.main(
+                            ["--only", "wheel", "--environment", str(environment)]
+                        ),
+                        1,
+                    )
+            self.assertEqual(len(reports), 2)
+            self.assertNotEqual(reports[0], reports[1])
+            for report in reports:
+                data = json.loads(report.read_text(encoding="utf-8"))
+                self.assertEqual(data["schema"], "literate-ai/wheel-smoke-timings@1")
+                self.assertEqual(
+                    data["spans"], [{"stage": "build-wheel", "seconds": 1.25}]
+                )
+                self.assertNotIn(str(root), report.read_text(encoding="utf-8"))
+
+    def test_wheel_timing_report_survives_watchdog_timeout_and_parallel_wiring(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "repo"
+            root.mkdir()
+            environment = root / "env"
+            python = self.gate._environment_python(environment)
+            python.parent.mkdir(parents=True)
+            python.touch()
+            parallel_commands = []
+            with (
+                patch.object(self.gate, "ROOT", root),
+                patch.object(self.gate, "_template_commands", return_value=[]),
+                patch.object(self.gate, "_run"),
+                patch.object(
+                    self.gate,
+                    "_run_parallel_checks",
+                    side_effect=lambda commands, *_a: parallel_commands.extend(
+                        commands
+                    ),
+                ),
+            ):
+                self.assertEqual(
+                    self.gate.main(
+                        [
+                            "--only",
+                            "wheel",
+                            "--only",
+                            "tests",
+                            "--environment",
+                            str(environment),
+                        ]
+                    ),
+                    0,
+                )
+            wheel_step = dict(parallel_commands)["wheel"]
+            self.assertIn("--require-cache-continuation", wheel_step)
+            report = Path(wheel_step[wheel_step.index("--timing-report") + 1])
+            self.assertEqual(report.name, "wheel-timings.json")
+            self.assertEqual(report.parent.parent, root / "_build")
+
+            timeout_report = root / "_build" / "wg-timeout" / "wheel-timings.json"
+            program = (
+                "import json, sys, time\n"
+                "from pathlib import Path\n"
+                "target = Path(sys.argv[1])\n"
+                "target.parent.mkdir(parents=True, exist_ok=True)\n"
+                "payload = {'schema': 'literate-ai/wheel-smoke-timings@1', "
+                "'spans': [{'stage': 'install-wheel', 'seconds': 2.5}]}\n"
+                "tmp = target.with_name(target.name + '.tmp')\n"
+                "tmp.write_text(json.dumps(payload), encoding='utf-8')\n"
+                "tmp.replace(target)\n"
+                "time.sleep(60)\n"
+            )
+            with (
+                patch.object(self.gate, "ROOT", root),
+                patch.object(
+                    self.gate,
+                    "_gate_child_command",
+                    return_value=[sys.executable, "-c", program, str(timeout_report)],
+                ),
+            ):
+                status = self.gate._run_with_budget([], timeout_seconds=5)
+            self.assertEqual(status, 124)
+            retained = json.loads(timeout_report.read_text(encoding="utf-8"))
+            self.assertEqual(
+                retained["spans"], [{"stage": "install-wheel", "seconds": 2.5}]
+            )
