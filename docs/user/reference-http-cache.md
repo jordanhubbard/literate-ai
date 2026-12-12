@@ -140,11 +140,104 @@ temporaries in addition to committed inventory and filesystem overhead. Provisio
 these headrooms before raising budgets for real native artifacts. This reference
 buffers complete objects and is not a streaming multi-tenant cache appliance.
 
+## FreeBSD native unit cache keying
+
+Native FreeBSD build units (`buildworld`, `buildkernel`, `port-origin`, and
+`retained-unit`) are keyed by `FreeBsdNativeUnitCacheInput` in
+`literate_ai.contracts.freebsd_unit_cache` and accessed through
+`FreeBsdUnitSharedCache` in `literate_ai.adapters.cache.freebsd_units`:
+
+- Every key binds Component coordinate and authoring identity, FreeBSD target
+  name, architecture, release string, exact `FreeBsdToolchainIdentity`
+  (compiler family/version, linker identity, FreeBSD ABI, sysroot digest, make
+  identity), sorted flavor selectors, unit identifier, build options, observed
+  source-input digest (`observe_freebsd_unit_inputs`, which hashes files and
+  explicit symlink targets independently of checkout path or mtimes), dependency
+  identities, output media type, and SBOM identity (mandatory for `package` and
+  `container` namespaces).
+- On lookup, `FreeBsdUnitSharedCache` validates every authority field of the
+  relayed manifest (`namespace`, configuration identity, `key_identity`,
+  `authority_identities`, `provider_identity`, `target_identity`,
+  `abi_identity`, `sbom_identity`, `media_type`, `mode`, `size_bytes`) before
+  downloading and full-rehashing the payload bytes. Any authority mismatch or
+  corrupt payload fails closed.
+- Operators can compute keys and exercise `put`/`get` directly with:
+
+```sh
+python -m literate_ai.adapters.cache.freebsd_units key \
+  --input-json /private/unit-input.json --source-dir /path/to/unit-src
+
+LITAI_CACHE_TOKEN="$WRITER_TOKEN" \
+  python -m literate_ai.adapters.cache.freebsd_units put \
+  --configuration /private/writer-cache.json \
+  --local-root /private/worker-a-cache \
+  --input-json /private/unit-input.json \
+  --source-dir /path/to/unit-src \
+  --artifact /private/unit-output.tar.zst
+
+LITAI_CACHE_TOKEN="$READER_TOKEN" \
+  python -m literate_ai.adapters.cache.freebsd_units get \
+  --configuration /private/reader-cache.json \
+  --local-root /private/worker-b-cache \
+  --input-json /private/unit-input.json \
+  --source-dir /path/to/unit-src \
+  --artifact /private/unit-restored.tar.zst
+```
+
+## Operator HTTPS reverse-proxy reference
+
+Production multi-worker deployments must terminate TLS in front of the loopback
+`http_reference` listener. The reverse proxy MUST:
+
+1. Serve TLS 1.2+ with valid certificates (`tls_required: true` on all clients)
+   and bind `http_reference` exclusively to `127.0.0.1`.
+2. Preserve exact URI paths (no normalization/rewriting), `Authorization`, and
+   `If-None-Match` headers on every request, and forbid redirects (`proxy_redirect off`).
+3. Disable proxy response caching and chunked upstream re-encoding so exact
+   `Content-Length` framing and `Cache-Control: no-store` reach the service intact.
+4. Enforce finite header, body, and upstream timeouts aligned with
+   `--maximum-object-bytes` and `--deadline-seconds`, and keep credentials out
+   of access/error logs.
+
+Reference `nginx` location block:
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name cache.example;
+    ssl_certificate     /etc/ssl/cache.example/fullchain.pem;
+    ssl_certificate_key /etc/ssl/cache.example/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    client_max_body_size 64m;
+    client_body_timeout  30s;
+    send_timeout         30s;
+
+    location ^~ /cache/ {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_http_version 1.1;
+        proxy_redirect off;
+        proxy_cache off;
+        proxy_request_buffering on;
+        proxy_buffering off;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 30s;
+        proxy_send_timeout 30s;
+        proxy_set_header Host $host;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header If-None-Match $http_if_none_match;
+        proxy_set_header Accept-Encoding identity;
+    }
+}
+```
+
 ## Qualification boundary
 
-Real loopback HTTP tests exercise the existing client with cold/warm/read-only,
-corrupt and conflicting entries, identical concurrent writers, authentication/path/
-framing refusal, committed and pending quotas, expiry, interrupted bodies and slow
-headers. These tests do not establish production TLS deployment, FreeBSD unit key
-coverage, remote worker transport, two-host speedups or final release qualification.
-Those remain required under issues 4 and 236 and the active release roadmap.
+Real loopback HTTP tests exercise the existing client and
+`FreeBsdUnitSharedCache` with cold/warm/read-only, corrupt and conflicting
+entries, identical concurrent writers, authentication/path/framing refusal,
+committed and pending quotas, expiry, interrupted bodies, slow headers, and
+simulated multi-worker unchanged-rerun and compatible-update workflows. Final
+two-physical-FreeBSD-worker throughput speedup qualification (e.g.,
+`mudflap-freebsd` + `daemon-freebsd` over TLS) remains an operator hardware gate
+against real `buildworld`, `buildkernel`, and poudriere workloads.
