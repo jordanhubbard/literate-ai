@@ -784,8 +784,10 @@ class GuardedMixV2BuildAndVerifyTests(unittest.TestCase):
         )
         pkg_dir = source / "source"
         (pkg_dir / ".literate").mkdir(parents=True)
-        (pkg_dir / "mix-project.json").write_text(json.dumps(intent.to_dict()))
-        (pkg_dir / "main.exs").write_text("IO.puts(:ok)\n")
+        (pkg_dir / "mix-project.json").write_bytes(
+            json.dumps(intent.to_dict()).encode("utf-8")
+        )
+        (pkg_dir / "main.exs").write_bytes(b"IO.puts(:ok)\n")
         components = [
             {
                 "bom-ref": "hex-broadway",
@@ -832,8 +834,8 @@ class GuardedMixV2BuildAndVerifyTests(unittest.TestCase):
                 }
             )
             deps.append({"ref": "hex-broadway", "dependsOn": ["hex-telemetry"]})
-        (pkg_dir / ".literate/sbom.cdx.json").write_text(
-            json.dumps({"components": components, "dependencies": deps})
+        (pkg_dir / ".literate/sbom.cdx.json").write_bytes(
+            json.dumps({"components": components, "dependencies": deps}).encode("utf-8")
         )
         return source
 
@@ -941,7 +943,7 @@ class GuardedMixV2BuildAndVerifyTests(unittest.TestCase):
                 Path(argv[-1]).write_bytes(b"hex-pkg")
                 return BoundedProcessResult(0, b"", b"")
             if Path(argv[-1]).name == "runtime-probe.json":
-                probe = json.loads(Path(argv[-1]).read_text())
+                probe = json.loads(Path(argv[-1]).read_bytes())
                 self.assertEqual(
                     [item["name"] for item in probe["otp_applications"]],
                     ["crypto", "public_key"],
@@ -1055,13 +1057,17 @@ class GuardedMixV2BuildAndVerifyTests(unittest.TestCase):
             # Observe artifact produces BOM with build-managers for telemetry.
             src_authority = prepare_mix_source_authority(
                 {
-                    "source/mix-project.json": (
-                        source / "source/mix-project.json"
-                    ).read_text(),
-                    "source/main.exs": (source / "source/main.exs").read_text(),
+                    "source/mix-project.json": (source / "source/mix-project.json")
+                    .read_bytes()
+                    .decode("utf-8"),
+                    "source/main.exs": (source / "source/main.exs")
+                    .read_bytes()
+                    .decode("utf-8"),
                     "source/.literate/sbom.cdx.json": (
                         source / "source/.literate/sbom.cdx.json"
-                    ).read_text(),
+                    )
+                    .read_bytes()
+                    .decode("utf-8"),
                 }
             )
             evidence = observe_mix_artifact(

@@ -1306,7 +1306,7 @@ class GuardedMixBuilder:
                 self.rebar3_toolchain.require_unchanged(environment)
                 rebar3_dir = objects / "rebar3"
                 rebar3_dir.mkdir(parents=True, exist_ok=True)
-                staged_rebar3 = rebar3_dir / "rebar3"
+                staged_rebar3 = rebar3_dir / Path(self.rebar3_toolchain.executable).name
                 shutil.copy2(self.rebar3_toolchain.executable, staged_rebar3)
                 expected_rebar3_digest = self.rebar3_toolchain.file_bindings[0][1]
                 if executable_file_digest(staged_rebar3) != expected_rebar3_digest:
