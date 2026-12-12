@@ -81,6 +81,8 @@ def _write_mcp_server_script(root: Path, *, mode: str = "normal") -> Path:
         import sys
         import time
 
+        sys.stdout.reconfigure(newline="\\n", encoding="utf-8")
+
         MODE = {mode!r}
         TOOLS = {json.dumps(_TOOLS)}
         RESOURCES = {json.dumps(_RESOURCES)}

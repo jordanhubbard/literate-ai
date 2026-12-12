@@ -20,6 +20,11 @@ if(APPLE)
 elseif(UNIX)
     set_target_properties(vendor_math vendor_factor PROPERTIES
         BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN")
+elseif(MSVC)
+    target_compile_options(vendor_math PRIVATE /Brepro)
+    target_compile_options(vendor_factor PRIVATE /Brepro)
+    target_link_options(vendor_math PRIVATE /BREPRO)
+    target_link_options(vendor_factor PRIVATE /BREPRO)
 endif()
 configure_file(python/vendor_math/__init__.py
     "${CMAKE_BINARY_DIR}/sdk/python/vendor_math/__init__.py" COPYONLY)

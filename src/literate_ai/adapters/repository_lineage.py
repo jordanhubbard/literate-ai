@@ -636,8 +636,7 @@ class GitRepositorySnapshotProvider:
                 "repository_lineage.catalog_oversized",
                 "repository catalog exceeds the tracked-file limit",
             )
-        files: list[RepositoryCatalogFile] = []
-        total = 0
+        entries: list[tuple[str, bytes, str]] = []
         for record in records:
             metadata, separator, raw_path = record.partition(b"\t")
             fields = metadata.split(b" ")
@@ -670,20 +669,83 @@ class GitRepositorySnapshotProvider:
                     "repository_lineage.catalog_unsafe",
                     "repository catalog contains an unsafe path",
                 )
-            blob = self._run(repository, "cat-file", "blob", object_id.decode("ascii"))
-            if blob.returncode != 0:
+            entries.append((path, mode, object_id.decode("ascii")))
+        if not entries:
+            return ResolvedRepositoryCatalog(node, definition, ())
+        batch_input = "".join(f"{oid}\n" for _, _, oid in entries).encode("ascii")
+        try:
+            batch = self._run(
+                repository,
+                "cat-file",
+                "--batch",
+                input_bytes=batch_input,
+                stdout_limit_bytes=_MAX_CATALOG_BYTES + len(entries) * 128,
+            )
+        except GitRepositoryLineageError as exc:
+            if exc.code == "repository_lineage.git_output_limit":
+                raise GitRepositoryLineageError(
+                    "repository_lineage.catalog_oversized",
+                    "repository catalog exceeds the total byte limit",
+                ) from exc
+            raise
+        if batch.returncode != 0:
+            raise GitRepositoryLineageError(
+                "repository_lineage.catalog_unavailable",
+                "repository catalog blob could not be read",
+            )
+        payload = batch.stdout
+        offset = 0
+        files: list[RepositoryCatalogFile] = []
+        total = 0
+        for path, mode, oid in entries:
+            newline = payload.find(b"\n", offset)
+            if newline == -1:
                 raise GitRepositoryLineageError(
                     "repository_lineage.catalog_unavailable",
                     "repository catalog blob could not be read",
                 )
-            total += len(blob.stdout)
+            header = payload[offset:newline]
+            prefix = f"{oid} blob ".encode("ascii")
+            if not header.startswith(prefix):
+                raise GitRepositoryLineageError(
+                    "repository_lineage.catalog_unavailable",
+                    "repository catalog blob could not be read",
+                )
+            try:
+                size = int(header[len(prefix) :])
+            except ValueError as exc:
+                raise GitRepositoryLineageError(
+                    "repository_lineage.catalog_invalid",
+                    "repository catalog blob header is invalid",
+                ) from exc
+            total += size
             if total > _MAX_CATALOG_BYTES:
                 raise GitRepositoryLineageError(
                     "repository_lineage.catalog_oversized",
                     "repository catalog exceeds the total byte limit",
                 )
+            content_start = newline + 1
+            content_end = content_start + size
+            if (
+                content_end >= len(payload)
+                or payload[content_end : content_end + 1] != b"\n"
+            ):
+                raise GitRepositoryLineageError(
+                    "repository_lineage.catalog_unavailable",
+                    "repository catalog blob could not be read",
+                )
             files.append(
-                RepositoryCatalogFile(path, blob.stdout, executable=mode == b"100755")
+                RepositoryCatalogFile(
+                    path,
+                    payload[content_start:content_end],
+                    executable=mode == b"100755",
+                )
+            )
+            offset = content_end + 1
+        if offset != len(payload):
+            raise GitRepositoryLineageError(
+                "repository_lineage.catalog_invalid",
+                "repository catalog batch stream contained unexpected trailing bytes",
             )
         return ResolvedRepositoryCatalog(
             node, definition, tuple(sorted(files, key=lambda x: x.path))
@@ -932,7 +994,13 @@ class GitRepositorySnapshotProvider:
             )
         return result
 
-    def _run(self, repository: Path, *arguments: str) -> BoundedProcessResult:
+    def _run(
+        self,
+        repository: Path,
+        *arguments: str,
+        input_bytes: bytes | None = None,
+        stdout_limit_bytes: int = _MAX_AUTHORITY_BYTES,
+    ) -> BoundedProcessResult:
         executable = shutil.which(self.git_binary)
         if executable is None:
             raise GitRepositoryLineageError(
@@ -973,6 +1041,10 @@ class GitRepositorySnapshotProvider:
             }
         )
         is_fetch = bool(arguments) and arguments[0] == "fetch"
+        extra_kwargs: dict[str, object] = {}
+        if input_bytes is not None:
+            extra_kwargs["input_bytes"] = input_bytes
+            extra_kwargs["input_limit_bytes"] = max(64 * 1024, len(input_bytes))
         try:
             return self._process_runner(
                 (
@@ -994,9 +1066,10 @@ class GitRepositorySnapshotProvider:
                 inactivity_timeout_seconds=(
                     self.deadline_policy.no_progress_seconds if is_fetch else None
                 ),
-                stdout_limit_bytes=_MAX_AUTHORITY_BYTES,
+                stdout_limit_bytes=stdout_limit_bytes,
                 stderr_limit_bytes=_MAX_GIT_DIAGNOSTIC_BYTES,
                 error_prefix="repository_lineage.git",
+                **extra_kwargs,
             )
         except BuildError as exc:
             if exc.code.endswith("_no_progress_timeout"):
@@ -1005,6 +1078,8 @@ class GitRepositorySnapshotProvider:
                 code = "repository_lineage.fetch_timeout"
             elif exc.code.endswith("_output_stream"):
                 code = "repository_lineage.git_output_stream"
+            elif exc.code.endswith("_output_limit"):
+                code = "repository_lineage.git_output_limit"
             else:
                 code = "repository_lineage.git_failed"
             raise GitRepositoryLineageError(

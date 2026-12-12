@@ -218,7 +218,7 @@ class FilesystemQualificationWorkspaceAllocator:
                 "qualification scratch root must be a direct existing directory",
             )
         self.session_root = Path(
-            tempfile.mkdtemp(prefix="litai-qualification-", dir=root)
+            tempfile.mkdtemp(prefix="q-", dir=root)
         ).resolve(strict=True)
         self.session_identity = canonical_identity(
             {
@@ -236,7 +236,7 @@ class FilesystemQualificationWorkspaceAllocator:
     def allocate(
         self, run_identity: ContentIdentity
     ) -> QualificationWorkspaceAllocation:
-        path = self.session_root / run_identity.digest
+        path = self.session_root / run_identity.digest[:16]
         try:
             path.mkdir(mode=0o700)
         except OSError as exc:

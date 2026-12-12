@@ -785,9 +785,27 @@ def build_isolated_python_launcher(
         python3_shim = python3_posix
 
     current_path = os.environ.get("PATH", "")
+    if os.name == "nt" and current_path:
+        filtered_entries: list[str] = []
+        for entry in current_path.split(os.pathsep):
+            if not entry:
+                continue
+            entry_dir = Path(entry)
+            has_python_exe = (entry_dir / "python.exe").exists() or (
+                entry_dir / "python3.exe"
+            ).exists()
+            has_system_tools = (entry_dir / "cmd.exe").exists() or (
+                entry_dir / "make.exe"
+            ).exists()
+            if has_python_exe and not has_system_tools:
+                continue
+            filtered_entries.append(entry)
+        effective_path = os.pathsep.join(filtered_entries)
+    else:
+        effective_path = current_path
     env_overrides: dict[str, str] = {
-        "PATH": f"{bin_dir}{os.pathsep}{current_path}"
-        if current_path
+        "PATH": f"{bin_dir}{os.pathsep}{effective_path}"
+        if effective_path
         else str(bin_dir),
         "PYTHON": str(python3_shim),
         "LITAI_PYTHON_LAUNCHER": str(python3_shim),

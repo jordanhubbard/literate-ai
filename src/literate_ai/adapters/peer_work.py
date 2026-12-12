@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -1126,9 +1128,14 @@ def _git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
 def _run_text(
     command: tuple[str, ...], root: Path, timeout: int
 ) -> subprocess.CompletedProcess[str]:
+    env = _git_environment()
+    if os.name == "nt" and command:
+        resolved = shutil.which(command[0], path=env.get("PATH"))
+        if resolved:
+            command = (resolved, *command[1:])
     result = run_with_tree_kill(
         command,
-        env=_git_environment(),
+        env=env,
         timeout=timeout,
         check=False,
         cwd=root,

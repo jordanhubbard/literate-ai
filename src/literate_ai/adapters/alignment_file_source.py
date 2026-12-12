@@ -25,6 +25,9 @@ import hashlib, json, os, stat, sys
 def identity(s):
     return (s.st_dev, s.st_ino, s.st_mode, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
 
+def binding(s):
+    return (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
+
 def main():
     source, destination = sys.argv[1:3]
     maximum = int(sys.argv[3])
@@ -50,7 +53,11 @@ def main():
                 writer.write(chunk)
         after = os.fstat(reader.fileno())
         current = os.stat(source)
-        if identity(before) != identity(after) or identity(after) != identity(current):
+        if (
+            not stat.S_ISREG(current.st_mode)
+            or identity(before) != identity(after)
+            or binding(after) != binding(current)
+        ):
             return 5
         if total != before.st_size:
             return 5

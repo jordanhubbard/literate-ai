@@ -19,6 +19,7 @@ from literate_ai.adapters.worker_telemetry_processes import (
 from literate_ai.diagnostics import inherited_verbose_environment, trace_subprocess
 
 from .._processes import (
+    _windows_popen_args,
     create_process_tree_ownership,
     process_tree_termination_wait_seconds,
 )
@@ -146,7 +147,7 @@ def run_bounded_process(
                 command, cwd=cwd or Path.cwd(), environment=child_environment
             )
         process = process_factory(
-            list(command),
+            _windows_popen_args(command),
             cwd=cwd,
             env=child_environment,
             stdin=subprocess.DEVNULL if input_bytes is None else subprocess.PIPE,
