@@ -500,7 +500,7 @@ def verify_debian_package_bytes(
     result: PackageResult,
     content: bytes,
 ) -> dict[str, object]:
-    """Independently verify ``.deb`` bytes without installing or needing ``dpkg-deb``."""
+    """Independently verify ``.deb`` bytes without installing or ``dpkg-deb``."""
     expected_packager = debian_packager_identity(projection)
     if result.packager_identity != expected_packager or len(result.artifacts) != 1:
         raise PackagingError("Debian result differs from exact packager authority")
@@ -620,7 +620,8 @@ def verify_debian_package_bytes(
         raise PackagingError("Debian payload directories differ from projection")
     files = {item.path: item for item in result.files}
     payload_member_facts: list[dict[str, object]] = []
-    with tarfile.open(fileobj=io.BytesIO(members[data_names[0]]), mode="r:*") as archive:
+    data_blob = members[data_names[0]]
+    with tarfile.open(fileobj=io.BytesIO(data_blob), mode="r:*") as archive:
         for path in sorted(directories):
             dir_item = directories[path]
             payload_member_facts.append(
@@ -660,7 +661,9 @@ def verify_debian_package_bytes(
                     "sha256": "sha256:" + body_digest,
                 }
             )
-    payload_member_facts.sort(key=lambda entry: (str(entry["path"]), str(entry["kind"])))
+    payload_member_facts.sort(
+        key=lambda entry: (str(entry["path"]), str(entry["kind"]))
+    )
     return {
         "package_name": projection.package,
         "package_version": projection.version,

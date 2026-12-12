@@ -33,7 +33,6 @@ from literate_ai.adapters.production_shared_cache import (
     sha256_identity,
 )
 from literate_ai.application.action_dag_scheduler import (
-    ActionDagSchedulingError,
     LifecycleActionDagScheduler,
     LifecycleActionDispatchOutcome,
     LifecycleActionDispatchRequest,
@@ -52,7 +51,6 @@ from literate_ai.application.action_dispatch_policy import (
 from literate_ai.contracts import (
     ContentIdentity,
     ExecutionWorker,
-    ExecutionWorkerKind,
     canonical_identity,
     canonical_json_bytes,
 )
@@ -220,7 +218,7 @@ class ActionDagRecoveryStore:
                 if fail_on_route_change:
                     raise ProductionActionDagError(
                         "action_dag.recovery_route_changed",
-                        f"recovery refused for action {action_id!r}: worker or route identity changed",
+                        f"recovery refused for {action_id!r}: route identity changed",
                     )
                 continue
             candidates[action_id] = LifecycleActionRecoveryCandidate(
@@ -271,17 +269,17 @@ class ActionDagQualificationEvidence:
             ):
                 raise ProductionActionDagError(
                     "action_dag.evidence_borrowing",
-                    f"receipt for {receipt.action_id!r} borrows another node's identity",
+                    f"receipt for {receipt.action_id!r} borrows another identity",
                 )
             if receipt.request_identity.uri in seen_requests:
                 raise ProductionActionDagError(
                     "action_dag.evidence_borrowing",
-                    f"duplicate request_identity across nodes for {receipt.action_id!r}",
+                    f"duplicate request_identity for {receipt.action_id!r}",
                 )
             if receipt.result_identity.uri in seen_results:
                 raise ProductionActionDagError(
                     "action_dag.evidence_borrowing",
-                    f"duplicate result_identity borrowed across nodes for {receipt.action_id!r}",
+                    f"duplicate result_identity borrowed for {receipt.action_id!r}",
                 )
             seen_requests.add(receipt.request_identity.uri)
             seen_results.add(receipt.result_identity.uri)
@@ -358,9 +356,7 @@ class ProductionLifecycleActionDispatcher:
     @property
     def receipts(self) -> tuple[ActionNodeReceiptBoundary, ...]:
         with self._lock:
-            return tuple(
-                self._receipts[key] for key in sorted(self._receipts)
-            )
+            return tuple(self._receipts[key] for key in sorted(self._receipts))
 
     @property
     def cache_decisions(self) -> tuple[VerifiedArtifactReuseDecision, ...]:
@@ -496,7 +492,7 @@ class ProductionLifecycleActionDispatcher:
                     self._reexecuted.append(node.action_id)
 
             finished_ns = time.monotonic_ns()
-            # Bind the result identity strictly to THIS action + component + request + payload.
+            # Bind result identity strictly to this action, component, and payload.
             result_identity = canonical_identity(
                 {
                     "schema": "literate-ai/action-node-verified-result@1",
@@ -592,7 +588,7 @@ def _compute_overlapping_pairs(
 
 
 class ProductionActionDagCoordinator:
-    """High-level coordinator composing ``LifecycleActionDagScheduler`` in production."""
+    """Coordinator composing ``LifecycleActionDagScheduler`` in production."""
 
     def __init__(
         self,
@@ -637,7 +633,7 @@ class ProductionActionDagCoordinator:
         enable_recovery: bool = True,
         fail_on_route_change: bool = False,
     ) -> tuple[LifecycleActionScheduleResult, ActionDagQualificationEvidence]:
-        """Run the action DAG and return both scheduler result and qualification evidence."""
+        """Run the action DAG and return scheduler and qualification evidence."""
         scheduler_workers = self._scheduler_workers()
         worker_map = {item.worker_id: item for item in scheduler_workers}
         node_map = {spec.node.action_id: spec.node for spec in specs}

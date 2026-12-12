@@ -263,9 +263,7 @@ def main(argv=None):
                     else [item.uri for item in execute_worker.tools.identities],
                     "extra_toolchains": []
                     if tools is None
-                    else [
-                        item.toolchain_identity.uri for item in tools.extra_bindings
-                    ],
+                    else [item.toolchain_identity.uri for item in tools.extra_bindings],
                     "finalize_profile": None
                     if finalize is None
                     else finalize.identity.uri,

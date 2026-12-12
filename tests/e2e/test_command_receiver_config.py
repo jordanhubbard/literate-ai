@@ -139,7 +139,7 @@ class CommandReceiverConfigTests(unittest.TestCase):
         self.assertEqual(len(tools.bindings), 2)
         self.assertEqual(len(tools.extra_bindings), 1)
 
-        # Print profiles works through both standard_receiver and action_worker --config.
+        # Print profiles via both standard_receiver and action_worker --config.
         for module in ("literate_ai.standard_receiver", "literate_ai.action_worker"):
             completed = subprocess.run(
                 [
@@ -167,7 +167,7 @@ class CommandReceiverConfigTests(unittest.TestCase):
 
         # Tampering with an observed extra tool fails live re-measurement.
         helper_tool.write_text("#!/bin/sh\n# tampered\nexit 0\n", encoding="utf-8")
-        with self.assertRaises(Exception):
+        with self.assertRaises(RuntimeError):
             tools.measure()
 
         # Invalid extra_tools name or overlapping core tool name is refused.
@@ -201,7 +201,7 @@ class CommandReceiverConfigTests(unittest.TestCase):
             )
 
     def test_probe_build_test_run_through_configured_command_receiver(self) -> None:
-        """Exact #446 fixture: worker probe -> build -> test -> run + unconfigured refusal."""
+        """Exact #446 fixture: probe -> build -> test -> run + unconfigured refusal."""
         distribution = InstalledFrameworkDistribution(
             "literate-ai",
             "1.4.0",
@@ -303,7 +303,8 @@ class CommandReceiverConfigTests(unittest.TestCase):
         )
 
         # Storage health configuration for action-execution.json
-        from tests.support.fixtures_test_worker_capacity import ROLES, policy as health_policy
+        from tests.support.fixtures_test_worker_capacity import ROLES
+        from tests.support.fixtures_test_worker_capacity import policy as health_policy
 
         health_roots = self.root / "health-roots"
         health_roots.mkdir()
@@ -386,7 +387,7 @@ class CommandReceiverConfigTests(unittest.TestCase):
         self.assertEqual(probe_status, 0, probe_payload)
         self.assertTrue(probe_payload["ok"], probe_payload)
 
-        # 2. Unconfigured action_worker receiver fails closed with action_build.not_configured
+        # 2. Unconfigured receiver fails closed with action_build.not_configured
         #    (no legacy dispatcher_failed, no silent local fallback).
         fail_status, fail_payload = run_cli(
             [

@@ -49,6 +49,7 @@ from literate_ai.adapters.remote_transport import (
     SshTransportError,
 )
 from literate_ai.adapters.ssh_execution import _posix_launcher_selection, _posix_path
+from literate_ai.application.packaging import PackagingError
 from literate_ai.contracts import (
     BlobRef,
     ContentIdentity,
@@ -59,7 +60,6 @@ from literate_ai.contracts import (
     canonical_identity,
     canonical_json_bytes,
 )
-from literate_ai.application.packaging import PackagingError
 
 REMOTE_DEBIAN_TOOL_OBSERVATION_SCHEMA = "literate-ai/remote-debian-tool-observation@1"
 REMOTE_DEBIAN_PACKAGE_REQUEST_SCHEMA = "literate-ai/remote-debian-package-request@1"
@@ -591,7 +591,7 @@ def _extract_input_archive_safely(archive_path: Path, destination: Path) -> None
             if not member.isfile() or member.issym() or member.islnk():
                 raise RemoteDebianPackagingError(
                     "package.remote_input_invalid",
-                    f"remote package input archive contains unsafe entry {member.name!r}",
+                    f"input archive contains unsafe entry {member.name!r}",
                 )
             rel = Path(member.name)
             if rel.is_absolute() or ".." in rel.parts:
@@ -652,14 +652,16 @@ def _write_remote_bundle(
         temporary.unlink(missing_ok=True)
 
 
-def _extract_remote_bundle(bundle_path: Path) -> tuple[bytes, RemoteDebianPackageResponse]:
+def _extract_remote_bundle(
+    bundle_path: Path,
+) -> tuple[bytes, RemoteDebianPackageResponse]:
     try:
         with tarfile.open(bundle_path, mode="r:gz") as archive:
             names = {member.name for member in archive.getmembers()}
             if names != {"package.deb", "response.json"}:
                 raise RemoteDebianPackagingError(
                     "package.remote_evidence_incomplete",
-                    "remote Debian bundle must contain exact package.deb and response.json",
+                    "remote Debian bundle must contain package.deb and response.json",
                 )
             deb_stream = archive.extractfile("package.deb")
             resp_stream = archive.extractfile("response.json")
@@ -754,7 +756,11 @@ def _inspect_tar_stream(
     with tarfile.open(fileobj=io.BytesIO(raw_tar), mode="r:*") as archive:
         for member in archive.getmembers():
             member_path = _normalize_tar_member_path(member.name)
-            if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
+            if (
+                member.issym()
+                or member.islnk()
+                or not (member.isfile() or member.isdir())
+            ):
                 raise RemoteDebianPackagingError(
                     "package.remote_inspection_mismatch",
                     f"inspected Debian archive contains unsafe entry {member.name!r}",
@@ -762,7 +768,7 @@ def _inspect_tar_stream(
             if member.mtime != expected_epoch or member.uid != 0 or member.gid != 0:
                 raise RemoteDebianPackagingError(
                     "package.remote_inspection_mismatch",
-                    f"inspected Debian entry {member.name!r} has non-canonical metadata",
+                    f"inspected entry {member.name!r} has non-canonical metadata",
                 )
             if member.isfile():
                 stream = archive.extractfile(member)
@@ -862,9 +868,7 @@ def inspect_deb_with_bound_tool(
                 "inspected Debian control archive is missing /control",
             )
         depends_raw = fields.get("Depends", "")
-        depends = tuple(
-            item.strip() for item in depends_raw.split(",") if item.strip()
-        )
+        depends = tuple(item.strip() for item in depends_raw.split(",") if item.strip())
         try:
             tool.require_unchanged()
         except PackagingError as exc:
@@ -1052,12 +1056,12 @@ def verify_remote_debian_package_response(
     local_controller_identity: str | None = None,
     seen_request_ids: set[str] | None = None,
 ) -> PackageResult:
-    """Verify every custody, identity, transfer, and inspection invariant on controller."""
+    """Verify custody, identity, transfer, and inspection invariants on controller."""
     # 1. Replay prevention
     if seen_request_ids is not None and request.request_id in seen_request_ids:
         raise RemoteDebianPackagingError(
             "package.remote_evidence_replayed",
-            f"remote Debian package request_id {request.request_id!r} was already consumed",
+            f"remote Debian request_id {request.request_id!r} was already consumed",
         )
     if (
         response.request_id != request.request_id
@@ -1066,7 +1070,7 @@ def verify_remote_debian_package_response(
     ):
         raise RemoteDebianPackagingError(
             "package.remote_evidence_replayed",
-            "remote Debian package response does not match the current request identity",
+            "remote Debian response does not match the current request identity",
         )
 
     # 2. Worker and route identity continuity
@@ -1143,7 +1147,7 @@ def verify_remote_debian_package_response(
             "downloaded .deb bytes differ from worker-declared digest or size",
         )
 
-    # 6. Controller independent pure-Python .deb inspection vs worker inspection evidence
+    # 6. Independent pure-Python .deb inspection vs worker inspection evidence
     try:
         controller_facts = verify_debian_package_bytes(projection, result, deb_bytes)
     except PackagingError as exc:
@@ -1209,7 +1213,10 @@ def verify_remote_debian_custody_record(
         or response.post_build_tool_identity != observed_tool.tool_identity
         or response.inspection_evidence.tool_identity != observed_tool.tool_identity
         or response.inspection_evidence.pre_tool_identity != observed_tool.tool_identity
-        or response.inspection_evidence.post_tool_identity != observed_tool.tool_identity
+        or (
+            response.inspection_evidence.post_tool_identity
+            != observed_tool.tool_identity
+        )
         or projection.tool_identity.uri != observed_tool.tool_identity
     ):
         raise RemoteDebianPackagingError(
@@ -1223,7 +1230,7 @@ def verify_remote_debian_custody_record(
     ):
         raise RemoteDebianPackagingError(
             "package.controller_evidence_refused",
-            "persisted Debian evidence was not constructed and inspected under worker OBJ_DIR",
+            "persisted Debian evidence was not constructed under worker OBJ_DIR",
         )
     if (
         inspection.deb_sha256 != _sha256_uri(deb_bytes)
@@ -1361,7 +1368,7 @@ def _run_cancellable_process(
                 process.wait(timeout=5)
                 raise RemoteDebianPackagingError(
                     "package.remote_timeout",
-                    f"remote Debian worker operation timed out after {timeout_seconds}s",
+                    f"remote Debian operation timed out after {timeout_seconds}s",
                 )
             try:
                 stdout, stderr = process.communicate(timeout=min(0.1, remaining))
@@ -1432,9 +1439,13 @@ def probe_remote_debian_tool(
         try:
             transport = RemoteWorkerTransport(worker)
             launcher = _posix_launcher_selection(worker)
+            path_setup = (
+                'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; '
+                "export PATH"
+            )
             remote_cmd = "; ".join(
                 (
-                    'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; export PATH',
+                    path_setup,
                     launcher,
                     '"$litai_command" worker probe-debian-tool '
                     f"--worker-identity {shlex.quote(worker.identity.uri)}",
@@ -1520,7 +1531,7 @@ def dispatch_remote_debian_package(
     request_id: str | None = None,
     environment: Mapping[str, str] | None = None,
 ) -> RemoteDebianDispatchResult:
-    """Dispatch real Debian package build and inspection to a compatible remote worker."""
+    """Dispatch Debian package build and inspection to a compatible remote worker."""
     _check_worker_linux_compatible(worker)
     if cancel_event is not None and cancel_event.is_set():
         raise RemoteDebianPackagingError(
@@ -1611,7 +1622,7 @@ def dispatch_remote_debian_package(
             if not out_deb.is_file() or not out_response.is_file():
                 raise RemoteDebianPackagingError(
                     "package.remote_evidence_incomplete",
-                    "command worker did not produce both .deb artifact and response JSON",
+                    "command worker did not produce .deb artifact and response JSON",
                 )
             deb_bytes = out_deb.read_bytes()
             response = RemoteDebianPackageResponse.from_dict(
@@ -1630,7 +1641,9 @@ def dispatch_remote_debian_package(
             remote_response = f"{remote_attempt}/response.json"
             remote_bundle = f"{remote_attempt}/remote-evidence.tar.gz"
             try:
-                mkdir_cmd = f"mkdir -p {_posix_path(remote_attempt)} {_posix_path(remote_obj)}"
+                mkdir_cmd = (
+                    f"mkdir -p {_posix_path(remote_attempt)} {_posix_path(remote_obj)}"
+                )
                 mk_res = _run_cancellable_process(
                     transport.execute_arguments(mkdir_cmd, min(30.0, timeout_seconds)),
                     cwd=cwd,
@@ -1662,12 +1675,16 @@ def dispatch_remote_debian_package(
                     if up_res.returncode != 0:
                         raise RemoteDebianPackagingError(
                             "package.remote_transfer_corrupt",
-                            up_res.stderr.strip() or f"upload failed for {local_src.name}",
+                            up_res.stderr.strip() or f"upload failed: {local_src.name}",
                         )
                 launcher = _posix_launcher_selection(worker)
+                path_setup = (
+                    'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; '
+                    "export PATH"
+                )
                 exec_cmd = "; ".join(
                     (
-                        'PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; export PATH',
+                        path_setup,
                         launcher,
                         '"$litai_command" worker package-debian '
                         f"--request {_posix_path(remote_request)} "
@@ -1689,7 +1706,7 @@ def dispatch_remote_debian_package(
                     err_code, err_msg = _extract_error_details(
                         run_res,
                         "package.remote_execution_failed",
-                        f"remote Debian package worker exited with {run_res.returncode}",
+                        f"remote Debian worker exited with {run_res.returncode}",
                     )
                     raise RemoteDebianPackagingError(err_code, err_msg)
                 if cancel_event is not None and cancel_event.is_set():
@@ -1708,7 +1725,8 @@ def dispatch_remote_debian_package(
                 if dl_res.returncode != 0:
                     raise RemoteDebianPackagingError(
                         "package.remote_transfer_corrupt",
-                        dl_res.stderr.strip() or "unable to download remote Debian bundle",
+                        dl_res.stderr.strip()
+                        or "unable to download remote Debian bundle",
                     )
                 deb_bytes, response = _extract_remote_bundle(downloaded_bundle)
             except SshTransportError as exc:
@@ -1758,7 +1776,7 @@ def dispatch_remote_debian_package(
 
 
 class RemoteDebianPackageAdapter:
-    """Adapter compatible with ``package.py`` that builds ``.deb`` on a remote worker."""
+    """Adapter compatible with ``package.py`` building ``.deb`` on a remote worker."""
 
     def __init__(
         self,

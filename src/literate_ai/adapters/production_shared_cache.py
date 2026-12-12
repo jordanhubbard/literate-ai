@@ -18,9 +18,8 @@ import hashlib
 import hmac
 import re
 import threading
-import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -97,7 +96,9 @@ class SharedLifecycleArtifactCache:
         layered: LayeredSharedArtifactCache,
     ) -> None:
         if not isinstance(layered, LayeredSharedArtifactCache):
-            raise TypeError("SharedLifecycleArtifactCache requires a LayeredSharedArtifactCache")
+            raise TypeError(
+                "SharedLifecycleArtifactCache requires LayeredSharedArtifactCache"
+            )
         self.layered = layered
         self._decisions: list[VerifiedArtifactReuseDecision] = []
         self._lock = threading.Lock()
@@ -172,7 +173,7 @@ class SharedLifecycleArtifactCache:
             self._record(decision)
             return None, decision
 
-        # Independent verification gate: a cache hit is NEVER acceptance evidence on its own.
+        # Independent verification gate: a cache hit is never acceptance evidence.
         if (
             len(lookup.payload) != expected.size_bytes
             or sha256_identity(lookup.payload) != expected.payload_identity
@@ -276,8 +277,8 @@ class LanToolCacheServer(ThreadingHTTPServer):
     """Bounded loopback HTTP/WebDAV server for Bazel & sccache LAN cache qualification.
 
     Serves:
-    - Bazel HTTP Remote Cache API: ``/<ns>/bazel/cas/<sha256>`` and ``/<ns>/bazel/ac/<sha256>``
-    - sccache WebDAV API: ``/<ns>/compiler/<key>`` (``GET``, ``PUT``, ``HEAD``, ``MKCOL``)
+    - Bazel HTTP Remote Cache: ``/<ns>/bazel/cas/<sha256>`` and ``/ac/<sha256>``
+    - sccache WebDAV: ``/<ns>/compiler/<key>`` (``GET``, ``PUT``, ``HEAD``, ``MKCOL``)
     """
 
     daemon_threads = True
@@ -553,7 +554,7 @@ def qualify_bazel_and_sccache_lan_reuse(
     fallback when the LAN endpoint is unreachable.
     """
     if worker_a_id == worker_b_id:
-        raise ValueError("two distinct compatible workers are required for qualification")
+        raise ValueError("two distinct compatible workers are required")
 
     plan_a_bazel = bazel_cache_plan(configuration, local_root=worker_a_local_root)
     plan_b_bazel = bazel_cache_plan(configuration, local_root=worker_b_local_root)
@@ -593,7 +594,7 @@ def qualify_bazel_and_sccache_lan_reuse(
     _http_put_bytes(bazel_cas_url, bazel_action_payload, token=writer_token)
     _http_put_bytes(
         bazel_ac_url,
-        f"cas:{bazel_digest}:{len(bazel_action_payload)}".encode("utf-8"),
+        f"cas:{bazel_digest}:{len(bazel_action_payload)}".encode(),
         token=writer_token,
     )
     assert _http_get_bytes(sccache_obj_url, token=writer_token) is None
@@ -610,7 +611,7 @@ def qualify_bazel_and_sccache_lan_reuse(
     ac_body = _http_get_bytes(bazel_ac_url, token=reader_token)
     cas_body = _http_get_bytes(bazel_cas_url, token=reader_token)
     if (
-        ac_body != f"cas:{bazel_digest}:{len(bazel_action_payload)}".encode("utf-8")
+        ac_body != f"cas:{bazel_digest}:{len(bazel_action_payload)}".encode()
         or cas_body is None
         or hashlib.sha256(cas_body).hexdigest() != bazel_digest
     ):
@@ -651,7 +652,9 @@ def qualify_bazel_and_sccache_lan_reuse(
     except SharedArtifactCacheError as exc:
         if exc.code == "shared_cache.unavailable":
             # Caller falls back to local computation and succeeds cleanly.
-            fallback_ok = hashlib.sha256(bazel_action_payload).hexdigest() == bazel_digest
+            fallback_ok = (
+                hashlib.sha256(bazel_action_payload).hexdigest() == bazel_digest
+            )
 
     return LanToolCacheQualificationEvidence(
         worker_a_id=worker_a_id,

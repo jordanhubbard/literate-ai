@@ -1,8 +1,7 @@
-"""End-to-end qualification of Issue #4 / ADR 0044 production action DAG & LAN caches."""
+"""E2E qualification of Issue #4 / ADR 0044 production action DAG & LAN caches."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import tempfile
 import threading
@@ -50,13 +49,17 @@ READER_TOKEN = "reader-token-0123456789abcdef"
 WRITER_TOKEN = "writer-token-fedcba9876543210"
 
 
-def _make_worker(worker_id: str, *, slots: int = 2, os_family: str = "linux") -> ExecutionWorker:
+def _make_worker(
+    worker_id: str, *, slots: int = 2, os_family: str = "linux"
+) -> ExecutionWorker:
     return ExecutionWorker(
         worker_id=worker_id,
         kind=ExecutionWorkerKind.COMMAND,
         command=("/bin/true",),
         slots=slots,
-        requirements=ExecutionRequirements(os_family=os_family, cpu_architecture="x86_64"),
+        requirements=ExecutionRequirements(
+            os_family=os_family, cpu_architecture="x86_64"
+        ),
     )
 
 
@@ -142,7 +145,9 @@ class ProductionActionDagAndSharedCacheTests(unittest.TestCase):
         comp_root = canonical_identity({"component": "root"})
 
         def make_payload(name: str) -> bytes:
-            return json.dumps({"action": name, "verified": True}, sort_keys=True).encode()
+            return json.dumps(
+                {"action": name, "verified": True}, sort_keys=True
+            ).encode()
 
         def verify_json(expected_name: str):
             def _verify(data: bytes) -> None:
@@ -356,7 +361,9 @@ class ProductionActionDagAndSharedCacheTests(unittest.TestCase):
 
         self.assertEqual(evidence.failed_actions, ("bad-build",))
         self.assertEqual(evidence.blocked_descendants, ("bad-package", "bad-test"))
-        self.assertEqual(evidence.unaffected_accepted_siblings, ("good-build", "good-test"))
+        self.assertEqual(
+            evidence.unaffected_accepted_siblings, ("good-build", "good-test")
+        )
 
     def test_restart_recovery_and_route_change_refusal(self) -> None:
         workers = (_make_worker("worker-a", slots=2),)
@@ -371,8 +378,10 @@ class ProductionActionDagAndSharedCacheTests(unittest.TestCase):
                 def _exec(_req, _w, _c) -> bytes:
                     executions.append(name)
                     if name == "step-3" and fail_step3[0]:
-                        raise ProductionActionDagError("action.test_failed", "transient")
-                    return f"ok:{name}".encode("utf-8")
+                        raise ProductionActionDagError(
+                            "action.test_failed", "transient"
+                        )
+                    return f"ok:{name}".encode()
 
                 return _exec
 
@@ -429,7 +438,7 @@ class ProductionActionDagAndSharedCacheTests(unittest.TestCase):
         self.assertEqual(ev1.failed_actions, ("step-3",))
         self.assertEqual(executions, ["step-1", "step-2", "step-3"])
 
-        # Restart with identical route -> step-1 and step-2 recover without re-execution!
+        # Restart with identical route -> step-1 and step-2 recover cleanly.
         executions.clear()
         fail_step3[0] = False
         coord2 = ProductionActionDagCoordinator(
@@ -446,7 +455,7 @@ class ProductionActionDagAndSharedCacheTests(unittest.TestCase):
         self.assertEqual(ev2.recovered_actions, ("step-1", "step-2"))
         self.assertEqual(executions, ["step-3"])
 
-        # Restart with changed catalog route -> refuse recovery when fail_on_route_change=True!
+        # Restart with changed catalog route -> refuse recovery when strict.
         drifted_coord = ProductionActionDagCoordinator(
             obj_dir=obj_dir,
             workers=workers,
@@ -462,7 +471,7 @@ class ProductionActionDagAndSharedCacheTests(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, "action_dag.recovery_route_changed")
 
-        # With fail_on_route_change=False, stale route entries are refused and safely re-executed.
+        # With fail_on_route_change=False, stale entries are refused & re-run.
         executions.clear()
         _s3, ev3 = drifted_coord.execute(
             make_specs(),
@@ -498,7 +507,9 @@ class ProductionActionDagAndSharedCacheTests(unittest.TestCase):
                 SharedCacheNamespace.COMPILER: b'{"kind":"compiler","ok":true}',
                 SharedCacheNamespace.TEST: b'{"kind":"test","passed":true}',
                 SharedCacheNamespace.PACKAGE: b'{"kind":"package","deb":"verified"}',
-                SharedCacheNamespace.CONTAINER: b'{"kind":"container","oci":"verified"}',
+                SharedCacheNamespace.CONTAINER: (
+                    b'{"kind":"container","oci":"verified"}'
+                ),
             }
             manifests = {
                 ns: _manifest(remote_config, ns, f"action-{ns.value}", body)
@@ -551,7 +562,7 @@ class ProductionActionDagAndSharedCacheTests(unittest.TestCase):
 
             workers = (_make_worker("worker-a", slots=4),)
 
-            # Pass 1: Worker Alpha (cold) misses, executes all 4 namespaces, verifies & publishes!
+            # Pass 1: Worker Alpha (cold) misses, executes all 4, and publishes.
             cache_alpha = SharedLifecycleArtifactCache.from_configuration(
                 remote_config,
                 local_root=self.root / "local-alpha",
@@ -576,7 +587,7 @@ class ProductionActionDagAndSharedCacheTests(unittest.TestCase):
             )
             self.assertTrue(all(d.source == "miss" for d in ev_a.cache_decisions))
 
-            # Pass 2: Worker Beta (warm, completely fresh local cache) reuses ALL 4 from LAN!
+            # Pass 2: Worker Beta (fresh local cache) reuses all 4 from LAN.
             cache_beta = SharedLifecycleArtifactCache.from_configuration(
                 remote_config,
                 local_root=self.root / "local-beta",
@@ -605,7 +616,7 @@ class ProductionActionDagAndSharedCacheTests(unittest.TestCase):
                 )
             )
 
-            # Pass 3: Independent verifier rejects cached TEST artifact -> fail-closed refusal!
+            # Pass 3: Independent verifier rejects cached TEST artifact.
             cache_strict = SharedLifecycleArtifactCache.from_configuration(
                 remote_config,
                 local_root=self.root / "local-strict",
@@ -620,7 +631,7 @@ class ProductionActionDagAndSharedCacheTests(unittest.TestCase):
                 )
             self.assertEqual(ctx.exception.code, "shared_cache.verification_failed")
 
-            # Pass 4a: Corrupt object on server -> NEVER admitted (server rejects or client refuses)!
+            # Pass 4a: Corrupt object on server -> never admitted.
             pkg_manifest = manifests[SharedCacheNamespace.PACKAGE]
             obj_files = list(
                 (server_root / remote_config.namespace / "package" / "objects").rglob(
@@ -636,9 +647,11 @@ class ProductionActionDagAndSharedCacheTests(unittest.TestCase):
                 credential_resolver=lambda _ref: READER_TOKEN,
             )
             try:
-                corrupt_payload, corrupt_decision = cache_corrupt_remote.lookup_and_verify(
-                    pkg_manifest,
-                    verifier=lambda _b: None,
+                corrupt_payload, corrupt_decision = (
+                    cache_corrupt_remote.lookup_and_verify(
+                        pkg_manifest,
+                        verifier=lambda _b: None,
+                    )
                 )
             except SharedArtifactCacheError:
                 corrupt_payload = None
@@ -647,7 +660,7 @@ class ProductionActionDagAndSharedCacheTests(unittest.TestCase):
                 self.assertFalse(corrupt_decision.verified)
             self.assertIsNone(corrupt_payload)
 
-            # Pass 4b: Corrupt object in local cache -> fail-closed SharedArtifactCacheError!
+            # Pass 4b: Corrupt object in local cache -> fail-closed error.
             local_beta_objs = list(
                 (
                     self.root

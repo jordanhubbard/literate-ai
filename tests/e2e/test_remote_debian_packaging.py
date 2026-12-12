@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import platform
 import shutil
-import stat
 import sys
 import tempfile
 import threading
@@ -36,16 +34,13 @@ from literate_ai.adapters.remote_debian_packaging import (
 from literate_ai.cli.errors import CliFailure
 from literate_ai.cli.package import package_from_args
 from literate_ai.contracts import (
-    BlobRef,
     ContentIdentity,
     ExecutionRequirements,
     ExecutionWorker,
     ExecutionWorkerKind,
     PackagePlan,
-    PackageResult,
     WorkerReachability,
     canonical_identity,
-    canonical_json_bytes,
 )
 from literate_ai.contracts.executable_components.packages import PackageKind
 from tests.support import fixtures_test_package_adapters as package_adapter_fixtures
@@ -75,7 +70,9 @@ exec "{python_bin}" -m literate_ai.cli "$@"
     )
 
 
-def _sample_materialized_plan(root: Path) -> tuple[PackagePlan, Path, bytes, PackagePlan]:
+def _sample_materialized_plan(
+    root: Path,
+) -> tuple[PackagePlan, Path, bytes, PackagePlan]:
     fixture = package_adapter_fixtures.PackageAdapterTests()
     fixture.setUp()
     contents = dict(fixture.contents)
@@ -214,16 +211,22 @@ class RemoteDebianPackagingTests(unittest.TestCase):
 
             # Byte-for-byte reproducibility across independent remote builds.
             self.assertEqual(first.deb_bytes, second.deb_bytes)
-            self.assertTrue(first.response.inspection_evidence.constructed_under_obj_dir)
+            self.assertTrue(
+                first.response.inspection_evidence.constructed_under_obj_dir
+            )
             self.assertTrue(first.response.inspection_evidence.inspected_in_fresh_root)
             self.assertEqual(first.response.recovery_state, "clean")
 
             # Verify remote attempt directory was cleaned up on worker.
             remote_pkg_dir = Path(worker.workspace) / "deb-pkg"
-            leftover = list(remote_pkg_dir.glob("attempt-*")) if remote_pkg_dir.exists() else []
+            leftover = (
+                list(remote_pkg_dir.glob("attempt-*"))
+                if remote_pkg_dir.exists()
+                else []
+            )
             self.assertEqual(leftover, [])
 
-            # Controller verification of persisted custody record succeeds without dpkg-deb.
+            # Controller verification succeeds without local dpkg-deb.
             facts = verify_remote_debian_custody_record(
                 first.projection,
                 first.result,
@@ -371,7 +374,7 @@ class RemoteDebianPackagingTests(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, "package.remote_tool_changed")
 
-    def test_refuses_transfer_corruption_inspection_mismatch_replay_and_controller_evidence(
+    def test_refuses_corruption_mismatch_replay_and_controller_evidence(
         self,
     ) -> None:
         launcher = _make_litai_launcher(self.root)
@@ -450,7 +453,7 @@ class RemoteDebianPackagingTests(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, "package.remote_evidence_replayed")
 
-        # 4. Controller-constructed evidence refusal (obj_dir flag false or same worker id)
+        # 4. Controller-constructed evidence refusal (obj_dir flag or same id)
         ctrl_forged = replace(
             dispatched.response,
             inspection_evidence=replace(
@@ -570,7 +573,8 @@ class RemoteDebianPackagingTests(unittest.TestCase):
         ):
             for item in sorted(self.materialized.rglob("*")):
                 if item.is_file():
-                    info = tarfile.TarInfo(item.relative_to(self.materialized).as_posix())
+                    rel_name = item.relative_to(self.materialized).as_posix()
+                    info = tarfile.TarInfo(rel_name)
                     body = item.read_bytes()
                     info.size = len(body)
                     info.mode = 0o755 if item.stat().st_mode & 0o111 else 0o644
@@ -751,7 +755,9 @@ class RemoteDebianPackagingTests(unittest.TestCase):
                 "literate_ai.cli.package._dispatch_remote_package_lifecycle",
                 return_value={"status": "passed", "worker_id": worker.worker_id},
             ),
-            mock.patch("literate_ai.cli.rebuild.rebuild_from_args", side_effect=fake_rebuild),
+            mock.patch(
+                "literate_ai.cli.rebuild.rebuild_from_args", side_effect=fake_rebuild
+            ),
             mock.patch(
                 "literate_ai.cli.package.resolve_cache_directories",
                 return_value=directories,
@@ -788,7 +794,9 @@ class RemoteDebianPackagingTests(unittest.TestCase):
                 self.assertRaises(CliFailure) as raised,
             ):
                 package_from_args(build_args)
-            self.assertEqual(raised.exception.code, "package.no_compatible_debian_worker")
+            self.assertEqual(
+                raised.exception.code, "package.no_compatible_debian_worker"
+            )
 
 
 if __name__ == "__main__":

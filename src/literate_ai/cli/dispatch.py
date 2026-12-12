@@ -1260,7 +1260,7 @@ def _parser() -> JsonArgumentParser:
     worker_probe_debian.add_argument("--dpkg-deb", default="dpkg-deb")
     worker_package_debian = worker_commands.add_parser(
         "package-debian",
-        help="construct and independently inspect one .deb package beneath worker OBJ_DIR",
+        help="construct and inspect one .deb package beneath worker OBJ_DIR",
     )
     worker_package_debian.add_argument("--request", required=True)
     worker_package_debian.add_argument("--input-archive", required=True)
