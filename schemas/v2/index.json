@@ -1422,6 +1422,22 @@
         "literate-ai/task-ledger@1",
         "literate-ai/task-queue-view@1"
       ]
+    },
+    {
+      "file": "deployment-recovery.schema.json",
+      "root_id": "urn:literate-ai:schema:v2:deployment-recovery-contracts",
+      "public_ids": [
+        "literate-ai/deployment-recovery-request@1",
+        "literate-ai/deployment-recovery-receipt@1"
+      ]
+    },
+    {
+      "file": "delivery-evidence-boundary.schema.json",
+      "root_id": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts",
+      "public_ids": [
+        "literate-ai/platform-cell-evidence@1",
+        "literate-ai/delivery-evidence-boundary-report@1"
+      ]
     }
   ]
 }

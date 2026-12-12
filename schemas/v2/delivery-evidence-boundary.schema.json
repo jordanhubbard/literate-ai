@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts",
+  "title": "Separated platform-cell, skill-behavioral, simulation, and inspection evidence contracts",
+  "oneOf": [
+    {"$ref": "literate-ai/platform-cell-evidence@1"},
+    {"$ref": "literate-ai/delivery-evidence-boundary-report@1"}
+  ],
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,64}$"
+    },
+    "nullable_string": {
+      "oneOf": [
+        {"type": "string", "minLength": 1, "maxLength": 1024},
+        {"type": "null"}
+      ]
+    },
+    "nullable_integer": {
+      "oneOf": [
+        {"type": "integer", "minimum": 0},
+        {"type": "null"}
+      ]
+    },
+    "nullable_boolean": {
+      "oneOf": [
+        {"type": "boolean"},
+        {"type": "null"}
+      ]
+    },
+    "platform_cell_evidence": {
+      "$id": "literate-ai/platform-cell-evidence@1",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "record_id",
+        "tier",
+        "source_revision",
+        "subject",
+        "passed",
+        "platform_id",
+        "observed_host_os",
+        "action",
+        "scorecard_path",
+        "task_count",
+        "repetitions_per_cell",
+        "randomized_order",
+        "qualifies_native_platform",
+        "qualifies_skill_behavior",
+        "qualifies_production_deployment"
+      ],
+      "properties": {
+        "schema": {"const": "literate-ai/platform-cell-evidence@1"},
+        "record_id": {
+          "$ref": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts#/$defs/identifier"
+        },
+        "tier": {
+          "enum": [
+            "source-inspection",
+            "local-simulation",
+            "skill-behavioral",
+            "native-platform-cell"
+          ]
+        },
+        "source_revision": {
+          "$ref": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts#/$defs/revision"
+        },
+        "subject": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "passed": {"type": "boolean"},
+        "platform_id": {
+          "$ref": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts#/$defs/nullable_string"
+        },
+        "observed_host_os": {
+          "oneOf": [
+            {"enum": ["linux", "macos", "windows", "freebsd"]},
+            {"type": "null"}
+          ]
+        },
+        "action": {
+          "$ref": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts#/$defs/nullable_string"
+        },
+        "scorecard_path": {
+          "$ref": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts#/$defs/nullable_string"
+        },
+        "task_count": {
+          "$ref": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts#/$defs/nullable_integer"
+        },
+        "repetitions_per_cell": {
+          "$ref": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts#/$defs/nullable_integer"
+        },
+        "randomized_order": {
+          "$ref": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts#/$defs/nullable_boolean"
+        },
+        "qualifies_native_platform": {"type": "boolean"},
+        "qualifies_skill_behavior": {"type": "boolean"},
+        "qualifies_production_deployment": {"const": false}
+      }
+    },
+    "delivery_evidence_boundary_report": {
+      "$id": "literate-ai/delivery-evidence-boundary-report@1",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "expected_revision",
+        "required_platforms",
+        "qualified_native_platforms",
+        "unqualified_native_platforms",
+        "skill_behavioral_qualified",
+        "production_deployment_qualified",
+        "stale_record_ids",
+        "tiers"
+      ],
+      "properties": {
+        "schema": {"const": "literate-ai/delivery-evidence-boundary-report@1"},
+        "expected_revision": {
+          "$ref": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts#/$defs/revision"
+        },
+        "required_platforms": {
+          "type": "array",
+          "items": {"enum": ["linux", "macos", "windows", "freebsd"]}
+        },
+        "qualified_native_platforms": {
+          "type": "array",
+          "items": {"enum": ["linux", "macos", "windows", "freebsd"]}
+        },
+        "unqualified_native_platforms": {
+          "type": "array",
+          "items": {"enum": ["linux", "macos", "windows", "freebsd"]}
+        },
+        "skill_behavioral_qualified": {"type": "boolean"},
+        "production_deployment_qualified": {"const": false},
+        "stale_record_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts#/$defs/identifier"
+          }
+        },
+        "tiers": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source-inspection",
+            "local-simulation",
+            "skill-behavioral",
+            "native-platform-cell"
+          ],
+          "properties": {
+            "source-inspection": {
+              "type": "array",
+              "items": {
+                "$ref": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts#/$defs/platform_cell_evidence"
+              }
+            },
+            "local-simulation": {
+              "type": "array",
+              "items": {
+                "$ref": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts#/$defs/platform_cell_evidence"
+              }
+            },
+            "skill-behavioral": {
+              "type": "array",
+              "items": {
+                "$ref": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts#/$defs/platform_cell_evidence"
+              }
+            },
+            "native-platform-cell": {
+              "type": "array",
+              "items": {
+                "$ref": "urn:literate-ai:schema:v2:delivery-evidence-boundary-contracts#/$defs/platform_cell_evidence"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

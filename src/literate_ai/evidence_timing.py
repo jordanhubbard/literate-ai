@@ -498,3 +498,112 @@ def summarize_timing(index: Mapping[str, object]) -> dict[str, object]:
             "Diagnostic timing does not establish release qualification or trust.",
         ],
     }
+
+
+def compare_timing_summaries(
+    baseline: Mapping[str, object],
+    candidate: Mapping[str, object],
+    *,
+    baseline_native_jobs: int | None = None,
+    candidate_native_jobs: int | None = None,
+    baseline_stale: bool = False,
+    candidate_stale: bool = False,
+) -> dict[str, object]:
+    """Compare measured native jobs and wall time while refusing flawed runs.
+
+    Refuses runs with timing defects (double counting, cycles, missing parents,
+    clock skew, unfinished nodes), non-passed state, or stale qualification.
+    """
+
+    refusals: list[str] = []
+    for label, summary, stale in (
+        ("baseline", baseline, baseline_stale),
+        ("candidate", candidate, candidate_stale),
+    ):
+        if stale:
+            refusals.append(f"{label}_stale_qualification")
+        if summary.get("schema") != "literate-ai/evidence-timing@1":
+            refusals.append(f"{label}_schema_invalid")
+        if summary.get("state") != "passed":
+            refusals.append(f"{label}_not_passed")
+        issues = summary.get("issues")
+        if not isinstance(issues, list) or len(issues) > 0:
+            refusals.append(f"{label}_has_timing_issues")
+        elapsed = summary.get("elapsed_seconds")
+        if (
+            not isinstance(elapsed, (int, float))
+            or isinstance(elapsed, bool)
+            or elapsed <= 0
+        ):
+            refusals.append(f"{label}_elapsed_unavailable")
+
+    for label, jobs in (
+        ("baseline", baseline_native_jobs),
+        ("candidate", candidate_native_jobs),
+    ):
+        if jobs is not None and (type(jobs) is not int or jobs < 0):
+            refusals.append(f"{label}_native_jobs_invalid")
+    if (baseline_native_jobs is None) != (candidate_native_jobs is None):
+        refusals.append("native_jobs_incomplete")
+    elif baseline_native_jobs == 0:
+        refusals.append("baseline_native_jobs_zero")
+
+    if refusals:
+        return {
+            "schema": "literate-ai/evidence-timing-comparison@1",
+            "comparable": False,
+            "refusal_reasons": refusals,
+            "baseline_run_id": baseline.get("run_id"),
+            "candidate_run_id": candidate.get("run_id"),
+            "baseline_elapsed_seconds": None,
+            "candidate_elapsed_seconds": None,
+            "wall_time_delta_seconds": None,
+            "wall_time_reduction_ratio": None,
+            "baseline_native_jobs": baseline_native_jobs,
+            "candidate_native_jobs": candidate_native_jobs,
+            "native_jobs_delta": None,
+            "native_jobs_reduction_ratio": None,
+            "meets_wall_time_target": False,
+            "meets_duplicate_job_target": False,
+            "limitations": [
+                "Diagnostic comparison against SDLC-001 acceptance targets only; "
+                "never grants release admission.",
+            ],
+        }
+
+    baseline_elapsed = float(baseline["elapsed_seconds"])  # type: ignore[arg-type]
+    candidate_elapsed = float(candidate["elapsed_seconds"])  # type: ignore[arg-type]
+    wall_delta = candidate_elapsed - baseline_elapsed
+    wall_reduction = (baseline_elapsed - candidate_elapsed) / baseline_elapsed
+
+    jobs_delta: int | None = None
+    jobs_reduction: float | None = None
+    if baseline_native_jobs is not None and candidate_native_jobs is not None:
+        jobs_delta = candidate_native_jobs - baseline_native_jobs
+        jobs_reduction = (
+            baseline_native_jobs - candidate_native_jobs
+        ) / baseline_native_jobs
+
+    return {
+        "schema": "literate-ai/evidence-timing-comparison@1",
+        "comparable": True,
+        "refusal_reasons": [],
+        "baseline_run_id": baseline.get("run_id"),
+        "candidate_run_id": candidate.get("run_id"),
+        "baseline_elapsed_seconds": baseline_elapsed,
+        "candidate_elapsed_seconds": candidate_elapsed,
+        "wall_time_delta_seconds": wall_delta,
+        "wall_time_reduction_ratio": wall_reduction,
+        "baseline_native_jobs": baseline_native_jobs,
+        "candidate_native_jobs": candidate_native_jobs,
+        "native_jobs_delta": jobs_delta,
+        "native_jobs_reduction_ratio": jobs_reduction,
+        "meets_wall_time_target": wall_reduction >= 0.30,
+        "meets_duplicate_job_target": (
+            jobs_reduction is not None and jobs_reduction >= 0.50
+        ),
+        "limitations": [
+            "Diagnostic comparison against SDLC-001 acceptance targets only; "
+            "never grants release admission.",
+        ],
+    }
