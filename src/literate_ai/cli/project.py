@@ -669,10 +669,16 @@ def _update_native_project(args, project) -> dict[str, Any]:
         adapter = FilesystemProjectUpdateAdapter()
         plan = adapter.plan(project.root)
         identity = canonical_identity(plan.to_dict()).uri
+        framework_payload = plan.to_dict()
+        framework_diffs = framework_conflict_diffs(project.root, plan)
+        framework_payload["conflict_diffs"] = framework_diffs
+        framework_payload["files"] = enrich_conflict_files(
+            list(framework_payload.get("files") or []), framework_diffs
+        )
         value: dict[str, Any] = {
             "schema": "literate-ai/native-project-update@1",
             "mode": "read-only-plan",
-            "framework": plan.to_dict(),
+            "framework": framework_payload,
             "plan_identity": identity,
             "apply_supported": True,
             "source_moved": False,
@@ -733,10 +739,16 @@ def _update_contained_generated_root_project(
             }
             for item in plan.files
         )
+        framework_payload = plan.to_dict()
+        framework_diffs = framework_conflict_diffs(project.root, plan)
+        framework_payload["conflict_diffs"] = framework_diffs
+        framework_payload["files"] = enrich_conflict_files(
+            list(framework_payload.get("files") or []), framework_diffs
+        )
         value: dict[str, Any] = {
             "schema": "literate-ai/contained-project-update@1",
             "mode": "read-only-plan",
-            "framework": plan.to_dict(),
+            "framework": framework_payload,
             "plan_identity": identity,
             "repository_parent_identity": selection.identity.uri,
             "repository_lineage_identity": lineage.identity.uri,
@@ -746,6 +758,11 @@ def _update_contained_generated_root_project(
         }
         if layout_migration is not None:
             value["layout_migration"] = layout_migration
+        if getattr(args, "review_conflicts", False):
+            try:
+                value["conflict_reviews"] = review_update_conflicts(framework_diffs)
+            except ConflictReviewError as exc:
+                raise CliFailure(exc.code, exc.message) from exc
         if not getattr(args, "apply", False):
             return value
         resolutions = load_resolutions(getattr(args, "resolutions", None), plan.files)
