@@ -212,7 +212,12 @@ _RUST_CONSUMER_LIB = textwrap.dedent(
             return PathBuf::from(explicit);
         }
         if let Ok(dir) = std::env::var("LITAI_PRIVATE_BIN_DIR") {
-            return PathBuf::from(dir).join("mcp-server-bin");
+            let bin_name = if cfg!(windows) {
+                "mcp-server-bin.exe"
+            } else {
+                "mcp-server-bin"
+            };
+            return PathBuf::from(dir).join(bin_name);
         }
         panic!("neither MCP_SERVER_BIN nor LITAI_PRIVATE_BIN_DIR was provided");
     }
@@ -746,7 +751,8 @@ class RetainedCargoBinaryWorkspaceE2ETests(unittest.TestCase):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
-        compiled_exe = root / "target" / "debug" / "mcp-server"
+        exe_suffix = ".exe" if os.name == "nt" else ""
+        compiled_exe = root / "target" / "debug" / f"mcp-server{exe_suffix}"
         self.assertTrue(compiled_exe.is_file())
 
         # Qualify the compiled native executable with our real StdioIpcSurfaceProbe!
@@ -758,7 +764,7 @@ class RetainedCargoBinaryWorkspaceE2ETests(unittest.TestCase):
         exe_bytes = compiled_exe.read_bytes()
         pkg_bytes = encode_directory_export(
             (
-                DirectoryExportFile("bin/mcp-server", exe_bytes, 0o755),
+                DirectoryExportFile(f"bin/mcp-server{exe_suffix}", exe_bytes, 0o755),
                 DirectoryExportFile("share/manifest.txt", b"mcp-server-v1\n", 0o644),
             ),
             max_bytes=64 * 1024 * 1024,
@@ -778,6 +784,7 @@ class RetainedCargoBinaryWorkspaceE2ETests(unittest.TestCase):
             package_blob=pkg_blob,
             component_revision=comp_rev,
             target_triple=target_triple,
+            executable_relative_path=f"bin/mcp-server{exe_suffix}",
             runtime_companion_paths=("share/manifest.txt",),
         )
 
@@ -825,14 +832,14 @@ class RetainedCargoBinaryWorkspaceE2ETests(unittest.TestCase):
             mapping = RetainedBinaryInvocationMapping(
                 binary_export_identity=export.identity,
                 mode="named-env-var",
-                declared_basename="mcp-server",
+                declared_basename=f"mcp-server{exe_suffix}",
                 variable_name="MCP_SERVER_BIN",
             )
         else:
             mapping = RetainedBinaryInvocationMapping(
                 binary_export_identity=export.identity,
                 mode="private-search-dir",
-                declared_basename="mcp-server-bin",
+                declared_basename=f"mcp-server-bin{exe_suffix}",
                 directory_variable="LITAI_PRIVATE_BIN_DIR",
                 private_dir_subpath="private-bin",
             )
@@ -1351,7 +1358,9 @@ class RetainedCargoBinaryWorkspaceE2ETests(unittest.TestCase):
                     RetainedBinaryInvocationMapping(
                         binary_export_identity=export_id,
                         mode="named-env-var",
-                        declared_basename="mcp-retire",
+                        declared_basename="mcp-retire.exe"
+                        if os.name == "nt"
+                        else "mcp-retire",
                         variable_name="MCP_RETIRE_BIN",
                     ),
                 ),

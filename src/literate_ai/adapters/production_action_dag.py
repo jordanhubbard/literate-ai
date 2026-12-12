@@ -381,7 +381,7 @@ class ProductionLifecycleActionDispatcher:
         spec = self.specs[node.action_id]
         worker_spec = self.execution_workers[request.worker.worker_id]
         cancel_event = threading.Event()
-        started_ns = time.monotonic_ns()
+        started_ns = time.perf_counter_ns()
 
         with self._lock:
             self._cancel_events[request.identity.uri] = cancel_event
@@ -491,7 +491,7 @@ class ProductionLifecycleActionDispatcher:
                 with self._lock:
                     self._reexecuted.append(node.action_id)
 
-            finished_ns = time.monotonic_ns()
+            finished_ns = time.perf_counter_ns()
             # Bind result identity strictly to this action, component, and payload.
             result_identity = canonical_identity(
                 {

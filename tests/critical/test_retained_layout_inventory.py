@@ -411,12 +411,23 @@ class RetainedRootNamespaceTests(unittest.TestCase):
                 finally:
                     link.unlink()
 
+    def _require_case_sensitive_filesystem(self):
+        probe = self.root / ".litai-case-probe"
+        probe.write_bytes(b"")
+        try:
+            if (self.root / ".LITAI-CASE-PROBE").exists():
+                self.skipTest("case-sensitive filesystem required")
+        finally:
+            probe.unlink(missing_ok=True)
+
     def test_portable_alias_of_framework_ancestor_refuses(self):
+        self._require_case_sensitive_filesystem()
         self.write(".LITERATE/original", b"original")
         with self.assertRaisesRegex(ValueError, "aliases framework"):
             self.observe()
 
     def test_ordinary_case_sensitive_original_names_remain_distinct(self):
+        self._require_case_sensitive_filesystem()
         self.write("original/Aa", b"A")
         self.write("original/aa", b"a")
         self.assertTrue(
@@ -464,6 +475,7 @@ class RetainedRootNamespaceTests(unittest.TestCase):
                 )
 
     def test_git_administration_alias_refuses(self):
+        self._require_case_sensitive_filesystem()
         subprocess.run(["git", "init", "--quiet", str(self.root)], check=True)
         self.write(".GIT/original", b"original")
         with self.assertRaisesRegex(ValueError, "aliases Git"):

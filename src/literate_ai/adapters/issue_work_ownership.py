@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -74,11 +75,16 @@ def _run_github_api(
     timeout: int,
     input_bytes: bytes | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    env = _github_environment()
+    if os.name == "nt" and command:
+        resolved = shutil.which(command[0], path=env.get("PATH"))
+        if resolved:
+            command = (resolved, *command[1:])
     try:
         completed = run_bounded_process(
             command,
             cwd=root,
-            environment=_github_environment(),
+            environment=env,
             timeout_seconds=timeout,
             stdout_limit_bytes=_MAX_STDOUT_BYTES,
             stderr_limit_bytes=_MAX_STDERR_BYTES,

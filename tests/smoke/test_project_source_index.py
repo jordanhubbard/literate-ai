@@ -232,6 +232,11 @@ class ProjectSourceIntelligenceTests(unittest.TestCase):
                 encoding="utf-8",
             )
             stub_cli.chmod(stub_cli.stat().st_mode | stat.S_IXUSR)
+            if os.name == "nt":
+                (bin_dir / "codegraph.cmd").write_text(
+                    f'@echo off\r\n"{sys.executable}" "{stub_cli}" %*\r\n',
+                    encoding="utf-8",
+                )
 
             env_path = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
             with mock.patch.dict(os.environ, {"PATH": env_path}):

@@ -121,6 +121,16 @@ def copy_complete_harness_tree(
                         os.close(destination_parent)
                 elif member.symlink_target is not None:
                     os.symlink(member.symlink_target, parts[-1], dir_fd=parent_fd_out)
+                    if (
+                        os.chmod in os.supports_follow_symlinks
+                        and os.chmod in os.supports_dir_fd
+                    ):
+                        os.chmod(
+                            parts[-1],
+                            modes[member.path],
+                            dir_fd=parent_fd_out,
+                            follow_symlinks=False,
+                        )
             output.require_current()
             source_access.require_current()
         # Set directory modes deepest first, after closing each access context.

@@ -118,7 +118,12 @@ class NativeSdkExternalWorkspaceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ended"):
             workspace.require_unchanged()
         f.remove_source()
-        shutil.rmtree(root)
+
+        def _remove_readonly(func, path, exc):
+            os.chmod(path, stat.S_IWRITE)
+            func(path)
+
+        shutil.rmtree(root, onexc=_remove_readonly)
         relocated = materialize_native_sdk(
             product.snapshot,
             expected_identity=product.snapshot.identity,
@@ -220,7 +225,7 @@ class NativeSdkExternalWorkspaceTests(unittest.TestCase):
                 sdk_root="sdk",
             )
             self.assertEqual(
-                expanded, (str(source / "input"), str(workspace.root / "sdk"))
+                expanded, (f"{source}/input", str(workspace.root / "sdk"))
             )
 
     def test_ended_scope_refuses_an_existing_grant_before_execution(self):
@@ -445,6 +450,10 @@ class NativeSdkExternalWorkspaceTests(unittest.TestCase):
             self.assertEqual(len(placed), 1)
             self.assertTrue((placed[0].root / "LICENSE").is_file())
 
+    @unittest.skipIf(
+        os.name == "nt",
+        "Windows open handle on owner.lock prevents renaming active workspace root",
+    )
     def test_substituted_output_root_is_retained_and_stops_next_command(self):
         f = self.fixture
         saved = None

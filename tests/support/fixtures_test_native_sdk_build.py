@@ -61,7 +61,13 @@ class NativeSdkBuildTests(unittest.TestCase):
         cmake = shutil.which("cmake")
         if cmake is None:
             self.skipTest("native SDK fixture requires CMake and a host C compiler")
-        temporary = tempfile.TemporaryDirectory(prefix="sdk-build-")
+        short_temp_dir = (
+            os.environ.get("RUNNER_TEMP") or None if os.name == "nt" else None
+        )
+        temporary = tempfile.TemporaryDirectory(
+            prefix="sdk-" if os.name == "nt" else "sdk-build-",
+            dir=short_temp_dir,
+        )
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.source_directory = tempfile.TemporaryDirectory(

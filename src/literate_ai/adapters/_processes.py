@@ -411,6 +411,20 @@ def _await_termination_or_give_up(process: subprocess.Popen[Any]) -> None:
         process.communicate(timeout=_TREE_KILL_GRACE_SECONDS)
 
 
+def _windows_popen_args(args: Sequence[str]) -> list[str] | str:
+    argv = list(args)
+    if (
+        os.name == "nt"
+        and argv
+        and str(argv[0]).lower().endswith((".cmd", ".bat"))
+        and not any('"' in item or "\r" in item or "\n" in item for item in argv)
+    ):
+        comspec = os.environ.get("COMSPEC", "cmd.exe")
+        inner = " ".join(f'"{item}"' for item in argv)
+        return f'"{comspec}" /d /s /c "{inner}"'
+    return argv
+
+
 def run_with_tree_kill(
     args: Sequence[str],
     *,
@@ -444,7 +458,7 @@ def run_with_tree_kill(
         if umask is not None and os.name != "nt":
             popen_kwargs["umask"] = umask
         process = subprocess.Popen(
-            args,
+            _windows_popen_args(args),
             cwd=cwd,
             env=dict(env) if env is not None else None,
             stdin=stdin,
