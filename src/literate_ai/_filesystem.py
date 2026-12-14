@@ -76,6 +76,20 @@ def cross_api_ctime_ns(metadata: os.stat_result) -> int:
     return getattr(metadata, "st_birthtime_ns", metadata.st_ctime_ns)
 
 
+def cross_api_mode(metadata: os.stat_result) -> int:
+    """Return an ``st_mode`` that pathname stat and descriptor fstat report alike.
+
+    Windows CPython pathname stat adds execute bits to a non-directory whose name
+    ends in an executable extension (``.exe``, ``.bat``, ``.cmd``, ``.com``);
+    descriptor fstat has no name and never reports them. Execute status there is
+    a property of the name, so callers that need it read it from pathname stat.
+    """
+
+    if os.name != "nt" or stat.S_ISDIR(metadata.st_mode):
+        return metadata.st_mode
+    return metadata.st_mode & ~0o111
+
+
 def stat_is_link_or_reparse(metadata: os.stat_result) -> bool:
     """Return whether lstat metadata names a symlink or Windows reparse point."""
 

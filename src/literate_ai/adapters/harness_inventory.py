@@ -88,7 +88,9 @@ _STORAGE_FAILURE_PATTERN = re.compile(
 )
 
 _MAKEFILES = ("Makefile", "GNUMakefile", "GNUmakefile", "makefile")
-_REPO_DRIVERS = ("repo.sh", "repo.bat")
+# Inventory commands are cmd.exe syntax on Windows, where only repo.bat runs
+# natively; POSIX hosts run repo.sh. Prefer the host driver when both exist.
+_REPO_DRIVERS = ("repo.bat", "repo.sh") if os.name == "nt" else ("repo.sh", "repo.bat")
 _REPO_BUILD_WRAPPERS = {"nt": "build.bat", "posix": "build.sh"}
 _SKIP_DIR_NAMES = frozenset(
     {".git", ".venv", ".litai-venv", "_build", "_legacy", "node_modules"}
@@ -445,15 +447,15 @@ def _repo_man_build_entrypoint(
 
     project_root = root if relative == "." else root / relative
     wrapper_name = _REPO_BUILD_WRAPPERS.get(os.name)
+    # cmd.exe parses "./name" as the command "." followed by "/name".
+    prefix = ".\\" if os.name == "nt" else "./"
     if wrapper_name is not None:
         wrapper = project_root / wrapper_name
         runnable = _regular_file(wrapper) and (
             os.name == "nt" or os.access(wrapper, os.X_OK)
         )
         if runnable:
-            prefix = ".\\" if os.name == "nt" else "./"
             return f"{prefix}{wrapper_name} --release", wrapper_name
-    prefix = ".\\" if os.name == "nt" and driver_name.endswith(".bat") else "./"
     return f"{prefix}{driver_name} build --release", driver_name
 
 
