@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Selected-layout read-only plans reserve exact framework metadata and shim files while preserving unrelated original inputs beneath shared ancestors; initial placement apply remains gated (#265).
+
+- Prepare complete read-only POSIX retained-root observations, including ignored and future inputs, exact modes and link-partition refusal; relocation and renewed qualification remain unfinished (#265).
+
+- Root-layout structural resolution distinguishes future original files below shared
+  metadata ancestors from the exact declared framework file partition (#265).
+  Supported layout application and renewed qualification remain unfinished.
+
 - Record the included Codex runtime-state and remote file-ceiling work as explicit
   1.4 roadmap and release-manifest gates; both remain incomplete pending their
   existing implementation, review and native qualification.

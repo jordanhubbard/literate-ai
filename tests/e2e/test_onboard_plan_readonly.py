@@ -168,9 +168,81 @@ class OnboardReadOnlyPlanTests(unittest.TestCase):
                 envelope["result"]["conversion"]["retained_placement"][
                     "source_collisions"
                 ],
-                [".literate", "AGENTS.md", "docs/README.md"],
+                ["AGENTS.md", "docs/README.md"],
             )
             self.assertFalse(envelope["result"]["apply_supported"])
+            self.assertEqual(self.snapshot(), before)
+
+    def test_shared_metadata_ancestor_preserves_unreserved_original_inputs(self):
+        original = self.root / ".literate/native/original.bin"
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"original\r\n\x00")
+        with chdir(self.root):
+            before = self.snapshot()
+            status, envelope = invoke(
+                "onboard", "adopt", ".", "--implementation-directory", "."
+            )
+            self.assertEqual(status, 0, envelope)
+            self.assertEqual(
+                envelope["result"]["conversion"]["retained_placement"][
+                    "source_collisions"
+                ],
+                [],
+            )
+            self.assertFalse(envelope["result"]["apply_supported"])
+            self.assertEqual(self.snapshot(), before)
+
+    def test_exact_framework_file_and_blocked_ancestor_are_collisions(self):
+        for coordinate in (
+            ".literate/retained-layout.json",
+            ".literate/initialization-origin.json",
+            ".literate/initialization-baseline.json",
+            ".literate/harness-inventory.json",
+            ".literate/legacy-harness-baseline.json",
+            ".literate/legacy-wrapper-parity.json",
+            ".literate/legacy-lift-shift.json",
+            ".literate/imports.json",
+            ".literate/repository-parent.json",
+            ".literate/repository-lineage.json",
+            "docs/decisions/0001-legacy-project-lift-and-shift.md",
+            "docs/decisions/0002-native-literate-ai-rewrite.md",
+            "docs/roadmap/native-rewrite-program.md",
+            "skills/specification-to-source/legacy-project-shim/SKILL.md",
+            "flavors/legacy-project-shim/flavor.md",
+            "flavors/legacy-project-shim/openspec/spec.md",
+            "workflows/legacy-adoption/workflow.md",
+            "routing/legacy-adoption.json",
+        ):
+            with self.subTest(coordinate=coordinate):
+                original = self.root / coordinate
+                original.parent.mkdir(parents=True, exist_ok=True)
+                original.write_bytes(b"original\n")
+                with chdir(self.root):
+                    before = self.snapshot()
+                    status, envelope = invoke(
+                        "onboard", "adopt", ".", "--implementation-directory", "."
+                    )
+                    self.assertEqual(status, 0, envelope)
+                    self.assertEqual(
+                        envelope["result"]["conversion"]["retained_placement"][
+                            "source_collisions"
+                        ],
+                        [coordinate],
+                    )
+                    self.assertEqual(self.snapshot(), before)
+                original.unlink()
+        (self.root / ".literate").rmdir()
+        (self.root / ".literate").write_bytes(b"original ancestor file\n")
+        with chdir(self.root):
+            before = self.snapshot()
+            status, envelope = invoke(
+                "onboard", "adopt", ".", "--implementation-directory", "."
+            )
+            self.assertEqual(status, 0, envelope)
+            collisions = envelope["result"]["conversion"]["retained_placement"][
+                "source_collisions"
+            ]
+            self.assertIn(".literate/retained-layout.json", collisions)
             self.assertEqual(self.snapshot(), before)
 
     @unittest.skipUnless(

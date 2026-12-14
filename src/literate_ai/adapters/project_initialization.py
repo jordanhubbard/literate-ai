@@ -74,6 +74,7 @@ from literate_ai.adapters.repository_lineage import (
 )
 from literate_ai.adapters.retained_layout import (
     LEGACY_WRAPPER_COMPONENT,
+    RETAINED_LAYOUT_PATH,
     RetainedLayoutError,
     RetainedLayoutSelection,
     original_source_occupies_coordinate,
@@ -702,7 +703,7 @@ def plan_convert(
     )
     placement: dict[str, object] | None = None
     if selected_placement:
-        from .harness_inventory import HARNESS_WRAPPER_FILENAME
+        from .harness_inventory import HARNESS_WRAPPER_FILENAME, legacy_shim_authority
 
         selected_wrapper = (
             LEGACY_WRAPPER_COMPONENT if wrapper_component is None else wrapper_component
@@ -727,10 +728,27 @@ def plan_convert(
         reserved = {
             selected.wrapper_component,
             PROJECT_FILENAME,
-            ".literate",
+            INITIALIZATION_ORIGIN_FILE,
+            INITIALIZATION_BASELINE_FILE,
+            RETAINED_LAYOUT_PATH,
+            ".literate/imports.json",
+            ".literate/harness-inventory.json",
+            ".literate/legacy-harness-baseline.json",
+            ".literate/legacy-wrapper-parity.json",
+            ".literate/legacy-lift-shift.json",
             HARNESS_WRAPPER_FILENAME,
             REPOSITORY_PARENT_FILE,
             REPOSITORY_LINEAGE_FILE,
+            "docs/decisions/0001-legacy-project-lift-and-shift.md",
+            "docs/decisions/0002-native-literate-ai-rewrite.md",
+            "docs/roadmap/native-rewrite-program.md",
+            # This renderer owns the shim's actual output coordinates. Its
+            # filenames do not depend on which baseline phases later qualify.
+            *legacy_shim_authority(
+                {"commands": {}},
+                {"phases": []},
+                wrapper_component=selected.wrapper_component,
+            ),
             *(_TEMPLATE_FILES),
             *(_STARTER_DOCS),
         }

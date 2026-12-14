@@ -329,15 +329,21 @@ def _identity_matches(
 
 
 def _acquire(
-    descriptor: int, path: Path, *, timeout_seconds: float = _LOCK_TIMEOUT_SECONDS
+    descriptor: int,
+    path: Path,
+    *,
+    timeout_seconds: float = _LOCK_TIMEOUT_SECONDS,
+    offset: int = 0,
 ) -> None:
+    if type(offset) is not int or not 0 <= offset < 2**63:
+        raise ValueError("lock byte offset must be a bounded nonnegative integer")
     deadline = time.monotonic() + timeout_seconds
     while True:
         try:
             if os.name == "nt":
                 import msvcrt
 
-                os.lseek(descriptor, 0, os.SEEK_SET)
+                os.lseek(descriptor, offset, os.SEEK_SET)
                 msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
@@ -356,11 +362,13 @@ def _acquire(
             time.sleep(_LOCK_RETRY_SECONDS)
 
 
-def _release(descriptor: int) -> None:
+def _release(descriptor: int, *, offset: int = 0) -> None:
+    if type(offset) is not int or not 0 <= offset < 2**63:
+        raise ValueError("lock byte offset must be a bounded nonnegative integer")
     if os.name == "nt":
         import msvcrt
 
-        os.lseek(descriptor, 0, os.SEEK_SET)
+        os.lseek(descriptor, offset, os.SEEK_SET)
         msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
     else:
         import fcntl
