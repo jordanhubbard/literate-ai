@@ -1,0 +1,2592 @@
+{
+  "format": 1,
+  "purpose": "Exact recovery data for quiescent managed workspaces; no implementation integration claim",
+  "host": "puck",
+  "repository": "jordanhubbard/literate-ai",
+  "bundle_sha256": "70b2cc5aa77362b826221a8163c6e00da160e56b38e4b7d9bd78fe50ab22e2b1",
+  "contexts": [
+    {
+      "identity": "fd5299a9093f",
+      "head": "794bae9828a801624e32644d0510a90295878ec5",
+      "index_sha256": "f62ed8c5b387f10a6be8123208586491438d17d00b96cc5c1752bd1cdd756fae",
+      "index_tree": "ac00140813a0b2bf6eadc621b8154af8bfb31cf0",
+      "working_tree": "ac00140813a0b2bf6eadc621b8154af8bfb31cf0",
+      "status_z": "",
+      "head_publicly_retained": true,
+      "index_public_commit": "794bae9828a801624e32644d0510a90295878ec5",
+      "working_public_commit": "794bae9828a801624e32644d0510a90295878ec5",
+      "files": [],
+      "deleted": [],
+      "local_refs": [
+        {
+          "ref": "refs/heads/agent/html-observability-contract",
+          "oid": "cc7a0410391474ee3835da201540cc08e5cf5b71",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/2fffcf3b01e61fb4"
+        },
+        {
+          "ref": "refs/heads/agent/process-tree-safety",
+          "oid": "ff14d0bacff38d79861586c69473ccf201d0c914",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/22363138ce03d1b2"
+        },
+        {
+          "ref": "refs/heads/agent/spec-derive-issues",
+          "oid": "038ed4935c42984fdf291d2a4d7c8736a18b47e7",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/a653fd5cc38f1bc3"
+        },
+        {
+          "ref": "refs/heads/agent/vision-issue-docs",
+          "oid": "2cd369ddebaabb06613e51730657fa334b1bb27a",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/95e90c176fd9a32d"
+        },
+        {
+          "ref": "refs/heads/auto/issues-83-87-124",
+          "oid": "8ba5289617968ff971a82dc6e4f75f856b730805",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/efa9b89260ca4a3a"
+        },
+        {
+          "ref": "refs/heads/backport/0.9.1-migration",
+          "oid": "808ca09ac199660213cb0c98f8f32689dd95d37a",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/f11a66b5ebd4a3d6"
+        },
+        {
+          "ref": "refs/heads/check/freebsd-wheel",
+          "oid": "01285c9bf04477c6afb988e4e5567361670cc572",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/chore/move-to-jordanhubbard",
+          "oid": "bdb44b714f0e558b12f14d2f1020dbc2e7bad4c8",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/chore/refresh-lab-receipts",
+          "oid": "5d351644f00943f23091a4e23dfa639ea6376dc8",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/chore/release-gates",
+          "oid": "b41ddc36a01c0f4012255bfe4897dd822c4a8d30",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/ci/macos-shard-budget",
+          "oid": "f21fe9acf218360b83b7523e97d02ee0d3c6c831",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/ci/phase1b-repo-man-release",
+          "oid": "f361dd77fdb03fac71e2b458d4946a7c32a03a29",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/73e20db21daef354"
+        },
+        {
+          "ref": "refs/heads/codex/496-preserve-authority",
+          "oid": "1044bc65e186a0bd91351b7225547902dedf4896",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/design/adr-0055",
+          "oid": "ecc7bd37aa35584ecd29a79cf4a9b0101f9d8497",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/design/adr-0056",
+          "oid": "1b676760ac1442a946383c999a709c451ea3bad0",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/design/shadow",
+          "oid": "dcd33ba4a31518c4508ef352770072d1869f9976",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/diagnose/hardware-timeout",
+          "oid": "b828f33d23e68ca7907805966f6651e2fffd712a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/1.1-release-queue-notes",
+          "oid": "9ee3cb62e45e047a2898a27a415917cf44079cf9",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/7c4d9a515164c0a1"
+        },
+        {
+          "ref": "refs/heads/docs/1.3.1-windows-waiver",
+          "oid": "39f17c75cd9c03112f4d53cddf024a4b4421c318",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/1.4-accepted-cargo-worker-adrs",
+          "oid": "d5f9d2c5940ca29208e6603a39a05b9ef966f195",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/1.4-design-acceptance",
+          "oid": "e0f3a54340a265e642b359d0a59488876369ac01",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/1.4-gpu-probe-evidence",
+          "oid": "f352a799604b5e683b5038e507a742182cd6a6e2",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/1.4-release-goals",
+          "oid": "ceaf6122a7878b0d02e88a4dc0b32b48edf66882",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/1.4-release-readme-qualification",
+          "oid": "9cf276e39ef4057a20f6c37f4c36f0704d6a9afa",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/1.4-retained-layout-intake",
+          "oid": "3dbc87682c87357750b73674d48cc4ba6d637b52",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/1.4-rust-adoption-qualification",
+          "oid": "3b2a004ad46f2ef870b72e8d8a0ce904c02d6fb9",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/1.4-rust-layout-designs",
+          "oid": "1852d7c86e1a4796f20bcd054f963f21a533900a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/1.4-tree-telemetry-designs",
+          "oid": "9199c7669e6b9ecfac10f8c37768940e07ff3f97",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/14-landed-batch",
+          "oid": "7c52d6a0700aae307a282ac6c085d12c046e1f42",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/approved-p131-deferrals",
+          "oid": "e2bfa8ffc36209cfe9317333487ffea6b345ca39",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/conference-docs-labs",
+          "oid": "d683a056b6c3db3c5e6cca978316899029494e18",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/reconcile-1.3.1-release-goals",
+          "oid": "5d78addeda8f09b61c45efe871d7cbb3256afadc",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/record-1.3.1-symposium-evidence",
+          "oid": "531d886906df0e4c60d88962c616ffed11bf2732",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/roadmap-id361-evidence",
+          "oid": "c01219270a159e2f1106f8cee4c14508d258c278",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/skills-catalog",
+          "oid": "b249d2085d03ecc80206121f3fcdadf86d847666",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/unprompted-ai-1.3.1-labs",
+          "oid": "6f2e9182533bbbc4ca5ed656e62e61ca29144d8e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/docs/windows-observation-findings",
+          "oid": "e16dd0bfc1b47545c83bfa8817e00d6e91afd913",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/1.4-native-winarm-qualification",
+          "oid": "75d7b09ef54060d87ead48a65916fcdee8fba48f",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/1.4-retained-command-renewal",
+          "oid": "6e07a97da325dcacd532a124f3912464e655868c",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/1.4-retained-package-verify",
+          "oid": "8a2890ec461b9332d3606f332ce23b1dace78398",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/1.4-retained-python-bridge",
+          "oid": "7775612ad4e30f7dd6efe4b0b9980cdc3925f3d1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/1.4-retained-tree-cards",
+          "oid": "bbfde222646ae942180af189cd231518d9474820",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/1.4-root-package-continuation",
+          "oid": "53696fdf5431a2ee5c9228ca0f1966a4f1f574fa",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/1.4-rust-harness-dependencies",
+          "oid": "072d66e81eff85f58515a09d93d19528499a5ec1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/1.4-tree-freshness",
+          "oid": "916e310a5040a174d98c358616fad956c74fb62f",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/1.4-worker-telemetry",
+          "oid": "b14fed8c0fc910ab302654abd8cfc49c53f469d5",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/cpp-library-products",
+          "oid": "5232b9eb4736b9d6d91ff572102ef9122d955ec0",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/2beff4e83db97ff8"
+        },
+        {
+          "ref": "refs/heads/feat/freebsd-workers",
+          "oid": "ab15e04e9fb6aadadf26c9a8085640eec275edcc",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/repository-succession",
+          "oid": "3db2dabd7c40db157fd7afe8e15f0a249798fa35",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/resource-dispatch",
+          "oid": "4078eb88bc06ec761f8b4eaf09a0f111d14934e2",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/retained-layout-transactions",
+          "oid": "040758a204afc8533c0688e4bd4a5df19a38ce0e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/retained-project-boms",
+          "oid": "8e09a0149ef702c13d82699ae874297b1e786773",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/retained-project-completion",
+          "oid": "4bf47c45f79f8e4c3180f955ad13bc67b8949ad1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/retained-project-public-run",
+          "oid": "d6070ba530a743f323e12e23b37b2c7840d49a3b",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/retained-sdk-composed",
+          "oid": "23d0b678dc63eedbae673d2603dfad5e13ef09bb",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/retained-sdk-public-execution",
+          "oid": "205083242c8ce9fa3835ecc22785126f612ce12c",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/retained-secondary-identities",
+          "oid": "1fb6679a0fa67968fd2039ebded420a3818598df",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feat/unprompted-canonical-labs",
+          "oid": "80a681418c2ad1da64b904c4cfc97e552630f524",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/feature/1.1-component-worker-completion",
+          "oid": "028eb3288e242bcbe348c95cd8aefec530d408a6",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/13c8d5a5940cebb9"
+        },
+        {
+          "ref": "refs/heads/feature/1.1-component-worker-final",
+          "oid": "6e1795e6f73178ad34411ae3bef0657dabc3892c",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/ec95612ffcd3dca4"
+        },
+        {
+          "ref": "refs/heads/feature/1.1-html-observability-completion",
+          "oid": "290d973d13c0e286bd7964a2c348abb0489c9dae",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/ffdd264471b9d78b"
+        },
+        {
+          "ref": "refs/heads/feature/1.1-html-observability-final",
+          "oid": "19a5156e1ff7fa2dc792b71859e2dfe5d0acbfdf",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/c241ae55e3aed3af"
+        },
+        {
+          "ref": "refs/heads/feature/1.1-npm-package",
+          "oid": "07b7ea95b5b436b3abb5337306cfe8d01489e835",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/32501915e76b0913"
+        },
+        {
+          "ref": "refs/heads/feature/1.1-rust-integration",
+          "oid": "74f91c9bd9c3708c6cc33faa1e2aaecc3a7b955b",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/8094554ec1810ded"
+        },
+        {
+          "ref": "refs/heads/feature/1.1-worker-health-completion",
+          "oid": "04abf7a11e346ad0e0028e53fee3845046e6226e",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/42c4baf4460d6601"
+        },
+        {
+          "ref": "refs/heads/feature/371-preserve-promoted-kind",
+          "oid": "87f143f9f43e95656b2f368c767dfe2a7dfbf703",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/ed93247afcaffe39"
+        },
+        {
+          "ref": "refs/heads/feature/373-library-rebuild-result",
+          "oid": "a3e5923ff0f2a94da4ef1e029b0f9c7b0486b6c7",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/f7d5e57a4a6f7aed"
+        },
+        {
+          "ref": "refs/heads/feature/445-driver-pin",
+          "oid": "66e75d40cf9d57f6ef65f6176b047358289fe96a",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/49ba00b31b72e01a"
+        },
+        {
+          "ref": "refs/heads/feature/445-standard-project-rebuild",
+          "oid": "4a8af138d72754ce133aecb694a632d596928884",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/8ba66dc0e8a1d28b"
+        },
+        {
+          "ref": "refs/heads/feature/rich-html5-presentations",
+          "oid": "82151d9599d0cbfadb7990a01a0b2845b482d73a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.1-generation-authority",
+          "oid": "6cc4b6a83ad054b259fedfec39ec3e1d0bbd366d",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/dc5c00c0487d4b16"
+        },
+        {
+          "ref": "refs/heads/fix/1.1-streaming-custody-windows",
+          "oid": "68dd0df598f4b1a70be6d1f53c5098dc176e5033",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/95b1910d72c50182"
+        },
+        {
+          "ref": "refs/heads/fix/1.4-adopted-host-status",
+          "oid": "5af19a21ef02208739e19218a98ac244ce03ca0e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-adoption-baseline",
+          "oid": "dcd33ba4a31518c4508ef352770072d1869f9976",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-adoption-telemetry",
+          "oid": "1cbbf88f4f003b5ee7623c4134e470730ae4a69d",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-alignment-source-deadline",
+          "oid": "d5cb9077526c5a33865496316b0664061a36951f",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-arm64-runtime-baseline",
+          "oid": "0e764f9d7db87228c8e554eb8e751196cced61fe",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-arm64-shared-msvc-installer",
+          "oid": "e49b213d9c3ba039c06729c1873b2b7580d3ffc0",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-authored-plan-parses",
+          "oid": "b4d4e032033163e021df421489efabe30c7dff7b",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-cargo-admission",
+          "oid": "2b9c392d9bb869f31f95a04a4a7a867456dbc58e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-cargo-qualification-replay",
+          "oid": "0ddbc6cae1a2b8d5446d4fd08b6dadb68269a9f0",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-composed-package-modes",
+          "oid": "3686f3058a79a0eb718c8f939ee396f1cd6b0f84",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-cpp-discovery-budget",
+          "oid": "bf4cb3a0dc86cf778ad5869e27ecbdbf8da538d5",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-diagnostic-cache-ownership",
+          "oid": "9213b250eceaa1eaaba03ceb8da3978391078413",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-failed-run-artifact",
+          "oid": "ff08e9ba20e62e87a1a538551f21332a68b61997",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-final-boundaries",
+          "oid": "2b9c392d9bb869f31f95a04a4a7a867456dbc58e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-linux311-partitions",
+          "oid": "aa191c4f987cfc9cdbf70ced7151f05193e5a474",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-lock-catalog-observation",
+          "oid": "9213b250eceaa1eaaba03ceb8da3978391078413",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-mixed-node-adoption",
+          "oid": "2b1a9fb1c3c8d37fdd9adc06c112863e3a3b33de",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-msvc-native-discovery",
+          "oid": "335dba372fd891c79a266a6907b1aab83575522e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-native-failure-records",
+          "oid": "9517459008b18f895c3c1440a088589f53f40122",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-native-result-classification",
+          "oid": "049ebd810861b0f199ea0c26b95ffa94e8bb4b26",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-native-windows-arm64",
+          "oid": "7302ded4ed33b225cd0627103969154568abe8e3",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-on-demand-indexing",
+          "oid": "dcd33ba4a31518c4508ef352770072d1869f9976",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-original-unit-verification",
+          "oid": "543fb38e26a73a0d4644b553dd0ebff482934841",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-owning-worker-budget",
+          "oid": "6948bc2ff6863e1d12a9902ec02322ad5d6ffa30",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-python-library-imports",
+          "oid": "dcd33ba4a31518c4508ef352770072d1869f9976",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-readonly-receiving",
+          "oid": "8c4280f975319128624f185f719e5716067297c1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-receiver-poll",
+          "oid": "8515cf5b8ae0a6519f994d85e326d1c14a2f855c",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-receiver-startup-planner",
+          "oid": "5bbbf122b775e30c556efb6f2cfdcb9bed9a5624",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-remote-run-evidence",
+          "oid": "d5956efdbd5d06c514c61cfdd4196c1928a63779",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-resolved-model-cli",
+          "oid": "1a018aa40142d4fb5e96c74dc665e7404161a126",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-retained-capability-currentness",
+          "oid": "bc6ce1bd23bfaae67abc66c592660a29a75049a9",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-retained-layout",
+          "oid": "2b9c392d9bb869f31f95a04a4a7a867456dbc58e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-retained-plan-bookends",
+          "oid": "426b71ec4e56afb5d041df8ed0995c09bb20aae5",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-retained-qualification",
+          "oid": "16b2fa22bb293dcf36076791bf6c842b81b5bd30",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-retained-unit-component-paths",
+          "oid": "20e41d4632c6ead7790209f30cdc73e4dbb149f3",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-retained-unit-spec-paths",
+          "oid": "beb513df5569cc8b379faa1cc0b20a9f727a3443",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-sdk-admission-limits",
+          "oid": "ac49346a5fc8a66eedff7e231922b495eaf1f16c",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-sdk-grant-budget",
+          "oid": "92257c1bb67d1fd67f9e0e1b2fde756db728cfe4",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-sdk-metadata-record-batch",
+          "oid": "7987b3339107a41966d8fa5fa5fe2e04f913401c",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-sdk-package-currentness",
+          "oid": "beb513df5569cc8b379faa1cc0b20a9f727a3443",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-sdk-source-qualification",
+          "oid": "0eca0d0dad2301014812a518262c2221a743ce1f",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-source-admission-budget",
+          "oid": "71cbd1eafee43bb102390dbf01369e0d74dc736e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-source-scan-duplicates",
+          "oid": "9213b250eceaa1eaaba03ceb8da3978391078413",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-typed-readmission-guard",
+          "oid": "fb9c2fd88a9731d493a3fb0f2235622ecc61ae0a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-wheel-runtime-environment",
+          "oid": "426b71ec4e56afb5d041df8ed0995c09bb20aae5",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-windows-file-identities",
+          "oid": "7763e23de54a5c51a4a155b3bcdd8c724fb41e56",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-windows-pe-file-custody",
+          "oid": "ef5cdda8cebe196519a9a0c93c25facc91e93e60",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-windows-worktree-fixtures",
+          "oid": "ba755fb03e4d5137077604cf07eaa37d8a77a6d5",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-worker-failure-causes",
+          "oid": "9517459008b18f895c3c1440a088589f53f40122",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-worker-probe-budget",
+          "oid": "ac31e3887549093347b57c54bbd51264cc2fea44",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-worker-probe-portable-workspace",
+          "oid": "731c755bc274cf7b57a9d8a90ed6076541108251",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-worktree-operation-custody",
+          "oid": "34fdf1f3cc8156ab1ba97f48bbb445d02ea2293f",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/1.4-x64-msvc-arguments",
+          "oid": "c63b41ceba5213de13a6535ebe832d5d67209fe4",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/380-retained-library-admission",
+          "oid": "842ef5a0c3eaf97f9e1040199adba580d02d8c39",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/9ba02711cd195cec"
+        },
+        {
+          "ref": "refs/heads/fix/469-retained-submodules",
+          "oid": "52e7359a5a42e6c769fc37deab26cb9d7614e926",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/957ea134e4cb5fd2"
+        },
+        {
+          "ref": "refs/heads/fix/470-cli-surface-fixture",
+          "oid": "4bdb03f5ef4e42048ef3594d0e973bef0a6a5513",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/fd2e41dd0c4a21b3"
+        },
+        {
+          "ref": "refs/heads/fix/471-gitlab-disposition",
+          "oid": "55860fc7eba5f28fbb6f66790339e69278db4d4a",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/e312fb7729132a1e"
+        },
+        {
+          "ref": "refs/heads/fix/473-packaged-python-runtime",
+          "oid": "72d88b08688d62b0d659f116b940ec37046ef353",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/9c89004388fd6005"
+        },
+        {
+          "ref": "refs/heads/fix/480-directory-package-artifact-bound",
+          "oid": "d8d05f3c9bdf724b1f3d78a7b850fbe317b3785c",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/506967680b52e4e3"
+        },
+        {
+          "ref": "refs/heads/fix/536-js-grammar",
+          "oid": "0619263af96657370146a45481682bde06b7a700",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/adopted-project-rename",
+          "oid": "98bb737a1b8748b58f058f6bee9ca281fdc29a32",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/agent-entrypoint-audit",
+          "oid": "a5609e1e4219d24b9f2c260a69d0ef556aacbef4",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/bootstrap-installed-inventory",
+          "oid": "d35a4fc1631c9a6aa6ae16d6006ded856d4ef18d",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/bootstrap-output-ownership",
+          "oid": "50a06b692fb4d4da5d857ea707dfb04141b49b79",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/catalog-project-parse",
+          "oid": "becbcc7e6a8c8fb2ec1a8dc2713f89ff62b806d1",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/c516036bbd74f041"
+        },
+        {
+          "ref": "refs/heads/fix/committed-lock-target",
+          "oid": "bf4ee21e44d628dadbc39b1ba27f72d0690f4323",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/3728793563b2d1c7"
+        },
+        {
+          "ref": "refs/heads/fix/contained-roadmap-validation",
+          "oid": "aa78cbcabd2fe650a657c0f79b68cfd22394b9ec",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/cuda-attribution-metadata",
+          "oid": "09a7bc7c08a7aaa701bf3648074a6997e6977a44",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/docs-audit-exception",
+          "oid": "c1d0d9d209654e5f62bdb462aafef98d3d41c620",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/documentation-bytecode-cache",
+          "oid": "5db73fef6b1061344a2ce2dbd7622dfb9ba23fa9",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/dompurify-security",
+          "oid": "8457144547c03d4e21463cd3fb000bf37edcfeb8",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/freebsd-acl-probe-owner",
+          "oid": "e479ef2edea359e936950863b923b111666cbc08",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/freebsd-elf-machine-spelling",
+          "oid": "afe6492343a05000869c9699119cb793f61ec4aa",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/freebsd-failure-copyback",
+          "oid": "dfecb0d187e80bf877a0d237674ddb1098011c0b",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/freebsd-owned-framework",
+          "oid": "667045223c424082a131cca0c53e734d73f03918",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/freebsd-python-flavor",
+          "oid": "0449e2893c9ced8cb1ecc6e2cac06de79e0ff1bf",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/freebsd-qualified-capabilities",
+          "oid": "a85d7fe34b023c07d505dfd3926df5601153f7a0",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/freebsd-sqlite-prerequisite",
+          "oid": "f90b4f69073e6ba4e0ec2a2b5207c69035f68a12",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/freebsd-supported-guest",
+          "oid": "f7e13c0ae2f1784b5ebed66ec783a81c486f8607",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/freebsd-ufs-workspace",
+          "oid": "bdeee799b715f6a94de36687588d4bd0e9286cdd",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/html-observation-cost",
+          "oid": "2501b75ec281c2355682dcb7caea27b3b5909645",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/issue-279-refresh-final",
+          "oid": "c744a1785856fca4ce5450ed7d39d2e83f65ea19",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/d6c4c65d6ecb2af8"
+        },
+        {
+          "ref": "refs/heads/fix/issue-279-refresh-safety",
+          "oid": "30f0f31af9a48ab5a0444661196b2c88fb37bdf9",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/8c58f53ae1a4377e"
+        },
+        {
+          "ref": "refs/heads/fix/javascript-bundle-generation-retry",
+          "oid": "1bf911b8b4327b5b72107a1273c8e7a90cf7d7b5",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/ef03768bf6e3eab0"
+        },
+        {
+          "ref": "refs/heads/fix/lab-authority-transparency",
+          "oid": "1b92fcfc7b570936309867f67ad611961058ed96",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/lineage-flavor-observation",
+          "oid": "cf970e6adfaffd59f74b36ca525bb6cc28fcb836",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/lock-observation-reuse",
+          "oid": "74417e1a57b2f6e554bfaf9fefdeecc11e6dc6f5",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/optional-project-imports",
+          "oid": "cfc941233c27209de05d8d9e31b9d5734fcf99d3",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/p131-lineage-staging",
+          "oid": "81ce16c6f0667956d7c94bcb9648099d20c0ad60",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/p131-package-goals",
+          "oid": "9e46573c034459692075f02b45b94318f2696553",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/parallel-wheel-qualification",
+          "oid": "e5b560ae94627663927ef817e94119bb1703d188",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/peer-work-underscore",
+          "oid": "f3420dd8b00cff4ec6eb356d34e0377dff7acac7",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/bb44e2b0cc522a71"
+        },
+        {
+          "ref": "refs/heads/fix/private-runtime-alias",
+          "oid": "bf84a9a8c4ec2471e8926057e52015d352e89ac8",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/prospective-update-closure",
+          "oid": "7ce37b38105015709b37ad34b3baf8fcf39b8661",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/python-sbom-import",
+          "oid": "e3a36dfaa6df3bbca6e5b30573e9be7cf272e060",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/record-release-driver",
+          "oid": "bb8ad1a5bc5b224f05cd35a56dae2170ea41c3dd",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/release-goal-policy-loading",
+          "oid": "fca5153839bccce665044284c2b818112729516c",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/retained-acl-preflight",
+          "oid": "2380afa031cf59182ad2d31ca1ece7aa703e3d87",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/retained-cleanup-timeout",
+          "oid": "256f72e76483e8b0d3e8a6454866d589aee39bfe",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/retained-harness-readmission",
+          "oid": "0a1d0b0065c148ec5cf835fba162382b905e8944",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/2af2b22c847a41a0"
+        },
+        {
+          "ref": "refs/heads/fix/retained-layout-read-bound",
+          "oid": "e6dfaa4f0d5af56bdb1bfc26c6e61f3eaaac6a56",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/retained-observation-cost",
+          "oid": "a5609e1e4219d24b9f2c260a69d0ef556aacbef4",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/retained-output-budgets",
+          "oid": "22062a72a3694d6f2a105fd47140bcc88d4e3002",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/retained-package-concurrency",
+          "oid": "c3b0c13d1b8c277c9346c4d4f41cdbd1a4011727",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/retained-promotion353",
+          "oid": "6b1f33d81a003b268ffc72a2be811e30d0cfa1ec",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/retained-readonly-cleanup",
+          "oid": "5593edca7a418cd49e6eb3d18907030f1ae12a21",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/retained-receipt-worker-dispatch",
+          "oid": "8f64f6698cd92786e25308080f8e6e61b7d33fcf",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/7ac4c6117f10129a"
+        },
+        {
+          "ref": "refs/heads/fix/retained-repo-test-result-evidence",
+          "oid": "15f350562f3dfe728d6735ef6061f73b1d564631",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/retained-root-test-results",
+          "oid": "1fe7a527d146bea8b5660a3a84d3c5233d766277",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/retained-sdk-loader-context",
+          "oid": "cb648dc90a1cd456340fe905945a00e0cc05730a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/retained-ssh-keepalive",
+          "oid": "bd165f389142e0c8a4cb5465044a27743db54bba",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/retained-windows-fixtures",
+          "oid": "0d683978a0a7f908799c0aca2ca31e89a9c42f33",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/retained-wrapper-source-scope",
+          "oid": "dd8ee42b937a23945d5d83e0b8d2385f3da8c66c",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/roadmap-adoption-preflight",
+          "oid": "643b9e5f3a0c83c942e84d61d6b5a8adc0444423",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/roadmap-cycle-guard",
+          "oid": "144345616879e0743f0fef4fde0505c100f6cf46",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/rust-js-candidate-retry",
+          "oid": "8965995e7c43e552e3d6cfa38473bc3dd73ae8e9",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/self-update-bytecode-cache",
+          "oid": "3e8e8c581823ebdedd87f081139e3e55cab83258",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/standard-open-race",
+          "oid": "0f3192159b3b5588735fb20f19c3a4b1d8c06663",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/standard-receipt-first-binding",
+          "oid": "c32737a602dce58cdb62d2487b79691af5cb149f",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/telemetry-deadline-currentness",
+          "oid": "cb866f11c3df869c69b0bd2eb2e11155bae35bb7",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/verify-flavor-observation",
+          "oid": "d05cd8e524796e11531f287417a9f1e78bd57dad",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/windows-admitted-temp",
+          "oid": "74d9ec756c9f1a68c06d1baa83953d69b85bb347",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/windows-dependency-observation-timeout",
+          "oid": "45cb54d4d83c8c3e9860d76cbd131a212a62f3e7",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/windows-gate-budget",
+          "oid": "656f22673e54c4f840f396bdf30f04250c10944b",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/windows-gate-evidence-retention",
+          "oid": "091a5a0feea79c25f074684196b35f8f4acb9963",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/windows-hardware-probe-diagnostics",
+          "oid": "3e039ae4f0f9add622ae0f624a4716c8cf2222c0",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/windows-identity-fixture",
+          "oid": "76ac4c7a4321c3fc696137126d6a36260055989b",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/windows-pe-observation",
+          "oid": "1fbc7e7f63c21dd264f1242f42a1d4c118e6eeef",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/windows-qualification-fixtures",
+          "oid": "13d47470aee94785d5dc8350338a8f40ed72f68b",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/windows-wheel-timings",
+          "oid": "a25b4c435b4701bfd1350f99865be41cc1d5ab06",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/worker-qualification",
+          "oid": "17eb1b47044e56d60d40f95cef6e9cbb910c2626",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/fix/zod-audit",
+          "oid": "2615e568e9bfac05731acbe15738182e586befe6",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.1-cpp-final",
+          "oid": "7e64764b8c2b8d90a3e3db77fc8f27d49104d497",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/ca1d800e390604a5"
+        },
+        {
+          "ref": "refs/heads/integrate/1.1-final-gates",
+          "oid": "0a44b71bb7395bdbd3b6f8b452f373fa4f21b2d9",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/2d283fb1561bb6c7"
+        },
+        {
+          "ref": "refs/heads/integrate/1.1-monorepo-adoption",
+          "oid": "8972ec51addf64abcf9dc1d75becfa1dc1d927f0",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/9242439d03dc5e62"
+        },
+        {
+          "ref": "refs/heads/integrate/1.1-release-preparation",
+          "oid": "9bb8d82c65291c0668f55210e39e568e9703256a",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/f2abb887aa66f022"
+        },
+        {
+          "ref": "refs/heads/integrate/1.1-remaining-blockers",
+          "oid": "4a817054c79a7f95a932a7a4651e2ae948549061",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/cfd3a3fb5dd85e0d"
+        },
+        {
+          "ref": "refs/heads/integrate/1.1-repository-refresh-final",
+          "oid": "8cccca60bab0fdb54322849c37eebcb1de085fdc",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/1449f4f24ddd8030"
+        },
+        {
+          "ref": "refs/heads/integrate/1.1-retained-readmission",
+          "oid": "dd57c537f226c0a1d7dd815ba835013bcc20e0ea",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/eada47c3a42e19d2"
+        },
+        {
+          "ref": "refs/heads/integrate/1.2",
+          "oid": "2820f8535116c5bc0056232d7251e178f02016d1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.4",
+          "oid": "992e1282fe22830c9b01022eb8c362712d85e0f1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.4-blockers-forward",
+          "oid": "70cf6b20a152953fa01764086ef90b12e3147d94",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.4-current-fixes",
+          "oid": "faffd1224c255cdc26a9f4fed56b969d5b92f29b",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.4-forward-promotion",
+          "oid": "11740f084256ee3ae54cd3faf6135db6896fa2b9",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.4-frontier-next",
+          "oid": "dcb9cc622a3903d981f0cc42b514d04425f13b84",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.4-native-guard-current-main",
+          "oid": "d597f77ad0bba0ab5aa2e18680da1c726bdd0bf0",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.4-original-unit-verification",
+          "oid": "1b676760ac1442a946383c999a709c451ea3bad0",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.4-probe-budget",
+          "oid": "6d4647568f696c17b0eccd9f100c80a6a022f724",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.4-promotion-current-main",
+          "oid": "8eb8ed0a80ace4a3cd9980d1531b13c2547ef2b3",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.4-retained-planning-metadata",
+          "oid": "26e44e07ec37d806e24a24f2fb15f63c2345e867",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.4-reviewed-blockers",
+          "oid": "bd535fd9f5b1d47d07a11b9bd3646a6872000560",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.4-reviewed-current-main",
+          "oid": "731c755bc274cf7b57a9d8a90ed6076541108251",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.4-sdk-tree-current-main",
+          "oid": "426b71ec4e56afb5d041df8ed0995c09bb20aae5",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/1.4-x64-msvc-main",
+          "oid": "44aa3e2cb9ba96a5071337f88ca4e9cac73df8c3",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/patch131-final",
+          "oid": "6c7df157b1c088f73d5b6681845a7d0ecb369e35",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/roadmap-batch1",
+          "oid": "6797a3cdce02305d3564f0df2cbd6e65308ed4f1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/roadmap-bootstrap-332",
+          "oid": "770140dc94731086014c4dbc58db1189424df421",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/roadmap-cargo",
+          "oid": "79af4dfcec98af8621a8be486ebf1b5d704ffb2a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/roadmap-codex",
+          "oid": "ad2550a3074776ee0ae4e2029aa91e498408ca1d",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/roadmap-diagnostics",
+          "oid": "a1384a428f6060ef57cefdeef7f767c99c422f1d",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/roadmap-layout",
+          "oid": "37991bbf6f3ace535657a92646dedce7752af718",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/integrate/roadmap-reviewed",
+          "oid": "6f807b2a025a4d3d128667946180723d64bd9112",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/issue-68-inherited-session",
+          "oid": "0b30ba1428a33bf36bb0a904200b5e64d37c0ff4",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/231b828d227c7bc9"
+        },
+        {
+          "ref": "refs/heads/mac/agent_rocky/task_22972f31cf691056d9ed1c0ac8f10108-lease_718d130eb80a4bc684",
+          "oid": "d1bdf13583cd80e2145e0928584dfa64440daac8",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/a22cd6f6159da34b"
+        },
+        {
+          "ref": "refs/heads/mac/agent_rocky/task_5621c27660e399e46e145ae6e5f91254-lease_3535e329be19457095",
+          "oid": "1d9c63b3560e01831ac7e1654a6424acdcfa03ea",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/638a2f395e67e708"
+        },
+        {
+          "ref": "refs/heads/mac/agent_rocky/task_c9725843b8893944bd6ba3e46aca52f0-lease_de438298f20b49da86",
+          "oid": "6671691f1d17f53607d1350748a953731cf8f103",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/a6454e8578a9ce54"
+        },
+        {
+          "ref": "refs/heads/main",
+          "oid": "794bae9828a801624e32644d0510a90295878ec5",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/migrate/final-consolidation",
+          "oid": "9c20c4f98e87b1f6b447e8a7bc20fe220958fd31",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/perf/1.4-retained-currentness",
+          "oid": "1eb687507d7a8aa3d8572857dad41a79d1e3bf2c",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/perf/1.4-retained-metadata-poll",
+          "oid": "1fcaf4ea52be73d06c4be602e3dacd7260329c47",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/perf/1.4-retained-observation-guard",
+          "oid": "26e44e07ec37d806e24a24f2fb15f63c2345e867",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/perf/1.4-retained-return-blob",
+          "oid": "743f244b3336be148705dcd444120457541d06a0",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/perf/dyld-inspection-cache",
+          "oid": "57adde8016808eeba951133fe6058acc241402bd",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/policy/release-goal-approval",
+          "oid": "26289fd2cbcb1ca2fb15bb02119912e8638ec881",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/qualify/freebsd-native-sdk",
+          "oid": "fda06777f6abf86c65c49c912eb7e3b011fbcd82",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/acceptwrap1",
+          "oid": "d26cdf2109c9978b04f8c07023c1adc85c9e4a6c",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/actionsel1",
+          "oid": "b7a7bcf24d2d4fe4deb7c6e3249cd88b92daa3fc",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/actsel2",
+          "oid": "c98e172a0b2a27353edc24dfcce0285b119c04ca",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/actsel3",
+          "oid": "4de4c8c2b2fae975965b287ff4ddcb424ba279e0",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/actsel4",
+          "oid": "18dec4d764cc0a9b1a56ed1fd88ba936d4e29c9f",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/ad14",
+          "oid": "25f1879df668d4a3cc7ce75984354e586fbc2881",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/ar14",
+          "oid": "9ca37e2673e530af0422585af7becdfbd74bce19",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/arm14",
+          "oid": "1101fe0909f2b8106ae2339c1d7841221c03ecef",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/arproof1",
+          "oid": "3b39b7230ea3fb27497070d6f915f945993a255b",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/artcust1",
+          "oid": "fd8882c82922e8628016f2da5d22baaf64dcfd90",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/artpub1",
+          "oid": "9ed9dceeca9b14981623c77a53588267762fe92b",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/authoredgraph1",
+          "oid": "89452e206df0a24479b95c5e2d5a98c89cf05a10",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/authoredgraph2",
+          "oid": "09b7ec082dd759ab282576fc30744ab53fa960a0",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/cancust1",
+          "oid": "860542cd4a63343d7e58ac97ac3c6635acb0b043",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/canstep1",
+          "oid": "20bdd9c3547fd47ac072a1d631c37463ba67b792",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/caseinv1",
+          "oid": "6562a0bfc1e8d4b6686b6044bb5cc791d5ec1365",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/catcust1",
+          "oid": "7bed3e76dc0e6384ea18790d53648d633f335c97",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/catplace1",
+          "oid": "d56ec9060c0c86de7ce1203e3b1c9cfba56ee5c2",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/cg14b",
+          "oid": "96cf7add74048cd00fe213aa1ca42cf1c0b328bd",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/cgproj1",
+          "oid": "7ed268e039d5619cdc00ecbd792f112d673c6ac6",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/ciworkflow1",
+          "oid": "1f3679fe8573c31c3bc3801582eeeef9213a46c1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/corigin1",
+          "oid": "c3fa11b6244c917149393be7ac59fa5aae128207",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/cq14",
+          "oid": "a3b9e4c3bd32dcef196dffbfc10195610927015e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/cudapos1",
+          "oid": "1ce51c9336a5401b0eaf8249b10bbbcaadd50a48",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/cwf14",
+          "oid": "29891edd5db602bbc1520ff129f863c33f0f6f90",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/d56",
+          "oid": "785b09f7d4e99aa411570e3d9c041e36e19e1205",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/d5657",
+          "oid": "99f4801a09757282188eee993f8675a83917e1ae",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/execview1",
+          "oid": "e0c20fba44eabfcc26261bb3e9a57187f50b9030",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/fc14",
+          "oid": "a60a94afed1e5ff3127bf49bec8be116baa7658a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/fexpiry1",
+          "oid": "8c16b82497f9cd9f46e8a2439c6f14029d391f72",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/fp14",
+          "oid": "8f40eedb75659bef18f53b91c111c0f5e6d786f4",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/go14",
+          "oid": "86faf93d6f9cb68f178dada4e01acf65617cc746",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/goalguard1",
+          "oid": "206ef10e77ea063fa06e45c03c85ca8f4be1c2d1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/gp14",
+          "oid": "d9390b3848668301ac2725aa643d40e0b50711a7",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/gpupress1",
+          "oid": "55e5264c613710480534d64fb7f047c16df8ba7e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/labedge1",
+          "oid": "1301588c4a7be4a600c092c7ac8ad9fc2dd75eb1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/labgraph1",
+          "oid": "1fcf7bab45c810225bb0f74ed7416d1f32459167",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/labpin1",
+          "oid": "a6adeb7cc2e2ae05cb88f4fc3ac7032248c72a3b",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/laycatalog1",
+          "oid": "3b2af06ea85f4bf93155f3e8ecafab013710476a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/laycust1",
+          "oid": "4dbb045cb3b686fe2e5e1ebaab194cd8a358d066",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/laygraph1",
+          "oid": "a6c85f222a3b084d429b311e48118e5954927ad8",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/layjoin1",
+          "oid": "7a7851cc6ee3006c1e59031700f4780ce697da6f",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/laymove1",
+          "oid": "4fb1c950bc6f33df466da7b36a40349776b30c32",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/laynext1",
+          "oid": "ee321752cdbffbb47e38251780920bdea33427c1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/layout14",
+          "oid": "9a449c3ec6d49923e56b1e604f804dc04696abc6",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/layrefs1",
+          "oid": "1b4dca5978c04ff6179aa64c11b1d75ed42a5eee",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/layrelease1",
+          "oid": "f9a728fb2e5c7e6e54ca5aa2d882317dc896047f",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/layskill1",
+          "oid": "5265b2c7e951c2cc4da445320a6fd83d01fb0524",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/nativereadopt1",
+          "oid": "0f5db42608cb25d4a3376377b01af1ba1ea1c46f",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/np14",
+          "oid": "bd3197765925168137428ba33418ec6175dcc0cf",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/nt14",
+          "oid": "633e6d71c93c9c2f50867076db5150e599d7c54d",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/nv14",
+          "oid": "fd99a412110ae0305b73ee8d56558a15a1c430aa",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/pf14",
+          "oid": "37affa4ffc7de896157f72f4c0b23215aa8b4d3a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/pr312-profile",
+          "oid": "19e9bfbd7d445345f6b59cf60e6571a711054663",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/r353",
+          "oid": "8cf4a1af0062a747b385dbf02a6741d5788dacd4",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/reljn1",
+          "oid": "5175e2e0dd6411528cce97a475d4d441f9ee7b5f",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/reljoin1",
+          "oid": "2332fa57d79af3109c9710dfa583fe66abe3fd14",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/relwheel1",
+          "oid": "62709c04f538fe2d0e8fcd0daf2d143761cdec5b",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/rh14",
+          "oid": "785087a11eba66cf321b3f67c9cbdce084f6c18c",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/rmguard1",
+          "oid": "22735143d8fd7caead991e7d767d76fdd2278ef2",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/sc14",
+          "oid": "fa04f7157f4abdd2061b917798d0524fca5cec5b",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/schpre1",
+          "oid": "c198191df9a04579d9da242aad3ec9e0ac0bf837",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/sdlcn2",
+          "oid": "ee18dafd6081eb35bb22d8a2f98e3b021745dccf",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/sdlcn3",
+          "oid": "915417cd31a415d3263f628e79028f833f36f834",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/sdlcn4",
+          "oid": "2428797d2c50fb2b295f4dfc198c8bde238a35bd",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/sdlcn5",
+          "oid": "849e866dcc1a61f216cb93d8d785d615982de2ba",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/sdlcn6",
+          "oid": "c5620d3be0ae0f578d10f513fa7e07f10977e4b1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/sdlcn7",
+          "oid": "909035616185010722191c299f3e268267b584ff",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/sdlcq4",
+          "oid": "2312a6c815ae9cbeb71f918b58c169cc414b5247",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/sdlcq5",
+          "oid": "459cd654027a154d48b8ac456489d1213b445d53",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/sdlcw",
+          "oid": "146e4fa3c73813f904c748c9f159fcae5cd5aeff",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/sdpil1",
+          "oid": "001c8a33b8e1f618e3754d52aa874c63129291bb",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/sdsk1",
+          "oid": "b599c6bd0e4c1b1ea6857f41102bb7775de0b240",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/sdsq1",
+          "oid": "b10c2247e56085062424b0a33eafe8f452af788d",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/sh14",
+          "oid": "4dadd1f7821a549e1f91ebd5b65e9f2b429ab561",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/shadow14",
+          "oid": "84b646d5fb6f958e84becd431f2e7326d147434b",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/si14",
+          "oid": "ded4a20f8c32aaa4431bc7cdfe2c6cd8b0988057",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/tm14",
+          "oid": "f551c5f70ddc6cfeb57aeeae3f7dfa3dd88c816b",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/unit14",
+          "oid": "eb6fab913fd2773faeb2b96928410f4d23f9f3fd",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/ur14",
+          "oid": "fa51bb2b2e167f691eb8ebdfe8c946dc0e3ed6de",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/ux14",
+          "oid": "19eb541d767244b46592d4a31738db92a927b35e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/wf14",
+          "oid": "8a166306bef87fb905fead2224524c546b70481d",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/wheelinv1",
+          "oid": "0b5d6ae8f0d4eadb70a3b209ec2c1191aa6c4437",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/wheelinv2",
+          "oid": "b0f71eb4e26801662367aa4be35fd575af41d927",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/wi14",
+          "oid": "fff8ed5d888115a08ad6081b1df96c13e5ed9e8e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/wkcust1",
+          "oid": "fca64b921a19fd3438653daf5336474d998ddef9",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/workscope1",
+          "oid": "9210d9b0a2e601c33d9e045db2245ff71ed3eb78",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/wse14",
+          "oid": "aa1a8397074bf8123b632a68ae2b3f6d75c1b490",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/wt14",
+          "oid": "405a24c3a6167cd56d7ba46b609d2ab1f8e44b51",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/recovery/puck-20261126/ww14",
+          "oid": "72bef38e38d726a7626bae77d96b6455e2f5b211",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/release/0.10.x",
+          "oid": "b0888f7f51d031c2f0a1660cc484f3ff861f3329",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/bf655930f9fb5f0c"
+        },
+        {
+          "ref": "refs/heads/release/0.9.x",
+          "oid": "dd58fcf4e1a8bffa0d13b64a98b14a938a17718c",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/0829dcfb185b3322"
+        },
+        {
+          "ref": "refs/heads/release/1.1.x",
+          "oid": "221b96c824528557fd54ce6266b5e9e1adf4eb1e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/release/1.2.x",
+          "oid": "6eef6f751d5d5c98eacf883bf934a304a9eff8c1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/release/1.3-preparation",
+          "oid": "0f391ceb39ba92901f4287bca3a81098a13c8976",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/release/1.3.0-test-receipt",
+          "oid": "62c231b5009ba1e6cc487d666762b0a0235c59b8",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/release/1.3.1-completion",
+          "oid": "1c745be1bbd12c1c67069d1a56131d0eeaee5602",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/release/1.3.x",
+          "oid": "87506c804210c46835723e11d1ca1c6cae0f496c",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/review/pr391",
+          "oid": "2b4b883816de8145b54298f25f437d15a67c7588",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/review/pr414",
+          "oid": "58bc138109c5358a0c74d39fe03eacddfbb5272a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/review/pr423",
+          "oid": "a7482175ef97724339edfd1261396e2fe89ec418",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/review/pr425",
+          "oid": "123e50c4c69d056ed30012aaeb5c568cccfcb8ee",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/review/pr431",
+          "oid": "9c3ebb122c0be7f6d5f31437c869df2615b85260",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/review/pr434",
+          "oid": "ddbda1a35e1bcea95bdba428dfebbe931d5bb583",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/salvage/python-lock-admission",
+          "oid": "5453f4d47cadedb78792aca4529232bd74cb7f1c",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/852cfbfbbed532ee"
+        },
+        {
+          "ref": "refs/heads/skills/bazel-alwayslink",
+          "oid": "262ff92a051460570985d118f4f533a946333f14",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/test/1.4-installed-host-status",
+          "oid": "ad42f8eba015d8884cf30f6a44d8ca4c9ab666af",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/test/1.4-installed-retained-catalog",
+          "oid": "3b6743d5830bb1406705a1b9b861d4f81a8ea45d",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/test/298-output-races",
+          "oid": "c78472d0bd4520872440f4a8bb923b048fcb810d",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/test/301-batch-contracts",
+          "oid": "64c02d265d6e2a2997ee6a53726eadefde0fcf4e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.1-roadmap-diagnostics",
+          "oid": "af2a0b3958c032408ccb287bbc62f9ee6763bc99",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/ac9e4c5d5b13c29b"
+        },
+        {
+          "ref": "refs/heads/work/1.3-accepted-retained-export",
+          "oid": "f9d30ec053d4fb168ca95aab54a1bd3d7f487bab",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-cargo-fixture",
+          "oid": "056f76185eeccb8dfecfc6a6a154634af7b63ebc",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-ci-runtime-repairs",
+          "oid": "b3c52b36bec1c76c2a74569f04c1c0ed2230624a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-credential-guard",
+          "oid": "0b594067621044d15289a8fbd3562712393785bc",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-freebsd-main",
+          "oid": "e3a6b778369088c18d6dde65d667ef08be3f3d59",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-library-profile",
+          "oid": "fb35e56ddc4e376db239adaad7e26baf0158e41e",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/bc6d7667feae47fe"
+        },
+        {
+          "ref": "refs/heads/work/1.3-native-child",
+          "oid": "068cbc46ceebef86ef77811adb8ed259cdb04232",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-native-rebuild",
+          "oid": "44368259a419a8abf4b4bdcd3dc8328184212250",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-parallel-tests",
+          "oid": "9ce03a779e7a3ea6232c470f6cfb99368cea3b62",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-parent-cli",
+          "oid": "0990bd761b2697483f660a4a786c906f7a2db45a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-parent-readme",
+          "oid": "f652bdd32737de437f748305b5ec663c3bd8bf88",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-pending",
+          "oid": "b6629508006a87edb8423ef19283290d4f0bf74f",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-pr68-finalize",
+          "oid": "e3a6b778369088c18d6dde65d667ef08be3f3d59",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-pr77-finalize",
+          "oid": "2f6d3c190b5c55f381d6eb1e11b7fbd643954d6a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-pr78-finalize",
+          "oid": "17b9334935a1222a76b8af2c1c318ad17a9a4c48",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-pr81-cache-upgrade",
+          "oid": "7625cc05827e0eaf1f773f4d81cbab5eae07c2eb",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-pr81-finalize",
+          "oid": "5543f5ccd8e81e2ae9b526110c73872b8663e2f3",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-pr82-finalize",
+          "oid": "6e7b94c3e59047a3fcfbf5c61190fceea7a07e84",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-python-target",
+          "oid": "0b28a7ba0c47402317c9088b463fbb4ad29c9ff1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-qualification",
+          "oid": "bdcc3385a4331c55f776479868a5abf0442515de",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-rebuild-entry",
+          "oid": "51291de91b40501d0bd19c1bb6b50b3172a3e9c1",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/f287d01edcd7a8fc"
+        },
+        {
+          "ref": "refs/heads/work/1.3-receipt",
+          "oid": "539daf2993528a16cf74bbc0c6a3f5e0525c84ce",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-receipt-retry",
+          "oid": "4b22e172162f3a9bc2e8a5458b8270a291b9ddfa",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-refresh-cost",
+          "oid": "b7269a9f671a526db298a5725a8027afca14ff31",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-source-admission",
+          "oid": "0990bd761b2697483f660a4a786c906f7a2db45a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-test-outcome-edge",
+          "oid": "58849d2dc5170fd9ba5429fed18817a91844e4b3",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-test-stream-fairness",
+          "oid": "77b068579a1fe0cf534b1d5f2c559c0ddbb958b1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-tracker-repository",
+          "oid": "4617d7cd3ba5df3a3bc1bd31227db202ed38d9a3",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.3-windows-arm64-host",
+          "oid": "491bc80730b749e77048a02ed61e01607a871cc6",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/4f3c9e8d66968b87"
+        },
+        {
+          "ref": "refs/heads/work/1.3.1-project-session-memory",
+          "oid": "7449dc622a55f6ae84f11227c16f2d3f82aed620",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-cargo-compatibility",
+          "oid": "a01c502d090672bb68b60d725e94f30f39d6feec",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-catalog-placement-controls",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-command-reachability",
+          "oid": "5d785f64728f285b4bf07cbbdb4bd3e287bb576f",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-contained-agent-flavors",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-contained-component-graph",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-contained-skill-transition",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-controlled-promotion",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-converted-release-custody",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-current-native",
+          "oid": "f83936626ec6a2f776418d86ebb0d7b2b5dbde08",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-current-union",
+          "oid": "edb3cf2f94e7743f0f14a83dc64c1ee21f2f0880",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-declared-cache-transport",
+          "oid": "db09bf91962b301d83404d2b205a133d5be9551e",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-exact-cache-selection",
+          "oid": "a5b8f021cb13188891533ca867abfa7b30c0c532",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-freebsd-full-source",
+          "oid": "eb7ffc85c94c94eaa7da0fb0e61e28f21bab5fbc",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-governed-layout-migration",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-imported-layout-reference-repair",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-installed-cache-continuation",
+          "oid": "28c00c40f5893422292c9a88c9438f4f0092e187",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-layout-recovery-git-custody",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-legacy-catalog-provenance",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-legacy-layout-transition",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-native-ci-workflow-observation",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-nested-cancel",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-nested-cancel-custody",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-overview-candidate",
+          "oid": "fa39ddfe29e84243e7348878fac609f89870ff43",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-project-cache-selection",
+          "oid": "097284c7f91cda669020ebf40402fa3ab919c4e4",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-recovered-composition",
+          "oid": "cfd7575d58fb977e12d8ceedc1eefce40f25fdfa",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-recovered-design-authority",
+          "oid": "f3c71723b9e350b86df80f3d26c877d638fd78e7",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-release-followup",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-retained-unit-frontdoor",
+          "oid": "fa95e5e6edf7ac9827a7e8e6f5bd2d99d1c04950",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-retained-unit-packages",
+          "oid": "fa95e5e6edf7ac9827a7e8e6f5bd2d99d1c04950",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-retained-unit-provider",
+          "oid": "7763e23de54a5c51a4a155b3bcdd8c724fb41e56",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-retained-unit-receiver",
+          "oid": "8c4d13655dc4f7f4da31985204519c5f880adcba",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-retained-unit-transport",
+          "oid": "fa95e5e6edf7ac9827a7e8e6f5bd2d99d1c04950",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-reviewed-driver",
+          "oid": "9e4299d9457ce636b407946a26667b7effb58d17",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-reviewed-queue",
+          "oid": "6284e3ec0e41a53a59640dcd85eea0dfe1886185",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-schema-preflight",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-sdk-cli-reference",
+          "oid": "9ecf27bf6d8eb48b8a77f598f2512c94cd3b505d",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-sdk-final-review",
+          "oid": "547507a15ceb0e8c56864fb31eac17371db62aee",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-sdk-integrated-local",
+          "oid": "4769fcacc32ae3dcec85537d435464c5984b3eb5",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-source-test-origin",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-strict-artifact-proof",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-strict-release-tag-custody",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-windows-arm64-native",
+          "oid": "fa95e5e6edf7ac9827a7e8e6f5bd2d99d1c04950",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-worker-expiry-recovery",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-worktree-audit",
+          "oid": "d2805be88b166431d899c4cbe72b9701c381acda",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/1.4-worktree-discovery",
+          "oid": "c689448e1478d469ab941c5cbdbe43f69ce377db",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/56-parallel-gate-tests",
+          "oid": "45673801b7df4338a73f6d23ab7710e0a58d5588",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/component-worker-handoff",
+          "oid": "96651b5e4075e0b8d4a9eb74408b6e1c7eda50c0",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/0cf429573a0b2d4c"
+        },
+        {
+          "ref": "refs/heads/work/entrypoint-audit-closure",
+          "oid": "2615e568e9bfac05731acbe15738182e586befe6",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/host-runtime-closure",
+          "oid": "0a42fd738fd1406dc4e817299fb684edc358005f",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/html-issue-closures",
+          "oid": "0e239b70c4fe05d8bae8c7ec4fac7c358cf4ce09",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/installed-issue-acceptance",
+          "oid": "a93048a323bf611bdd1da371d883aaebc700a660",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/issue-resolution",
+          "oid": "a6a2299626f9abc51daa1c6d46d98d20b61abc14",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/native-first-binding-integration",
+          "oid": "1fea086197c4fba239fa3982618f36c1a7125250",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/onboarding-motion",
+          "oid": "8cae3cf8605cfba351708fa6e535e62f641a4987",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/puck-takeover",
+          "oid": "6b7503c4c3e7a38ccecb78538be1215896079767",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/repository-lifecycle",
+          "oid": "60596511d478e6a0e1c7e04b01ba8c0996df9fdd",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/ad737a78adc6c3a7"
+        },
+        {
+          "ref": "refs/heads/work/roadmap-a2a",
+          "oid": "ddc70ac5bf0d4a81952ea11ef1f0bf89930950c1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-adopt-14",
+          "oid": "101315c4a699579534a06141e975439951166e1d",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-ci-coverage-14",
+          "oid": "c1038afa28a8e19b51ecdc0b5cb0654ec4004592",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-ci-repair-14",
+          "oid": "51afb59ca17676f4df89825b59bffba66f873542",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-ci-selection-14",
+          "oid": "abe7ca02b60a5d4f732d9d956d88984f4ba18b70",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-contained-layout-inventory-14",
+          "oid": "8ba81d598051d67db1f1997dd25639000907df40",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-containment-plan-14",
+          "oid": "91e06e9c4c4f0401f52b0b2b07bf107fb10c5318",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-coverage-pilot-14",
+          "oid": "af11434c90d58489a923114a8d8f0c7bdb1ebba0",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-doc-gates-14",
+          "oid": "48e3d1ef30fb0f11ba27cc55dcfdab9253c15a68",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-doc-tools-14",
+          "oid": "18d98aab3588b3112323ead2fdd959fd785803f4",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-evidence-14",
+          "oid": "9ed5a266e5d07bb720292a067d7af50954a6bbd1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-goal-state-14",
+          "oid": "b60a9b26bc51fa95a9dd00a07322cdce64f0714c",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-lease-14",
+          "oid": "101315c4a699579534a06141e975439951166e1d",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-native-ci-14",
+          "oid": "0686ca7ed5adb1392571c9666fb06fba0c8a2cf2",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-opencode-isolation-14",
+          "oid": "0ed20d3014b5af1d7b4424cded2ef10328061389",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-parse-cost-14",
+          "oid": "a5709da778b542b6adf83b70fe4d950e3b434d12",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-platform-repair-14",
+          "oid": "913ad5920288af37ed0c436089531fed2c437e13",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-preflight-14",
+          "oid": "d383f294123f713f082042db4bf6044c387b83c4",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-retained-14",
+          "oid": "a5709da778b542b6adf83b70fe4d950e3b434d12",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-review-14",
+          "oid": "43809001da525ca8e9b5fc5b09cf8bc047d0d9ea",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-review-evidence-14",
+          "oid": "a36b53a3d3fe8a1d81fd5f614b999d2d8ee38782",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-review-status-14",
+          "oid": "e829bcb3d2b787063176b48c5f46077408823ec1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-reviewed-delivery-14",
+          "oid": "91e06e9c4c4f0401f52b0b2b07bf107fb10c5318",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-skill-parsing-14",
+          "oid": "9ed5a266e5d07bb720292a067d7af50954a6bbd1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-terminal-release-14",
+          "oid": "96c404e18c0235fb4903587f45b6324e01b6715a",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-test-priority-14",
+          "oid": "9ed5a266e5d07bb720292a067d7af50954a6bbd1",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-timing-14",
+          "oid": "af4ab36e03b0784d7758b5599f16fb79ff28fbb2",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/sdlc-wheel-14",
+          "oid": "f34debb73b62f9fff59a138f86b3640d7be65183",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/verified-issue-closures",
+          "oid": "233514325b62f3fe24ab089db51a8c68014570d0",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/heads/work/windows-issue-integration",
+          "oid": "62ce16a0458db31ae61954468f563a1e1bd65eba",
+          "publicly_retained": true
+        },
+        {
+          "ref": "refs/stash",
+          "oid": "af369803d4e289c73dba2a23e8a73899e54b51b3",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/274d230ade4bb243"
+        },
+        {
+          "ref": "refs/saved-stash/0",
+          "oid": "af369803d4e289c73dba2a23e8a73899e54b51b3",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/16072308bd9412b9"
+        },
+        {
+          "ref": "refs/saved-stash/1",
+          "oid": "563c6f36f13cff00aa05135702339948f8e3e79c",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/7a32c18fcad22986"
+        },
+        {
+          "ref": "refs/saved-stash/2",
+          "oid": "a4d5e0a014169bbb35ac3eb929b70c0a3a0c2968",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/b503b0d236185fdd"
+        },
+        {
+          "ref": "refs/saved-stash/3",
+          "oid": "b1bca10312cb8d037ec0155bedf455cd08174349",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/4a4a3fc1c4becfb5"
+        },
+        {
+          "ref": "refs/saved-stash/4",
+          "oid": "4ffd48e821a71977acbd6cfd2a614703eeb4f900",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/91381721752ac4d2"
+        },
+        {
+          "ref": "refs/saved-stash/5",
+          "oid": "f0c1755e539d1dec5c6b0acab142f25c7a0fe031",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/ad3a9191a4639295"
+        },
+        {
+          "ref": "refs/saved-stash/6",
+          "oid": "9e3e6cbccdd2508af1ea9b32ada9dfb3d3c97379",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/455dbbf24d283954"
+        },
+        {
+          "ref": "refs/saved-stash/7",
+          "oid": "452e89c7bfb922946e2899c2f1d0bf4f704294ef",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/c3a93d6175ba0f33"
+        },
+        {
+          "ref": "refs/saved-stash/8",
+          "oid": "07f88f92514992d3bbff4c94a840be8d01c26511",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/97d73407acf39992"
+        },
+        {
+          "ref": "refs/saved-stash/9",
+          "oid": "0755bb4d8bf41c513fe85e9d0c6791fdd0c86266",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/b1080859bd5e6c6f"
+        },
+        {
+          "ref": "refs/saved-stash/10",
+          "oid": "fe28f416d52f76995b5eb929457a13a7df628171",
+          "publicly_retained": false,
+          "recovery_ref": "refs/recovery/puck/fd5299a9093f/local/4f92ffa6016d849e"
+        }
+      ]
+    }
+  ],
+  "new_refs": [
+    "refs/recovery/puck/fd5299a9093f/local/2fffcf3b01e61fb4",
+    "refs/recovery/puck/fd5299a9093f/local/22363138ce03d1b2",
+    "refs/recovery/puck/fd5299a9093f/local/a653fd5cc38f1bc3",
+    "refs/recovery/puck/fd5299a9093f/local/95e90c176fd9a32d",
+    "refs/recovery/puck/fd5299a9093f/local/efa9b89260ca4a3a",
+    "refs/recovery/puck/fd5299a9093f/local/f11a66b5ebd4a3d6",
+    "refs/recovery/puck/fd5299a9093f/local/73e20db21daef354",
+    "refs/recovery/puck/fd5299a9093f/local/7c4d9a515164c0a1",
+    "refs/recovery/puck/fd5299a9093f/local/2beff4e83db97ff8",
+    "refs/recovery/puck/fd5299a9093f/local/13c8d5a5940cebb9",
+    "refs/recovery/puck/fd5299a9093f/local/ec95612ffcd3dca4",
+    "refs/recovery/puck/fd5299a9093f/local/ffdd264471b9d78b",
+    "refs/recovery/puck/fd5299a9093f/local/c241ae55e3aed3af",
+    "refs/recovery/puck/fd5299a9093f/local/32501915e76b0913",
+    "refs/recovery/puck/fd5299a9093f/local/8094554ec1810ded",
+    "refs/recovery/puck/fd5299a9093f/local/42c4baf4460d6601",
+    "refs/recovery/puck/fd5299a9093f/local/ed93247afcaffe39",
+    "refs/recovery/puck/fd5299a9093f/local/f7d5e57a4a6f7aed",
+    "refs/recovery/puck/fd5299a9093f/local/49ba00b31b72e01a",
+    "refs/recovery/puck/fd5299a9093f/local/8ba66dc0e8a1d28b",
+    "refs/recovery/puck/fd5299a9093f/local/dc5c00c0487d4b16",
+    "refs/recovery/puck/fd5299a9093f/local/95b1910d72c50182",
+    "refs/recovery/puck/fd5299a9093f/local/9ba02711cd195cec",
+    "refs/recovery/puck/fd5299a9093f/local/957ea134e4cb5fd2",
+    "refs/recovery/puck/fd5299a9093f/local/fd2e41dd0c4a21b3",
+    "refs/recovery/puck/fd5299a9093f/local/e312fb7729132a1e",
+    "refs/recovery/puck/fd5299a9093f/local/9c89004388fd6005",
+    "refs/recovery/puck/fd5299a9093f/local/506967680b52e4e3",
+    "refs/recovery/puck/fd5299a9093f/local/c516036bbd74f041",
+    "refs/recovery/puck/fd5299a9093f/local/3728793563b2d1c7",
+    "refs/recovery/puck/fd5299a9093f/local/d6c4c65d6ecb2af8",
+    "refs/recovery/puck/fd5299a9093f/local/8c58f53ae1a4377e",
+    "refs/recovery/puck/fd5299a9093f/local/ef03768bf6e3eab0",
+    "refs/recovery/puck/fd5299a9093f/local/bb44e2b0cc522a71",
+    "refs/recovery/puck/fd5299a9093f/local/2af2b22c847a41a0",
+    "refs/recovery/puck/fd5299a9093f/local/7ac4c6117f10129a",
+    "refs/recovery/puck/fd5299a9093f/local/ca1d800e390604a5",
+    "refs/recovery/puck/fd5299a9093f/local/2d283fb1561bb6c7",
+    "refs/recovery/puck/fd5299a9093f/local/9242439d03dc5e62",
+    "refs/recovery/puck/fd5299a9093f/local/f2abb887aa66f022",
+    "refs/recovery/puck/fd5299a9093f/local/cfd3a3fb5dd85e0d",
+    "refs/recovery/puck/fd5299a9093f/local/1449f4f24ddd8030",
+    "refs/recovery/puck/fd5299a9093f/local/eada47c3a42e19d2",
+    "refs/recovery/puck/fd5299a9093f/local/231b828d227c7bc9",
+    "refs/recovery/puck/fd5299a9093f/local/a22cd6f6159da34b",
+    "refs/recovery/puck/fd5299a9093f/local/638a2f395e67e708",
+    "refs/recovery/puck/fd5299a9093f/local/a6454e8578a9ce54",
+    "refs/recovery/puck/fd5299a9093f/local/bf655930f9fb5f0c",
+    "refs/recovery/puck/fd5299a9093f/local/0829dcfb185b3322",
+    "refs/recovery/puck/fd5299a9093f/local/852cfbfbbed532ee",
+    "refs/recovery/puck/fd5299a9093f/local/ac9e4c5d5b13c29b",
+    "refs/recovery/puck/fd5299a9093f/local/bc6d7667feae47fe",
+    "refs/recovery/puck/fd5299a9093f/local/f287d01edcd7a8fc",
+    "refs/recovery/puck/fd5299a9093f/local/4f3c9e8d66968b87",
+    "refs/recovery/puck/fd5299a9093f/local/0cf429573a0b2d4c",
+    "refs/recovery/puck/fd5299a9093f/local/ad737a78adc6c3a7",
+    "refs/recovery/puck/fd5299a9093f/local/274d230ade4bb243",
+    "refs/recovery/puck/fd5299a9093f/local/16072308bd9412b9",
+    "refs/recovery/puck/fd5299a9093f/local/7a32c18fcad22986",
+    "refs/recovery/puck/fd5299a9093f/local/b503b0d236185fdd",
+    "refs/recovery/puck/fd5299a9093f/local/4a4a3fc1c4becfb5",
+    "refs/recovery/puck/fd5299a9093f/local/91381721752ac4d2",
+    "refs/recovery/puck/fd5299a9093f/local/ad3a9191a4639295",
+    "refs/recovery/puck/fd5299a9093f/local/455dbbf24d283954",
+    "refs/recovery/puck/fd5299a9093f/local/c3a93d6175ba0f33",
+    "refs/recovery/puck/fd5299a9093f/local/97d73407acf39992",
+    "refs/recovery/puck/fd5299a9093f/local/b1080859bd5e6c6f",
+    "refs/recovery/puck/fd5299a9093f/local/4f92ffa6016d849e"
+  ]
+}
