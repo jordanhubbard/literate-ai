@@ -83,8 +83,36 @@ def observe_pe_architecture(path: Path) -> str:
     descriptor = os.open(path, flags)
     try:
         opened = os.fstat(descriptor)
-        if _opening_identity(before) != _opening_identity(opened):
-            raise ValueError("Windows image changed while opening")
+        before_id = _opening_identity(before)
+        opened_id = _opening_identity(opened)
+        if before_id != opened_id:
+            fields = (
+                (
+                    "st_dev",
+                    "st_ino",
+                    "st_mode",
+                    "st_size",
+                    "st_mtime_ns",
+                    "st_birthtime_ns",
+                    "st_file_attributes",
+                )
+                if os.name == "nt"
+                else (
+                    "st_dev",
+                    "st_ino",
+                    "st_mode",
+                    "st_size",
+                    "st_mtime_ns",
+                    "st_ctime_ns",
+                    "st_file_attributes",
+                )
+            )
+            diffs = ",".join(
+                f"{name}:{left}!={right}"
+                for name, left, right in zip(fields, before_id, opened_id, strict=True)
+                if left != right
+            )
+            raise ValueError(f"Windows image changed while opening ({diffs})")
 
         def read(offset: int, limit: int) -> bytes:
             os.lseek(descriptor, offset, os.SEEK_SET)

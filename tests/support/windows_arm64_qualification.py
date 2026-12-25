@@ -302,6 +302,37 @@ def _diagnose_msvc_layout(environment, output):
             "stdout": sub.stdout.decode("utf-8", errors="replace").strip(),
             "stderr": sub.stderr.decode("utf-8", errors="replace").strip(),
         }
+        bootstrap = (
+            Path(__file__).resolve().parents[2]
+            / "skills/agent/detect-before-install/scripts/bootstrap.py"
+        )
+        retry = run_bounded_process(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(bootstrap),
+                "--platform",
+                "windows",
+                "--coding-cli",
+                "codex",
+                "--flavor",
+                "lang-cpp",
+            ],
+            cwd=output,
+            environment=environment,
+            timeout_seconds=60,
+            stdout_limit_bytes=256 * 1024,
+            stderr_limit_bytes=65536,
+            terminate_descendants=True,
+            error_prefix="qualification.windows_arm64_retry",
+            trace=False,
+        )
+        diagnostic["bootstrap_retry"] = {
+            "returncode": retry.returncode,
+            "stdout": retry.stdout.decode("utf-8", errors="replace").strip()[:4096],
+            "stderr": retry.stderr.decode("utf-8", errors="replace").strip()[:4096],
+        }
     except Exception as exc:
         diagnostic["subprocess_discover_error"] = f"{type(exc).__name__}: {exc}"
     diag_text = json.dumps(diagnostic, indent=2) + "\n"
