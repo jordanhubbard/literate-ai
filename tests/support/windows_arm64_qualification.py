@@ -148,6 +148,83 @@ def build_signed_host_fixture(output, toolchain, revision, *, allow_host_executi
     }
 
 
+def _diagnose_msvc_layout(environment, output):
+    """Record bounded, read-only observations of standard Visual Studio layouts."""
+    from literate_ai.bootstrap.windows_images import observe_pe_architecture
+    from literate_ai.bootstrap.windows_msvc import (
+        _VS_ROOT_VARIABLES,
+        _VS_TOOLSET_METADATA,
+        _VS_VC_LAYOUTS,
+        WindowsMsvcDiscoveryError,
+        _default_toolset_version,
+        _plain_directory,
+        discover_native_msvc_compiler,
+    )
+
+    configured = {name.casefold(): value for name, value in environment.items()}
+    diagnostic = {"cxx_configured": bool(configured.get("cxx")), "roots": {}}
+    for variable in _VS_ROOT_VARIABLES:
+        value = configured.get(variable)
+        root = {"status": "unset", "layouts": {}}
+        diagnostic["roots"][variable] = root
+        if not value:
+            continue
+        base = Path(value)
+        if not base.is_absolute():
+            root["status"] = "relative"
+            continue
+        root["status"] = "absolute"
+        for layout in _VS_VC_LAYOUTS:
+            vc = base / layout
+            metadata = vc / _VS_TOOLSET_METADATA
+            entry = {}
+            stage = "vc"
+            try:
+                if not _plain_directory(vc):
+                    continue
+                stage = "metadata"
+                version = (
+                    _default_toolset_version(metadata)
+                    if _plain_directory(metadata.parent)
+                    else None
+                )
+                entry["version"] = version
+            except WindowsMsvcDiscoveryError as error:
+                entry.update(stage=stage, error=str(error))
+            except OSError:
+                entry.update(stage=stage, error="filesystem observation failed")
+            root["layouts"][layout.as_posix()] = entry
+            if entry.get("version") is None:
+                continue
+            bin_root = vc / "Tools/MSVC" / version / "bin"
+            compilers = {}
+            entry["compilers"] = compilers
+            for coordinate in ("Hostarm64/arm64", "Hostx64/arm64", "Hostx64/x64"):
+                compiler = bin_root / coordinate / "cl.exe"
+                try:
+                    compilers[coordinate] = (
+                        observe_pe_architecture(compiler)
+                        if _plain_directory(compiler.parent)
+                        else "missing"
+                    )
+                except FileNotFoundError:
+                    compilers[coordinate] = "missing"
+                except WindowsMsvcDiscoveryError as error:
+                    compilers[coordinate] = str(error)
+                except (OSError, ValueError):
+                    compilers[coordinate] = "image observation failed"
+    try:
+        found = discover_native_msvc_compiler("arm64", environment)
+        diagnostic["discovery"] = "found" if found is not None else "missing"
+    except WindowsMsvcDiscoveryError as error:
+        diagnostic["discovery"] = str(error)
+    except OSError:
+        diagnostic["discovery"] = "filesystem observation failed"
+    (output / "logs" / "msvc-diagnostic.json").write_text(
+        json.dumps(diagnostic, indent=2) + "\n", encoding="utf-8"
+    )
+
+
 def qualify(output, prefix, revision, *, allow_host_execution):
     require_candidate_revision(revision)
     if allow_host_execution is not True:
@@ -380,6 +457,12 @@ def qualify(output, prefix, revision, *, allow_host_execution):
         report.update(passed=True, fixture_signature=fixture_signature)
     except Exception as error:
         report.update(error_type=type(error).__name__, error=str(error)[:4096])
+        try:
+            _diagnose_msvc_layout(os.environ, output)
+        except Exception as diagnostic_error:
+            report["msvc_diagnostic_error"] = type(diagnostic_error).__name__
+        else:
+            report["msvc_diagnostic"] = "logs/msvc-diagnostic.json"
         traceback.print_exc()
     finally:
         report["seconds"] = round(time.monotonic() - started, 3)

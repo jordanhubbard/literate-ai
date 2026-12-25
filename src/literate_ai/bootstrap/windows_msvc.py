@@ -12,6 +12,14 @@ from .windows_images import _identity, _opening_identity, observe_pe_architectur
 
 _VERSION = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,6}){2,3}")
 _NATIVE_DIRECTORIES = {"arm64": "arm64", "x86_64": "x64"}
+_VS_ROOT_VARIABLES = ("programfiles(x86)", "programfiles", "programw6432")
+# VS 2026 uses its major version (18) as its standard directory name.
+_VS_VC_LAYOUTS = tuple(
+    Path("Microsoft Visual Studio", year, edition, "VC")
+    for year in ("2022", "2019", "18")
+    for edition in ("BuildTools", "Community", "Professional", "Enterprise")
+)
+_VS_TOOLSET_METADATA = Path("Auxiliary/Build/Microsoft.VCToolsVersion.default.txt")
 _TARGET_ALIASES = {
     "arm64": "arm64",
     "aarch64": "arm64",
@@ -142,47 +150,44 @@ def discover_native_msvc_compiler(
     roots = tuple(
         dict.fromkeys(
             Path(value)
-            for name in ("programfiles(x86)", "programfiles", "programw6432")
+            for name in _VS_ROOT_VARIABLES
             if (value := configured.get(name)) and Path(value).is_absolute()
         )
     )
-    # At most 36 roots and one bounded metadata read per root. Preserve existing
-    # edition/version priority. VS 2026 uses its major version (18) as its standard
-    # directory name; no recursive discovery or version subprocess is required.
-    for year in ("2022", "2019", "18"):
-        for edition in ("BuildTools", "Community", "Professional", "Enterprise"):
-            for root in roots:
-                vc = root / "Microsoft Visual Studio" / year / edition / "VC"
-                if not _plain_directory(vc):
-                    continue
-                metadata = vc / "Auxiliary/Build/Microsoft.VCToolsVersion.default.txt"
-                if not _plain_directory(metadata.parent):
-                    continue
-                version = _default_toolset_version(metadata)
-                if version is None:
-                    continue
-                compiler = (
-                    vc
-                    / "Tools/MSVC"
-                    / version
-                    / "bin"
-                    / f"Host{native}"
-                    / native
-                    / "cl.exe"
+    # At most 36 roots and one bounded metadata read per root.
+    for layout in _VS_VC_LAYOUTS:
+        for root in roots:
+            vc = root / layout
+            if not _plain_directory(vc):
+                continue
+            metadata = vc / _VS_TOOLSET_METADATA
+            if not _plain_directory(metadata.parent):
+                continue
+            version = _default_toolset_version(metadata)
+            if version is None:
+                continue
+            compiler = (
+                vc
+                / "Tools/MSVC"
+                / version
+                / "bin"
+                / f"Host{native}"
+                / native
+                / "cl.exe"
+            )
+            if not _plain_directory(compiler.parent):
+                continue
+            try:
+                observed = observe_pe_architecture(compiler)
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as exc:
+                raise WindowsMsvcDiscoveryError(
+                    "Installed Visual Studio compiler is unverified"
+                ) from exc
+            if observed != architecture:
+                raise WindowsMsvcDiscoveryError(
+                    "Installed Visual Studio compiler is not native for this target"
                 )
-                if not _plain_directory(compiler.parent):
-                    continue
-                try:
-                    observed = observe_pe_architecture(compiler)
-                except FileNotFoundError:
-                    continue
-                except (OSError, ValueError) as exc:
-                    raise WindowsMsvcDiscoveryError(
-                        "Installed Visual Studio compiler is unverified"
-                    ) from exc
-                if observed != architecture:
-                    raise WindowsMsvcDiscoveryError(
-                        "Installed Visual Studio compiler is not native for this target"
-                    )
-                return compiler
+            return compiler
     return None

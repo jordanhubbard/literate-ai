@@ -1,10 +1,12 @@
 """Portable custody controls; actual Windows ARM64 acceptance runs separately."""
 
+import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from literate_ai.adapters.builders import (
     BuildError,
@@ -20,6 +22,74 @@ REVISION = "a" * 40
 
 
 class WindowsArm64QualificationHarnessTests(unittest.TestCase):
+    def test_failed_qualification_links_diagnostic_and_preserves_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory).resolve()
+            output = prefix / "qualification"
+            with (
+                mock.patch.object(
+                    qualification, "require_native_windows_arm64", return_value={}
+                ),
+                mock.patch.object(sys, "prefix", str(prefix)),
+                mock.patch.dict(os.environ, {}, clear=True),
+            ):
+                report = qualification.qualify(
+                    output, prefix, REVISION, allow_host_execution=True
+                )
+            self.assertFalse(report["passed"])
+            self.assertEqual(
+                report["error"], "framework import escaped the installed prefix"
+            )
+            self.assertEqual(report["msvc_diagnostic"], "logs/msvc-diagnostic.json")
+            self.assertTrue((output / report["msvc_diagnostic"]).is_file())
+
+    def test_msvc_diagnostic_reports_layout_without_raw_host_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "logs").mkdir()
+            base = root / "private-program-files"
+            layout = "Microsoft Visual Studio/18/BuildTools/VC"
+            vc = base / layout
+            metadata = vc / "Auxiliary/Build/Microsoft.VCToolsVersion.default.txt"
+            metadata.parent.mkdir(parents=True)
+            metadata.write_text("14.50.12345\n", encoding="ascii")
+            compiler = vc / "Tools/MSVC/14.50.12345/bin/Hostx64/arm64/cl.exe"
+            compiler.parent.mkdir(parents=True)
+            image = bytearray(88)
+            image[:2] = b"MZ"
+            image[60:64] = (64).to_bytes(4, "little")
+            image[64:68] = b"PE\0\0"
+            image[68:70] = (0x8664).to_bytes(2, "little")
+            compiler.write_bytes(image)
+            environment = {"PROGRAMFILES": str(base), "CXX": "private-command"}
+            artifact = root / "logs" / "msvc-diagnostic.json"
+
+            qualification._diagnose_msvc_layout(environment, root)
+            raw = artifact.read_text(encoding="utf-8")
+            diagnostic = json.loads(raw)
+            self.assertNotIn(base.name, raw)
+            self.assertNotIn("private-command", raw)
+            self.assertTrue(diagnostic["cxx_configured"])
+            self.assertEqual(diagnostic["discovery"], "missing")
+            entry = diagnostic["roots"]["programfiles"]["layouts"][layout]
+            self.assertEqual(entry["version"], "14.50.12345")
+            self.assertEqual(entry["compilers"]["Hostx64/arm64"], "x86_64")
+            self.assertEqual(entry["compilers"]["Hostarm64/arm64"], "missing")
+
+            metadata.write_text("../../private-metadata", encoding="ascii")
+            with mock.patch(
+                "literate_ai.bootstrap.windows_images.observe_pe_architecture"
+            ) as observe:
+                qualification._diagnose_msvc_layout(environment, root)
+            observe.assert_not_called()
+            raw = artifact.read_text(encoding="utf-8")
+            self.assertNotIn("private-metadata", raw)
+            diagnostic = json.loads(raw)
+            entry = diagnostic["roots"]["programfiles"]["layouts"][layout]
+            self.assertEqual(entry["stage"], "metadata")
+            self.assertEqual(entry["error"], "Visual Studio toolset version is invalid")
+            self.assertEqual(diagnostic["discovery"], entry["error"])
+
     def test_missing_acknowledgement_never_creates_an_attempt(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve() / "uncreated"

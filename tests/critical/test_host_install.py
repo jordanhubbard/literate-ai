@@ -603,6 +603,7 @@ class WindowsArm64HostInstallTests(unittest.TestCase):
                 ("unsafe-version", "host-install.native-image-unverified"),
                 ("oversize-version", "host-install.native-image-unverified"),
                 ("metadata-drift", "host-install.native-image-unverified"),
+                ("filesystem-error", "host-install.native-image-unverified"),
             ):
                 with self.subTest(variant=variant):
                     environment.pop("CXX", None)
@@ -646,6 +647,15 @@ class WindowsArm64HostInstallTests(unittest.TestCase):
                     )
 
                     def inspect(*, variant=variant, arguments=arguments):
+                        if variant == "filesystem-error":
+                            with mock.patch.object(
+                                host_install,
+                                "discover_native_msvc_compiler",
+                                side_effect=PermissionError("private-install-path"),
+                            ):
+                                return host_install.ensure_host_install_dependencies(
+                                    **arguments
+                                )
                         if variant != "metadata-drift":
                             return host_install.ensure_host_install_dependencies(
                                 **arguments
@@ -682,6 +692,20 @@ class WindowsArm64HostInstallTests(unittest.TestCase):
                         ) as refused:
                             inspect()
                         self.assertEqual(refused.exception.code, error)
+                        if variant == "unsafe-version":
+                            self.assertIn(
+                                "Visual Studio toolset version is invalid",
+                                refused.exception.message,
+                            )
+                        elif variant == "oversize-version":
+                            self.assertIn(
+                                "Visual Studio toolset metadata is unsafe",
+                                refused.exception.message,
+                            )
+                        elif variant == "filesystem-error":
+                            self.assertNotIn(
+                                "private-install-path", refused.exception.message
+                            )
                     self.assertFalse(installs)
                     self.assertEqual(
                         before,
