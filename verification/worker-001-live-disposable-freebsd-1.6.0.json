@@ -4,7 +4,8 @@
   "issue": "https://github.com/NVIDIA-dev/literate-ai/issues/131",
   "observed_utc": "2026-12-25T11:53:13Z",
   "workflow_run": "https://github.com/jordanhubbard/literate-ai/actions/runs/51748024050",
-  "classification": "live disposable FreeBSD 15.1-RELEASE-p8 amd64 non-editable installed-wheel SSH worker provisioning handoff, idempotent replay, and disposable workspace cleanup qualification",
+  "classification": "live FreeBSD 15.1-RELEASE-p8 amd64 non-editable installed-wheel loopback SSH worker handoff, idempotent replay, and disposable workspace cleanup",
+  "provisioning_scope": "The fixture provider created a disposable workspace on the existing FreeBSD guest. Qualification checked the workspace and host capabilities over SSH, then removed the workspace from the guest.",
   "wheel": {
     "name": "literate_ai-1.6.0-py3-none-any.whl",
     "version": "1.6.0",

@@ -71,6 +71,8 @@
   "native_freebsd_15_1_followup_qualification": {
     "observed_utc": "2026-12-25T11:53:13Z",
     "workflow_run": "https://github.com/jordanhubbard/literate-ai/actions/runs/51748024050",
+    "workflow_job": "https://github.com/jordanhubbard/literate-ai/actions/runs/51748024050/job/159974187371",
+    "report_artifact": "https://github.com/jordanhubbard/literate-ai/actions/runs/51748024050/artifacts/17847235585",
     "system": "FreeBSD",
     "release": "15.1-RELEASE-p8",
     "machine": "amd64",
@@ -142,7 +144,15 @@
       ],
       "native_pkg_static_reopen_verified": true,
       "corrupted_returned_archive_refused": true
+    },
+    "package_proof_scope": {
+      "transport": "Loopback SSH checked exact archive references in a shared CAS from a PACKAGE envelope callback.",
+      "authority": "The envelope used fixture retained receipt, planning, run, and LINK records.",
+      "native_verification": "Native pkg-static reopened fixture archives before the envelope exercise. The corruption control ran the native set verifier separately."
     }
   },
-  "remaining_open_items": []
+  "remaining_open_items": [
+    "Authenticated remote controller admission with live retained and LINK evidence, current producer and runtime scope, and canonical refusal on corrupted returns, changed custody, and failed transport.",
+    "Canonical package construction and transfer of a complete real tree above the former input ceiling within the declared staging and transport budgets."
+  ]
 }

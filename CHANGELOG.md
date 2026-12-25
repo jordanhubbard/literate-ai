@@ -5806,3 +5806,4 @@ but is not a universally hardened operating-system sandbox.
 - [2026-12-25T08:07:57Z] Resolve the installed-project smoke runtime directory before preparing release output on macOS. (task:01a2ac3a, by:Software Engineer/software_engineer)
 - [2026-12-25T16:56:39Z] Record live FreeBSD 15.1 qualification for retained packages, scale limits, and disposable workers, and capture safe Windows ARM64 MSVC discovery diagnostics. (task:01a2ae1f, by:Software Engineer/software_engineer)
 - [2026-12-25T17:03:06Z] Reconcile 1.6.0 worker acceptance with live and focused test evidence, and retain the pending Physics Workbench qualification. (task:01a2ae1f, by:Software Engineer/software_engineer)
+- [2026-12-25T17:17:07Z] Scope the FreeBSD PACKAGE and worker qualification receipts to observed results and retain the pending canonical PACKAGE gates. (task:01a2ae1f, by:Software Engineer/software_engineer)

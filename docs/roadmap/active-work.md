@@ -193,9 +193,10 @@ release-goal manifest across release lines.
         authorized live disposable worker. Synthetic contract/custody/host-key/hardware/release
         regressions pass in `tests/smoke/test_worker_provisioning.py`,
         `tests/smoke/test_worker_lease_management.py`, and
-        `tests/smoke/test_worker_terminal_run_release.py`; live disposable FreeBSD 15.1-RELEASE-p8
-        non-editable `1.6.0` wheel SSH provisioning handoff, idempotent replay, and
-        disposable workspace cleanup are verified in
+        `tests/smoke/test_worker_terminal_run_release.py`. On the live FreeBSD 15.1-RELEASE-p8
+        guest, the fixture provider created a disposable workspace. The non-editable
+        `1.6.0` wheel verified the handoff over loopback SSH, replayed the registration
+        idempotently, and cleaned up the workspace, as recorded in
         `verification/worker-001-live-disposable-freebsd-1.6.0.json` (run `51748024050`).
   - [x] Repair Windows-native tests and behavior for source executable intent, accepted
         manifest identity, working-tree guard discovery, diagnostic-tail preservation,
@@ -420,8 +421,9 @@ release-goal manifest across release lines.
         invalid requests. `test_cli_model_free_rebuild` exercises worker selection and
         lifecycle dispatch, `test_coalescing_command_build` refuses cache reuse after
         worker drift, and `test_worker_terminal_run_release` exercises custody and
-        release after a provisioned worker's terminal run. The live POSIX and Windows
-        receipts below also verify exact CAS reuse and redacted run failures.
+        release after a provisioned worker's terminal run. The live Windows receipt
+        verifies exact CAS reuse. The live POSIX and Windows receipts verify redacted
+        run failures.
   - [x] An installed-wheel derived project uses the private catalog to build, test, and
         run one Component over SSH and through a synthetic command dispatcher, with no
         framework checkout, internal scheduler, or private routing data in authority.
@@ -433,10 +435,14 @@ release-goal manifest across release lines.
         failure remains typed and fail closed.
   - [x] Record packaged lifecycle receipts on user-configured macOS, Linux, and
         Windows workers. The [POSIX record](../../verification/worker-001-live-posix-1.6.0.json)
-        covers Linux, macOS, and FreeBSD at `73420ac56`. The [Windows record](../../verification/worker-001-live-windows-1.6.0.json)
-        covers native Windows 11 Pro x86_64 at `e62b85b0`. Both
-        verify build, test, bare run, CAS-reused run, redacted nonzero run, offline
-        wheelhouse export and bootstrap, and tampered-wheel refusal.
+        covers static SSH worker registration, health, build, test, a successful
+        known-output run with custody evidence, and a redacted nonzero run on Linux
+        and macOS at `73420ac56`. The [Windows record](../../verification/worker-001-live-windows-1.6.0.json)
+        covers native Windows 11 Pro x86_64 at `e62b85b0`, including bare run and
+        supplied-argument run with exact artifact CAS reuse. Both records include
+        offline wheelhouse export, bootstrap, and tampered-wheel refusal. The
+        separate [disposable FreeBSD receipt](../../verification/worker-001-live-disposable-freebsd-1.6.0.json)
+        covers registration, idempotent replay, and workspace cleanup at `dde723033`.
   - [x] Exercise the bounded large-evidence transport in `test_ssh_execution` and
         `test_remote_execution`. Focused fixtures verify an inline manifest above
         1 MiB under the fixed 1 MiB SSH control limit, refusal on tampered or missing
@@ -666,7 +672,7 @@ release-goal manifest across release lines.
 
 <a id="retained-unit-package-001-deliver-per-unit-retained-tree-packages-and-verified-freebsd-transport"></a>
 
-### [x] RETAINED-UNIT-PACKAGE-001 — Deliver per-unit retained tree packages and verified FreeBSD transport
+### [ ] RETAINED-UNIT-PACKAGE-001 — Deliver per-unit retained tree packages and verified FreeBSD transport
 
 - **Priority:** P0
 - **Release target:** 1.6.0
@@ -683,15 +689,32 @@ release-goal manifest across release lines.
   - [x] Extend the canonical tree owner with versioned composed projection for cross-unit target and ancestor closure; preserve standalone tree validation, alias/case rules and typed dependency DAG refusal.
   - [x] Construct and independently verify native per-unit archives through existing tree/package providers, binding complete source, Component lock, recipe, target, resolved BOM, license and provider provenance including alias-only units.
   - [x] Expose explicit opt-in read-only plan/inspect and live-owner execute/verify through existing retained/package front doors; preserve aggregate behavior and prior evidence on refusal. (Verified by `test_retained_unit_package_front_door` and `test_retained_unit_worker_envelope`.)
-  - [x] Integrate a versioned tree-aware PACKAGE worker envelope and real remote FreeBSD round trip, rechecking live owner, provider, target, runtime and LINK scope immediately before admission. (Verified live on FreeBSD 15.1-RELEASE-p8 non-editable `1.6.0` wheel at `dde723033` in run `51748024050`: `unit_count: 2`, `pkg-static 2.9.4`, `native_pkg_static_reopen_verified: true`, `corrupted_returned_archive_refused: true`, recorded in `verification/retained-unit-package-freebsd-1.6.0.json`.)
-  - [x] Qualify the real retained tree beyond 100000 inputs with finite per-unit/set/shard, staging and transport budgets, measured peak memory/bytes/time and installed public lifecycle. (Verified live on FreeBSD 16.0-CURRENT `/usr/src` [115,514 files / 1.61 GB] and FreeBSD 15.1-RELEASE-p8 non-editable `1.6.0` wheel [28/28 native tests passing with 0 skips] in `verification/retained-unit-package-freebsd-1.6.0.json`.)
+  - [x] Integrate the versioned tree-aware PACKAGE worker envelope. The native
+        FreeBSD 15.1 qualification exercised it with an SSH callback that verified
+        both archive references in a shared CAS.
 
 - **Evidence:**
   - [x] Public selected-path qualification proves per-unit native archives and composed closure, with no fictitious generated or SDK producer authority.
   - [x] Regular files, symbolic file/directory aliases, hardlinks, required empty directories, cross-unit dependencies and alias-only provenance round trip exactly.
   - [x] Missing or overlapping owners, stale locks/receipts, forged/rehashed descriptors, missing dependency packages, wrong target/provider/license, namespace collisions, escapes and alias/dependency cycles refuse without changing prior usable packages.
-  - [x] A real remote FreeBSD PACKAGE action carries live LINK and current producer/runtime scope; corrupted returned archives, changed custody and failed transport refuse canonical admission.
-  - [x] A complete real tree beyond the former input ceiling remains within declared entry/byte/unit/edge/decode/staging/transfer bounds and retains measured resource evidence. (Live FreeBSD 16.0-CURRENT non-editable `1.6.0` wheel measurements at `73420ac56` in `verification/retained-unit-package-freebsd-1.6.0.json` bound real `/usr/local/sbin/pkg-static` 2.9.4, passed all 63 critical tests across `test_freebsd_tree_packaging` [real `pkg-static`], `test_retained_unit_worker_envelope`, `test_retained_unit_schemas_and_contracts`, `test_tree_packages`, `test_retained_project_package`, and `test_action_package_worker`, and pinned 115,514 regular files / 1.61 GB from real `/usr/src` in 257.6 s [revalidate 121.7 s, peak RSS 2.09 GiB]; follow-up live FreeBSD 15.1-RELEASE-p8 non-editable `1.6.0` wheel qualification at `dde723033` [run `51748024050`] passed all 28/28 native tests including all 3/3 `test_retained_unit_package_front_door` tests and completed the live remote SSH `pkg-static 2.9.4` PACKAGE action round-trip with native reopen and corrupted-archive refusal.)
+  - [x] The non-editable 1.6.0 wheel on FreeBSD 15.1-RELEASE-p8 passed 28/28
+        native tests, including all 3 front-door tests. The qualification reopened
+        two per-unit archives with `pkg-static 2.9.4` and refused a corrupted
+        archive during native set verification. Envelope fixtures separately verified
+        refusal on missing and corrupt CAS roots and post-callback custody revocation.
+        See the [FreeBSD qualification record](../../verification/retained-unit-package-freebsd-1.6.0.json).
+  - [ ] Run the authenticated remote PACKAGE path through canonical controller
+        admission with live LINK and current owner, provider, target, and runtime
+        scope. Verify refusal on corrupted returns, changed custody, and failed
+        transport through that path. Run 51748024050 used fixture LINK and retained
+        evidence, loopback SSH with a shared CAS, and separate native archive verification.
+  - [x] Measure source capture beyond 100,000 inputs. The FreeBSD 16.0-CURRENT wheel
+        pinned 115,514 regular files totaling 1.61 GB from `/usr/src` in 257.6 s,
+        revalidated the closure in 121.7 s, and reached 2.09 GiB RSS. The same wheel
+        passed 63 native core packaging and worker tests.
+  - [ ] Qualify packaging and transport of a complete real tree beyond the former
+        input ceiling with the declared per-unit, set, shard, staging, and transfer
+        budgets. The `/usr/src` measurement covers source capture and revalidation.
   - [x] Legacy aggregate identity and behavior controls pass across the retained-tree and
         PACKAGE worker regressions in the FreeBSD 16.0-CURRENT record. The installed
         native follow-up passed in [run 51748024050](https://github.com/jordanhubbard/literate-ai/actions/runs/51748024050).
