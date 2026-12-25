@@ -81,12 +81,14 @@ def _write_posix_command_connector(directory: Path) -> tuple[Path, Path]:
 
 
 def _write_receiver_launcher(directory: Path) -> Path:
-    """Write a worker-side `litai` launcher using the current source checkout."""
+    """Write a worker launcher using the checkout and its test-only coding CLI."""
     launcher = directory / "litai-worker"
     launcher.write_text(
         f"#!{sys.executable}\n"
+        "import os\n"
         "import sys\n"
         "from unittest.mock import patch\n"
+        f"os.environ['PATH'] = {str(directory)!r} + os.pathsep + os.environ['PATH']\n"
         f"sys.path.insert(0, {str(SRC_ROOT)!r})\n"
         "from literate_ai.adapters.standard_lifecycle_binding import (\n"
         "    InstalledFrameworkDistribution,\n"

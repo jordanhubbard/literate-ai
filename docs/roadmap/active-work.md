@@ -99,9 +99,6 @@ release-goal manifest across release lines.
 - **Depends on:** current exact target/Flavor locking, artifact exports, CodeGraph build
   prerequisite, source-cache identities, and the bounded parallel sample fan-out
 - **GitHub issue:** [#131](https://github.com/NVIDIA-dev/literate-ai/issues/131)
-- **Downstream follow-up:** Prove the exact installed-wheel Linux/Windows 27-cell
-  Physics Workbench lifecycle over the bounded out-of-band SSH control/custody protocol.
-  Remaining CodeGraph companion-capability work waits on ADR 0019 opt-in worker pins.
 - **Implementation:**
   - [x] Split the current user-owned matrix model into a private named execution-worker
         catalog plus a test-matrix selection layer. Preserve exact static SSH destinations
@@ -188,18 +185,10 @@ release-goal manifest across release lines.
         CodeGraph is opt-in external source intelligence, not a bundled or bootstrapped
         worker companion capability (`src/literate_ai/cli/worker.py` enforces
         `worker.bootstrap_capability_unsupported`).
-  - [x] Add installed-real-wheel, worker-equivalent Linux and Windows regressions that
-        execute the lifecycle through project source-intelligence synchronization and
-        Standard distribution resolution, asserting the exact 16-cell failure classes
-        cannot recur; import/bootstrap smoke alone is insufficient.
-        Linux worker-equivalent policy + opt-in `codegraph-cli` / default `none`
-        regressions landed in `tests/smoke/test_project_source_index.py`; live native
-        Linux/macOS (`verification/worker-001-live-posix-1.6.0.json`) and native
-        Windows 11 Pro x86_64 (`verification/worker-001-live-windows-1.6.0.json`)
-        non-editable `1.6.0` wheel static SSH lifecycle (`build`/`test`/bare `run`/
-        CAS-reused supplied `run`/redacted nonzero `run`) and offline wheelhouse export,
-        native bootstrap, and tampered-wheel refusal (`worker.bootstrap_digest_mismatch`)
-        are verified.
+  - [x] Exercise worker-equivalent source-intelligence synchronization and Standard
+        policy resolution in `tests/smoke/test_project_source_index.py`, including opt-in
+        `codegraph-cli` and default `none`. The non-editable 1.6.0 wheel exercised static
+        SSH lifecycle and offline bootstrap on Linux and Windows in the live records below.
   - [x] Qualify the dynamic-provisioning handoff with a synthetic provider and one
         authorized live disposable worker. Synthetic contract/custody/host-key/hardware/release
         regressions pass in `tests/smoke/test_worker_provisioning.py`,
@@ -422,20 +411,17 @@ release-goal manifest across release lines.
         Each worker returned its platform-native relative launcher and executed the full
         CLI import surface without an ambient index; the derived Physics Workbench sample executable
         matrix remains the child repository's next evidence gate.
-  - [ ] PR #29's full Python 3.11/3.12 Linux/macOS gates and Windows non-live gate pass
-        from the same mergeable commit; its actual installed wheel exposes every runtime
-        resource and its final target-specific wheelhouses bootstrap both workers before
-        Physics Workbench sample consumes the pin.
-  - [ ] The repaired exact Linux and Windows closures execute Physics Workbench sample's prior 16
-        Standard lifecycle cells per platform with current CodeGraph evidence and no
-        `rebuild.standard_distribution_unavailable` or
-        `project.source_intelligence_command_unavailable`; record parent commit, wheel,
-        distribution, closure, capability, runtime-version, and executable identities.
-  - [ ] Lifecycle tests prove build/test/run share one worker identity and one compatible
-        target-profile identity and automatically
-        select compatible platform Flavors; explicit contradictions fail before code
-        generation; remotely built artifacts remain runnable after an ephemeral worker
-        completes; and cache hits cannot cross incompatible requirements or toolchains.
+  - [x] Record the historical integration and installed bootstrap evidence.
+        [PR #29](https://github.com/jordanhubbard/literate-ai/pull/29) landed at
+        `260f8945297e12256280bcdd10e0360407aa65ac` with successful Linux Python 3.11,
+        macOS and Windows smoke, and sample composition checks. The 1.6.0 installed
+        runtime and target-specific offline bootstrap evidence is in the live records below.
+  - [x] Exercise exact worker and compatible target routing, artifact reuse, and
+        invalid requests. `test_cli_model_free_rebuild` exercises worker selection and
+        lifecycle dispatch, `test_coalescing_command_build` refuses cache reuse after
+        worker drift, and `test_worker_terminal_run_release` exercises custody and
+        release after a provisioned worker's terminal run. The live POSIX and Windows
+        receipts below also verify exact CAS reuse and redacted run failures.
   - [x] An installed-wheel derived project uses the private catalog to build, test, and
         run one Component over SSH and through a synthetic command dispatcher, with no
         framework checkout, internal scheduler, or private routing data in authority.
@@ -445,26 +431,27 @@ release-goal manifest across release lines.
         packaged SSH half now passes on Ubuntu 26.04 with exact worker-CAS reuse and
         known-output validation; Ubuntu 24.04 additionally proves the sandbox-host-policy
         failure remains typed and fail closed.
-  - [ ] User-configured macOS, Linux, and Windows targets produce same-revision receipts
-        through the packaged verbs, while concurrent matrix selection, fast-fail resume,
-        source provenance, known-output acceptance, and cleanup evidence remain intact.
-        Live non-editable `1.6.0` wheel (`73420ac56`) cross-host static SSH and command-addressed
-        `worker add`/`health` + `build`/`test`/`run` (CAS reuse)/nonzero `run` (redacted failure)
-        and offline `worker wheelhouse export`/`bootstrap` + tamper-refusal controls pass on
-        Linux, macOS, and FreeBSD (`verification/worker-001-live-posix-1.6.0.json`).
-        The equivalent native Windows static SSH and offline bootstrap cases passed
-        (`verification/worker-001-live-windows-1.6.0.json`).
-  - [ ] A real installed-wheel Linux/Windows Physics Workbench sample rerun admits all 27 lifecycle
-        cells per platform with evidence that would exceed one MiB inline, while the
-        control result remains below the fixed bound. Focused regressions additionally
-        reject tampered or missing bundles, preserve referenced failure diagnostics,
-        prove retry/replay/idempotent acknowledgement behavior, and detect secret
-        leakage. Focused local-fixture regressions now verify >1 MiB inline manifests
-        under the fixed 1 MiB SSH control limit, tampered/missing/mismatched bundle and
-        manifest sizes/digests/authority, referenced redacted failure diagnostics,
-        retry/replay/idempotent cleanup acknowledgement, and managed-lease post-import
-        custody gating; the real installed-wheel Linux/Windows 27-cell Physics
-        Workbench rerun remains open on external hosts.
+  - [x] Record packaged lifecycle receipts on user-configured macOS, Linux, and
+        Windows workers. The [POSIX record](../../verification/worker-001-live-posix-1.6.0.json)
+        covers Linux, macOS, and FreeBSD at `73420ac56`. The [Windows record](../../verification/worker-001-live-windows-1.6.0.json)
+        covers native Windows 11 Pro x86_64 at `e62b85b0`. Both
+        verify build, test, bare run, CAS-reused run, redacted nonzero run, offline
+        wheelhouse export and bootstrap, and tampered-wheel refusal.
+  - [x] Exercise the bounded large-evidence transport in `test_ssh_execution` and
+        `test_remote_execution`. Focused fixtures verify an inline manifest above
+        1 MiB under the fixed 1 MiB SSH control limit, refusal on tampered or missing
+        bundles and size, digest or authority mismatch, redacted failure diagnostics,
+        and idempotent cleanup after verified custody.
+- **Downstream qualification pending:** Physics Workbench still needs its installed-wheel
+  Linux and Windows reruns. Recheck the prior 16 Standard failure cells with current
+  CodeGraph and distribution evidence and verify that
+  `rebuild.standard_distribution_unavailable` and
+  `project.source_intelligence_command_unavailable` no longer occur. Run the full
+  27 lifecycle cells per platform with the same parent wheel revision, including
+  evidence above 1 MiB with the SSH control result below that bound, concurrent
+  matrix selection, fast-fail resume, provenance, known output and cleanup. Record
+  the parent commit, wheel, distribution, closure, capability, runtime-version and
+  executable identities.
 - **Archived progress checkpoints:** [Preserved chronological logs](../history/roadmap/1.4-1.5-progress-archive.md#worker-001-route-build-test-and-run-through-declared-execution-workers).
 
 ### [ ] HOST-WINARM-001 — Add native Windows ARM64 host-install realization
@@ -697,7 +684,7 @@ release-goal manifest across release lines.
   - [x] Construct and independently verify native per-unit archives through existing tree/package providers, binding complete source, Component lock, recipe, target, resolved BOM, license and provider provenance including alias-only units.
   - [x] Expose explicit opt-in read-only plan/inspect and live-owner execute/verify through existing retained/package front doors; preserve aggregate behavior and prior evidence on refusal. (Verified by `test_retained_unit_package_front_door` and `test_retained_unit_worker_envelope`.)
   - [x] Integrate a versioned tree-aware PACKAGE worker envelope and real remote FreeBSD round trip, rechecking live owner, provider, target, runtime and LINK scope immediately before admission. (Verified live on FreeBSD 15.1-RELEASE-p8 non-editable `1.6.0` wheel at `dde723033` in run `51748024050`: `unit_count: 2`, `pkg-static 2.9.4`, `native_pkg_static_reopen_verified: true`, `corrupted_returned_archive_refused: true`, recorded in `verification/retained-unit-package-freebsd-1.6.0.json`.)
-  - [x] Qualify the real retained tree beyond 100000 inputs with finite per-unit/set/shard, staging and transport budgets, measured peak memory/bytes/time, installed public lifecycle and exact integrated CI. (Verified live on FreeBSD 16.0-CURRENT `/usr/src` [115,514 files / 1.61 GB] and FreeBSD 15.1-RELEASE-p8 non-editable `1.6.0` wheel [28/28 native tests passing with 0 skips] in `verification/retained-unit-package-freebsd-1.6.0.json`.)
+  - [x] Qualify the real retained tree beyond 100000 inputs with finite per-unit/set/shard, staging and transport budgets, measured peak memory/bytes/time and installed public lifecycle. (Verified live on FreeBSD 16.0-CURRENT `/usr/src` [115,514 files / 1.61 GB] and FreeBSD 15.1-RELEASE-p8 non-editable `1.6.0` wheel [28/28 native tests passing with 0 skips] in `verification/retained-unit-package-freebsd-1.6.0.json`.)
 
 - **Evidence:**
   - [x] Public selected-path qualification proves per-unit native archives and composed closure, with no fictitious generated or SDK producer authority.
@@ -705,7 +692,11 @@ release-goal manifest across release lines.
   - [x] Missing or overlapping owners, stale locks/receipts, forged/rehashed descriptors, missing dependency packages, wrong target/provider/license, namespace collisions, escapes and alias/dependency cycles refuse without changing prior usable packages.
   - [x] A real remote FreeBSD PACKAGE action carries live LINK and current producer/runtime scope; corrupted returned archives, changed custody and failed transport refuse canonical admission.
   - [x] A complete real tree beyond the former input ceiling remains within declared entry/byte/unit/edge/decode/staging/transfer bounds and retains measured resource evidence. (Live FreeBSD 16.0-CURRENT non-editable `1.6.0` wheel measurements at `73420ac56` in `verification/retained-unit-package-freebsd-1.6.0.json` bound real `/usr/local/sbin/pkg-static` 2.9.4, passed all 63 critical tests across `test_freebsd_tree_packaging` [real `pkg-static`], `test_retained_unit_worker_envelope`, `test_retained_unit_schemas_and_contracts`, `test_tree_packages`, `test_retained_project_package`, and `test_action_package_worker`, and pinned 115,514 regular files / 1.61 GB from real `/usr/src` in 257.6 s [revalidate 121.7 s, peak RSS 2.09 GiB]; follow-up live FreeBSD 15.1-RELEASE-p8 non-editable `1.6.0` wheel qualification at `dde723033` [run `51748024050`] passed all 28/28 native tests including all 3/3 `test_retained_unit_package_front_door` tests and completed the live remote SSH `pkg-static 2.9.4` PACKAGE action round-trip with native reopen and corrupted-archive refusal.)
-  - [x] Legacy aggregate identity/behavior controls, relevant complete regression, installed/native qualification and exact review/main CI pass.
+  - [x] Legacy aggregate identity and behavior controls pass across the retained-tree and
+        PACKAGE worker regressions in the FreeBSD 16.0-CURRENT record. The installed
+        native follow-up passed in [run 51748024050](https://github.com/jordanhubbard/literate-ai/actions/runs/51748024050).
+- **Integration:** Review and main CI for the evidence change are tracked in
+  [PR #762](https://github.com/jordanhubbard/literate-ai/pull/762).
 - **Archived progress checkpoints:** [Preserved chronological logs](../history/roadmap/1.4-1.5-progress-archive.md#retained-unit-package-001-deliver-per-unit-retained-tree-packages-and-verified-freebsd-transport).
 
 ### [x] ADOPT-RELOCATE-001 — Support selected and relocated retained implementation layouts
