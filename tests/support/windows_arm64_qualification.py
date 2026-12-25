@@ -148,6 +148,93 @@ def build_signed_host_fixture(output, toolchain, revision, *, allow_host_executi
     }
 
 
+def _diagnose_msvc_layout(environment, output):
+    """Best-effort read-only MSVC layout diagnostic recorded only on failure."""
+    from literate_ai.bootstrap.windows_images import observe_pe_architecture
+    from literate_ai.bootstrap.windows_msvc import discover_native_msvc_compiler
+
+    diagnostic = {
+        "env": {
+            key: environment.get(key)
+            for key in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CXX")
+        },
+        "roots": [],
+    }
+    seen_roots = set()
+    for key in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
+        base = environment.get(key)
+        if not base or base in seen_roots:
+            continue
+        seen_roots.add(base)
+        vs_root = Path(base) / "Microsoft Visual Studio"
+        if not vs_root.exists():
+            continue
+        for year_dir in sorted(p for p in vs_root.iterdir() if p.is_dir()):
+            for ed_dir in sorted(p for p in year_dir.iterdir() if p.is_dir()):
+                vc = ed_dir / "VC"
+                if not vc.exists():
+                    continue
+                entry = {"vc": str(vc), "ancestors": [], "compilers": []}
+                for anc in (vc, *vc.parents):
+                    st = anc.stat(follow_symlinks=False)
+                    entry["ancestors"].append(
+                        {
+                            "path": str(anc),
+                            "mode": oct(st.st_mode),
+                            "attrs": hex(getattr(st, "st_file_attributes", 0)),
+                            "reparse": hex(getattr(st, "st_reparse_tag", 0)),
+                        }
+                    )
+                meta = vc / "Auxiliary/Build/Microsoft.VCToolsVersion.default.txt"
+                if meta.exists():
+                    mst = meta.stat(follow_symlinks=False)
+                    raw_meta = meta.read_bytes()[:160]
+                    entry["metadata"] = {
+                        "size": mst.st_size,
+                        "attrs": hex(getattr(mst, "st_file_attributes", 0)),
+                        "reparse": hex(getattr(mst, "st_reparse_tag", 0)),
+                        "bytes_repr": repr(raw_meta),
+                    }
+                    ver = raw_meta.decode("utf-8", errors="replace").strip()
+                    bin_root = vc / "Tools/MSVC" / ver / "bin"
+                    if bin_root.exists():
+                        for cl in sorted(bin_root.glob("*/*/cl.exe")):
+                            cst = cl.stat(follow_symlinks=False)
+                            raw = cl.read_bytes()[:512]
+                            off = (
+                                int.from_bytes(raw[60:64], "little")
+                                if len(raw) >= 64
+                                else -1
+                            )
+                            mach = (
+                                int.from_bytes(raw[off + 4 : off + 6], "little")
+                                if 64 <= off and len(raw) >= off + 6
+                                else -1
+                            )
+                            try:
+                                obs = observe_pe_architecture(cl)
+                            except Exception as exc:
+                                obs = f"{type(exc).__name__}: {exc}"
+                            entry["compilers"].append(
+                                {
+                                    "path": str(cl),
+                                    "attrs": hex(getattr(cst, "st_file_attributes", 0)),
+                                    "reparse": hex(getattr(cst, "st_reparse_tag", 0)),
+                                    "pe_machine": hex(mach),
+                                    "observed": obs,
+                                }
+                            )
+                diagnostic["roots"].append(entry)
+    try:
+        found = discover_native_msvc_compiler("arm64", environment)
+        diagnostic["discover_result"] = str(found) if found is not None else None
+    except Exception as exc:
+        diagnostic["discover_error"] = f"{type(exc).__name__}: {exc}"
+    diag_text = json.dumps(diagnostic, indent=2) + "\n"
+    (output / "logs" / "msvc-diagnostic.json").write_text(diag_text, encoding="utf-8")
+    print("MSVC DIAGNOSTIC:\n" + diag_text, file=sys.stderr)
+
+
 def qualify(output, prefix, revision, *, allow_host_execution):
     require_candidate_revision(revision)
     if allow_host_execution is not True:
@@ -380,6 +467,10 @@ def qualify(output, prefix, revision, *, allow_host_execution):
         report.update(passed=True, fixture_signature=fixture_signature)
     except Exception as error:
         report.update(error_type=type(error).__name__, error=str(error)[:4096])
+        try:
+            _diagnose_msvc_layout(os.environ, output)
+        except Exception:
+            traceback.print_exc()
         traceback.print_exc()
     finally:
         report["seconds"] = round(time.monotonic() - started, 3)
