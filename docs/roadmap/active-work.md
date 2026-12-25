@@ -671,6 +671,7 @@ release-goal manifest across release lines.
   qualification for declared-cache transport and Component/project-root selection.
 - **Archived progress checkpoints:** [Preserved chronological logs](../history/roadmap/1.4-1.5-progress-archive.md#accepted-cache-discovery-001-resolve-accepted-source-membership-from-declared-targets-and-requested-authority).
 
+<a id="retained-unit-package-001-deliver-per-unit-retained-tree-packages-and-verified-freebsd-transport"></a>
 ### [x] RETAINED-UNIT-PACKAGE-001 — Deliver per-unit retained tree packages and verified FreeBSD transport
 
 - **Priority:** P0

@@ -199,8 +199,56 @@ def _diagnose_msvc_layout(environment, output):
                     bin_root = vc / "Tools/MSVC" / ver / "bin"
                     if bin_root.exists():
                         for cl in sorted(bin_root.glob("*/*/cl.exe")):
-                            cst = cl.stat(follow_symlinks=False)
-                            raw = cl.read_bytes()[:512]
+                            before_st = cl.stat(follow_symlinks=False)
+                            flags = os.O_RDONLY
+                            for name in (
+                                "O_CLOEXEC",
+                                "O_NOFOLLOW",
+                                "O_NONBLOCK",
+                                "O_BINARY",
+                            ):
+                                flags |= getattr(os, name, 0)
+                            cold_fields = {}
+                            try:
+                                fd = os.open(cl, flags)
+                                try:
+                                    opened_st = os.fstat(fd)
+                                    raw = os.read(fd, 512)
+                                    after_fd = os.fstat(fd)
+                                finally:
+                                    os.close(fd)
+                                after_st = cl.stat(follow_symlinks=False)
+
+                                def _pack(st_obj):
+                                    return {
+                                        "dev": st_obj.st_dev,
+                                        "ino": st_obj.st_ino,
+                                        "mode": oct(st_obj.st_mode),
+                                        "size": st_obj.st_size,
+                                        "mtime_ns": st_obj.st_mtime_ns,
+                                        "ctime_ns": st_obj.st_ctime_ns,
+                                        "birthtime_ns": getattr(
+                                            st_obj, "st_birthtime_ns", 0
+                                        ),
+                                        "attrs": hex(
+                                            getattr(st_obj, "st_file_attributes", 0)
+                                        ),
+                                        "reparse": hex(
+                                            getattr(st_obj, "st_reparse_tag", 0)
+                                        ),
+                                    }
+
+                                cold_fields = {
+                                    "before": _pack(before_st),
+                                    "opened": _pack(opened_st),
+                                    "after_fd": _pack(after_fd),
+                                    "after_path": _pack(after_st),
+                                }
+                            except Exception as exc:
+                                raw = b""
+                                cold_fields = {
+                                    "open_error": f"{type(exc).__name__}: {exc}"
+                                }
                             off = (
                                 int.from_bytes(raw[60:64], "little")
                                 if len(raw) >= 64
@@ -218,10 +266,9 @@ def _diagnose_msvc_layout(environment, output):
                             entry["compilers"].append(
                                 {
                                     "path": str(cl),
-                                    "attrs": hex(getattr(cst, "st_file_attributes", 0)),
-                                    "reparse": hex(getattr(cst, "st_reparse_tag", 0)),
                                     "pe_machine": hex(mach),
                                     "observed": obs,
+                                    "cold_stat": cold_fields,
                                 }
                             )
                 diagnostic["roots"].append(entry)
@@ -230,6 +277,33 @@ def _diagnose_msvc_layout(environment, output):
         diagnostic["discover_result"] = str(found) if found is not None else None
     except Exception as exc:
         diagnostic["discover_error"] = f"{type(exc).__name__}: {exc}"
+    try:
+        from literate_ai.adapters.builders._process import run_bounded_process
+
+        probe_code = (
+            "import os, traceback; "
+            "from literate_ai.bootstrap.windows_msvc import "
+            "discover_native_msvc_compiler; "
+            "print(discover_native_msvc_compiler('arm64', os.environ))"
+        )
+        sub = run_bounded_process(
+            [sys.executable, "-I", "-B", "-c", probe_code],
+            cwd=output,
+            environment=environment,
+            timeout_seconds=30,
+            stdout_limit_bytes=65536,
+            stderr_limit_bytes=65536,
+            terminate_descendants=True,
+            error_prefix="qualification.windows_arm64_diag",
+            trace=False,
+        )
+        diagnostic["subprocess_discover"] = {
+            "returncode": sub.returncode,
+            "stdout": sub.stdout.decode("utf-8", errors="replace").strip(),
+            "stderr": sub.stderr.decode("utf-8", errors="replace").strip(),
+        }
+    except Exception as exc:
+        diagnostic["subprocess_discover_error"] = f"{type(exc).__name__}: {exc}"
     diag_text = json.dumps(diagnostic, indent=2) + "\n"
     (output / "logs" / "msvc-diagnostic.json").write_text(diag_text, encoding="utf-8")
     print("MSVC DIAGNOSTIC:\n" + diag_text, file=sys.stderr)
