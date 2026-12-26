@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from subprocess import CompletedProcess
 from unittest.mock import patch
 
 from literate_ai.adapters import retained_project_dependencies as dependencies
@@ -115,6 +116,70 @@ class RetainedProjectDependencyTests(unittest.TestCase):
             "macos_loader_paths",
         ):
             self.assertEqual(values[name].to_environment(), {})
+
+    def test_darwin_inspector_uses_retained_selection_and_still_refuses_scripts(self):
+        xcrun = self.root / "xcrun"
+        dyld_info = self.root / "dyld_info"
+        for inspector in (xcrun, dyld_info):
+            inspector.write_bytes(bytes.fromhex("cffaedfe"))
+            inspector.chmod(0o755)
+        tool = self.root / "build-native"
+        tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        tool.chmod(0o755)
+
+        for developer_dir in ("", "/Applications/Reviewed.app/Contents/Developer"):
+            with self.subTest(developer_dir=developer_dir):
+                environment = {"PATH": str(self.root)}
+                expected = {"PATH": os.defpath, "LC_ALL": "C"}
+                if developer_dir:
+                    environment["DEVELOPER_DIR"] = developer_dir
+                    expected["DEVELOPER_DIR"] = developer_dir
+                with (
+                    patch.object(
+                        dependencies,
+                        "PortableHostDependencyObserver",
+                        PortableHostDependencyObserver,
+                    ),
+                    patch(
+                        "literate_ai.adapters.dependencies.observation.sys.platform",
+                        "darwin",
+                    ),
+                    patch.dict(
+                        os.environ,
+                        {
+                            "DEVELOPER_DIR": "/Caller.app/Contents/Developer",
+                            "DYLD_INSERT_LIBRARIES": "/caller/loader.dylib",
+                            "PATH": str(self.root),
+                        },
+                    ),
+                    patch(
+                        "literate_ai.adapters.dependencies.observation_common.shutil.which",
+                        side_effect=lambda name, **_options: (
+                            str(xcrun) if name == "xcrun" else name
+                        ),
+                    ) as which,
+                    patch(
+                        "literate_ai.adapters.dependencies.observation_macos.subprocess.run",
+                        return_value=CompletedProcess(
+                            [], 0, os.fsencode(dyld_info), b""
+                        ),
+                    ) as run,
+                ):
+                    observer = dependencies._observer(((str(tool),),), environment)
+                    with self.assertRaises(DependencyObservationError) as raised:
+                        observer.observe(
+                            {"artifact_path": str(self.root)}, root_ref=self.root_ref
+                        )
+                self.assertEqual(
+                    raised.exception.code, "dependencies.macos-toolchain-not-macho"
+                )
+                which.assert_any_call("xcrun", path=os.defpath)
+                run.assert_called_once()
+                self.assertEqual(
+                    run.call_args.args[0],
+                    [str(xcrun), "--no-cache", "--find", "dyld_info"],
+                )
+                self.assertEqual(run.call_args.kwargs["env"], expected)
 
     def test_changed_command_environment_or_tool_set_refuses_before_observing(self):
         guard = self.guard()
