@@ -1,0 +1,312 @@
+{
+  "current_milestone": "1.5.5",
+  "events": [
+    {
+      "actor": {
+        "actor_id": "horde",
+        "actor_kind": "agent",
+        "display_name": null,
+        "schema": "literate-ai/task-actor@1",
+        "writer_identity": null
+      },
+      "checkpoint": null,
+      "claim_generation": 0,
+      "claim_token": null,
+      "event_id": "milestone-d0a6aa54162c4be5",
+      "event_kind": "milestone_configured",
+      "evidence_refs": [],
+      "generation": 0,
+      "identity": "sha256:132a7e9195a81cdffbc58a5565cb3010fe706870a8c28d9b6281d0f732d77e1e",
+      "milestone_id": "1.5.5",
+      "note": "configured current milestone: 1.5.5",
+      "occurred_at": "2026-12-26T17:23:14Z",
+      "predecessor_revision": null,
+      "predecessor_state": null,
+      "project_identity": "sha256:8d5bea08c110f5f5cda851280b8796308498f549068e8742ac33f46fc334600c",
+      "provider_order": null,
+      "schema": "literate-ai/task-event@1",
+      "source_reference": null,
+      "timestamp_source": "local-clock",
+      "work_id": null
+    },
+    {
+      "actor": {
+        "actor_id": "horde",
+        "actor_kind": "agent",
+        "display_name": null,
+        "schema": "literate-ai/task-actor@1",
+        "writer_identity": null
+      },
+      "checkpoint": null,
+      "claim_generation": 0,
+      "claim_token": null,
+      "event_id": "promote-0913f20186164867",
+      "event_kind": "task_promoted",
+      "evidence_refs": [],
+      "generation": 1,
+      "identity": "sha256:3fe7d0a0f3e9b3afc3b9b9e6ee1cbcd65b0991b356c8d7515b654e793724060e",
+      "milestone_id": "1.5.5",
+      "note": "promoted into milestone 1.5.5 as unclaimed",
+      "occurred_at": "2026-12-26T17:23:16Z",
+      "predecessor_revision": null,
+      "predecessor_state": "backlog",
+      "project_identity": "sha256:8d5bea08c110f5f5cda851280b8796308498f549068e8742ac33f46fc334600c",
+      "provider_order": null,
+      "schema": "literate-ai/task-event@1",
+      "source_reference": null,
+      "timestamp_source": "local-clock",
+      "work_id": "RETAINED-DARWIN-155"
+    },
+    {
+      "actor": {
+        "actor_id": "software_engineer",
+        "actor_kind": "agent",
+        "display_name": null,
+        "schema": "literate-ai/task-actor@1",
+        "writer_identity": null
+      },
+      "checkpoint": null,
+      "claim_generation": 0,
+      "claim_token": "claim-53dfc314e73937443786e2235b8aab39",
+      "event_id": "claim-attempt-b78abf4c0b064f6e",
+      "event_kind": "claim_attempted",
+      "evidence_refs": [],
+      "generation": 1,
+      "identity": "sha256:39f35cdfc5ed21a70a507a8c354abd98938ca551894e7722bf053d500d161c71",
+      "milestone_id": "1.5.5",
+      "note": "claim attempt awaiting read-back verification",
+      "occurred_at": "2026-12-26T17:23:17Z",
+      "predecessor_revision": null,
+      "predecessor_state": "unclaimed",
+      "project_identity": "sha256:8d5bea08c110f5f5cda851280b8796308498f549068e8742ac33f46fc334600c",
+      "provider_order": null,
+      "schema": "literate-ai/task-event@1",
+      "source_reference": null,
+      "timestamp_source": "local-clock",
+      "work_id": "RETAINED-DARWIN-155"
+    },
+    {
+      "actor": {
+        "actor_id": "software_engineer",
+        "actor_kind": "agent",
+        "display_name": null,
+        "schema": "literate-ai/task-actor@1",
+        "writer_identity": null
+      },
+      "checkpoint": {
+        "blockers": [],
+        "branch": null,
+        "checkpoint_id": "chk-26fc73c3ee8a",
+        "current_result": "claimed by software_engineer (gen=1, claim_gen=0)",
+        "external_task_binding": null,
+        "failed_checks": [],
+        "last_completed_action": "claim verified via read-back",
+        "meaningful_action": true,
+        "next_safe_action": "inspect retained checkpoint and begin task work",
+        "pending_approvals": [],
+        "private_checkpoint_ref": null,
+        "recorded_at": "2026-12-26T17:23:17Z",
+        "retained_artifacts": [],
+        "running_jobs": [],
+        "schema": "literate-ai/task-checkpoint@1",
+        "source_revision": null
+      },
+      "claim_generation": 0,
+      "claim_token": "claim-53dfc314e73937443786e2235b8aab39",
+      "event_id": "claim-win-1d2bd650b58840e2",
+      "event_kind": "claim_won",
+      "evidence_refs": [],
+      "generation": 1,
+      "identity": "sha256:d40cdff9db0f5370dd0b67f5b0dbeb182d8c4ece6b2f7cf78227cea2e5257441",
+      "milestone_id": "1.5.5",
+      "note": "claim verified via deterministic read-back",
+      "occurred_at": "2026-12-26T17:23:17Z",
+      "predecessor_revision": null,
+      "predecessor_state": "unclaimed",
+      "project_identity": "sha256:8d5bea08c110f5f5cda851280b8796308498f549068e8742ac33f46fc334600c",
+      "provider_order": null,
+      "schema": "literate-ai/task-event@1",
+      "source_reference": null,
+      "timestamp_source": "local-clock",
+      "work_id": "RETAINED-DARWIN-155"
+    },
+    {
+      "actor": {
+        "actor_id": "software_engineer",
+        "actor_kind": "agent",
+        "display_name": null,
+        "schema": "literate-ai/task-actor@1",
+        "writer_identity": null
+      },
+      "checkpoint": {
+        "blockers": [],
+        "branch": null,
+        "checkpoint_id": "chk-337d6cceed9b",
+        "current_result": "Scope PR #772 failed the documentation npm audit. Existing backport PR #767 already updates the affected transitive dependency.",
+        "external_task_binding": null,
+        "failed_checks": [],
+        "last_completed_action": "Inspected maintenance scope and early CI failure",
+        "meaningful_action": true,
+        "next_safe_action": "Verify both changes together on the maintenance base and run the release readiness checks.",
+        "pending_approvals": [],
+        "private_checkpoint_ref": null,
+        "recorded_at": "2026-12-26T17:23:35Z",
+        "retained_artifacts": [
+          "https://github.com/jordanhubbard/literate-ai/actions/runs/51980804879"
+        ],
+        "running_jobs": [],
+        "schema": "literate-ai/task-checkpoint@1",
+        "source_revision": null
+      },
+      "claim_generation": 0,
+      "claim_token": "claim-53dfc314e73937443786e2235b8aab39",
+      "event_id": "checkpoint-0f5621c71a574462",
+      "event_kind": "checkpoint_recorded",
+      "evidence_refs": [],
+      "generation": 1,
+      "identity": "sha256:e976a825c656b5772f82f017777f156ddfd59cb8c54aff36cd0124932e560a69",
+      "milestone_id": "1.5.5",
+      "note": "recorded meaningful progress checkpoint",
+      "occurred_at": "2026-12-26T17:23:35Z",
+      "predecessor_revision": null,
+      "predecessor_state": "in_progress",
+      "project_identity": "sha256:8d5bea08c110f5f5cda851280b8796308498f549068e8742ac33f46fc334600c",
+      "provider_order": null,
+      "schema": "literate-ai/task-event@1",
+      "source_reference": null,
+      "timestamp_source": "local-clock",
+      "work_id": "RETAINED-DARWIN-155"
+    },
+    {
+      "actor": {
+        "actor_id": "software_engineer",
+        "actor_kind": "agent",
+        "display_name": null,
+        "schema": "literate-ai/task-actor@1",
+        "writer_identity": null
+      },
+      "checkpoint": {
+        "blockers": [
+          "Release dry-run refuses 331 unresolved contributions. No aligned workers are configured."
+        ],
+        "branch": null,
+        "checkpoint_id": "chk-8742edab3e46",
+        "current_result": "95b41de898bc2c4bc192cf8443f9d14d7c9d57fa fixed the base documentation npm audit failure. The 1.5.5 roadmap goal is recognized and open.",
+        "external_task_binding": null,
+        "failed_checks": [],
+        "last_completed_action": "Combined the reviewed-scope commits locally on the 1.5.x base and reproduced the audit",
+        "meaningful_action": true,
+        "next_safe_action": "Finish focused validations and resume landing only after the backport receives review and passes Tier 3.",
+        "pending_approvals": [],
+        "private_checkpoint_ref": null,
+        "recorded_at": "2026-12-26T17:26:52Z",
+        "retained_artifacts": [
+          "https://github.com/jordanhubbard/literate-ai/actions/runs/51980804879"
+        ],
+        "running_jobs": [
+          {
+            "job_id": "51975514477",
+            "observed_at": null,
+            "observed_status": "pending",
+            "status_command": "github-actions"
+          }
+        ],
+        "schema": "literate-ai/task-checkpoint@1",
+        "source_revision": null
+      },
+      "claim_generation": 0,
+      "claim_token": "claim-53dfc314e73937443786e2235b8aab39",
+      "event_id": "checkpoint-f6b6835f89034f60",
+      "event_kind": "task_blocked",
+      "evidence_refs": [],
+      "generation": 1,
+      "identity": "sha256:b730a423e5705c3509e5fb5c02eeac2a62384a6635f5d048d9a9d02a20423f05",
+      "milestone_id": "1.5.5",
+      "note": "recorded blocker checkpoint (ownership retained)",
+      "occurred_at": "2026-12-26T17:26:52Z",
+      "predecessor_revision": null,
+      "predecessor_state": "in_progress",
+      "project_identity": "sha256:8d5bea08c110f5f5cda851280b8796308498f549068e8742ac33f46fc334600c",
+      "provider_order": null,
+      "schema": "literate-ai/task-event@1",
+      "source_reference": null,
+      "timestamp_source": "local-clock",
+      "work_id": "RETAINED-DARWIN-155"
+    },
+    {
+      "actor": {
+        "actor_id": "software_engineer",
+        "actor_kind": "agent",
+        "display_name": null,
+        "schema": "literate-ai/task-actor@1",
+        "writer_identity": null
+      },
+      "checkpoint": {
+        "blockers": [
+          "Release planning refused 331 unresolved contribution dispositions, the roadmap goal is open, and no remote workers are configured."
+        ],
+        "branch": null,
+        "checkpoint_id": "chk-0776c165b117",
+        "current_result": "95b41de898bc2c4bc192cf8443f9d14d7c9d57fa passed 16 retained-input tests and make documentation-check, including 33 harness tests and 183 diagrams. The docs audit fails on the untouched 1.5.x base and passes with the #767 lockfile.",
+        "external_task_binding": null,
+        "failed_checks": [],
+        "last_completed_action": "Validated the combined maintenance candidate and rechecked release admission",
+        "meaningful_action": true,
+        "next_safe_action": "After independent review and completion of Tier 3, land #767 and rerun #772 against the refreshed maintenance base. Resolve release contribution dispositions and run qualification and publication on the landed release revision.",
+        "pending_approvals": [],
+        "private_checkpoint_ref": null,
+        "recorded_at": "2026-12-26T17:27:55Z",
+        "retained_artifacts": [
+          "https://github.com/jordanhubbard/literate-ai/pull/772"
+        ],
+        "running_jobs": [
+          {
+            "job_id": "51975514477",
+            "observed_at": null,
+            "observed_status": "pending",
+            "status_command": "github-actions"
+          }
+        ],
+        "schema": "literate-ai/task-checkpoint@1",
+        "source_revision": null
+      },
+      "claim_generation": 0,
+      "claim_token": "claim-53dfc314e73937443786e2235b8aab39",
+      "event_id": "checkpoint-5e777d80454f425d",
+      "event_kind": "task_blocked",
+      "evidence_refs": [],
+      "generation": 1,
+      "identity": "sha256:bf49236b5552bd2efa097b08f0f789c7d77dd0c436764c77bfdb963d61eda11d",
+      "milestone_id": "1.5.5",
+      "note": "recorded blocker checkpoint (ownership retained)",
+      "occurred_at": "2026-12-26T17:27:55Z",
+      "predecessor_revision": null,
+      "predecessor_state": "in_progress",
+      "project_identity": "sha256:8d5bea08c110f5f5cda851280b8796308498f549068e8742ac33f46fc334600c",
+      "provider_order": null,
+      "schema": "literate-ai/task-event@1",
+      "source_reference": null,
+      "timestamp_source": "local-clock",
+      "work_id": "RETAINED-DARWIN-155"
+    }
+  ],
+  "identity": "sha256:bbf31fca2ba567d7669a97bf89b6896e1397f2f5fa9dfa7c0c58d9add09252af",
+  "imported_issues": [],
+  "milestone_history": [
+    {
+      "actor": {
+        "actor_id": "horde",
+        "actor_kind": "agent",
+        "display_name": null,
+        "schema": "literate-ai/task-actor@1",
+        "writer_identity": null
+      },
+      "configured_at": "2026-12-26T17:23:14Z",
+      "milestone_id": "1.5.5",
+      "prior_milestone": null,
+      "rollover_resolutions": {}
+    }
+  ],
+  "project_identity": "sha256:8d5bea08c110f5f5cda851280b8796308498f549068e8742ac33f46fc334600c",
+  "schema": "literate-ai/task-ledger@1"
+}
