@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.6.0 - 2026-12-27
+
+[README.md](https://github.com/jordanhubbard/literate-ai/blob/v1.6.0/README.md)
+
 - **Pi Coding Agent support (`#766`):** Add Pi Coding Agent (`pi`) for local generation and structured tasks, trying `pi` last in default discovery while excluding unlisted harnesses from explicit CLI priority lists, and document interactive `/login` guidance.
 - **Incremental retained-project manifest authoring (`#768`):** Add reviewed incremental retained-project authoring (`src/literate_ai/adapters/retained_project_authoring.py`) backed by Linux fs-verity measurements so narrow edits reuse immutable unchanged files without restreaming the full tree.
 - **Bound installed Darwin toolchain & Xcode selection (`#770`, `#771`):** Bind reviewed Darwin Xcode tools, effective SDK inputs, and sealed in-build Make bootstrap executables in retained command and lifecycle receipts (`src/literate_ai/contracts/retained_darwin_toolchain.py`, `src/literate_ai/adapters/retained_darwin_toolchain.py`), and align retained Darwin dependency inspection with the action Xcode selection.
