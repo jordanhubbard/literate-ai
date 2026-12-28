@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Eliminate POSIX `unittest` discovery blind spot (`TEST-EFFICACY-001`):** Convert all 7 pytest-only top-level function test modules (`tests/critical/test_node_sdk_composition.py`, `tests/smoke/test_skill_mixins.py`, `tests/e2e/test_cli_generate_sibling_reuse.py`, `tests/e2e/test_node_sdk_composition_e2e.py`, `tests/smoke/test_html_site.py`, `tests/smoke/test_documentation_changed_files.py`, `tests/smoke/test_node_sdk_composition_contracts.py`) to `unittest.TestCase` so `make python-check` discovers and executes them on POSIX as well as Windows, and add an AST structural enforcer (`tests/critical/test_unittest_discovery_hygiene.py`) that rejects top-level `test_*` functions or modules without a `unittest.TestCase` subclass / `load_tests` hook.
+
 ## 1.6.0 - 2026-12-27
 
 [README.md](https://github.com/jordanhubbard/literate-ai/blob/v1.6.0/README.md)
