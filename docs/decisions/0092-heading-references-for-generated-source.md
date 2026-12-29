@@ -15,8 +15,8 @@ ADR 0006 requires maintainer acceptance and planning before implementation.
 
 ## 1. Decision (proposed)
 
-Adopt LLP's `@ref` comment as the way source code points at a specification
-section. A reference names a heading rather than a line:
+Use LLP-style `@ref` comments to point source code at specification headings.
+Literate AI defines which headings resolve under its own Markdown rules (§3.2).
 
 ```python
 # @ref components/money-calculation/component.md#requirement-exact-integer-discount-calculation [implements] — Half-up in integers
@@ -24,8 +24,8 @@ def calculate_discount(subtotal_cents: int, discount_basis_points: int) -> int:
     ...
 ```
 
-Literate AI adopts the grammar, not the LLP document system: no `llp/`
-directory, numbering, statuses or overlays are required.
+The convention works without an `llp/` directory, LLP numbering, statuses or
+overlays.
 
 `@ref` supersedes `litai:spec`. No `litai:ref` marker is introduced, and the
 default policy is `check`.
@@ -80,7 +80,7 @@ that case.
 @ref <target>[#anchor] [relation] — optional gloss
 ```
 
-This is LLP's grammar. The profile below narrows it.
+This is the proposed Literate AI profile of LLP's reference syntax.
 
 ### 3.1 Targets
 
@@ -100,13 +100,18 @@ This is LLP's grammar. The profile below narrows it.
 
 ### 3.2 Anchors
 
-- Anchors are GitHub-style heading slugs, computed by the existing
-  `documentation.markdown_anchors`. YAML front matter MUST be removed first,
-  so a YAML comment cannot become an anchor.
-- A referenced heading MUST be unique within its document. `markdown_anchors`
-  accepts suffixes such as `#scenario-rounding-1`; LLP's `ref-check` does not.
-  Suffixes also move when a duplicate is inserted.
-- LLP's numbered form (`#3.1`) SHOULD NOT be used.
+- Anchors MUST name headings by the GitHub-style slugs computed by
+  `documentation.markdown_anchors`. Strip YAML front matter before finding
+  headings so a YAML comment cannot become a target. The helper also returns
+  explicit HTML anchors, which are outside the proposed heading reference
+  contract.
+- The base slug MUST identify a single heading in the document. Duplicate
+  headings and collisions between different heading texts are ambiguous.
+  Generated suffixes such as `#scenario-rounding-1` are outside the contract
+  because inserting a duplicate can change which heading a suffix identifies.
+- Use the full heading slug for numbered headings. LLP's numeric section
+  lookup, such as resolving `#3.1` to `### 3.1 Batching`, is outside this
+  profile.
 
 ### 3.3 Relations
 
@@ -222,28 +227,35 @@ kept out of source comments.
 
 ## 8. Interoperability with `ref-check`
 
-Path-form references pass LLP's `ref-check` when it runs at a root containing
-both specifications and source. Tested limits at LLP commit `651badc`:
+The `@ref path#anchor` spelling is shared. An individual reference can pass
+both checks when LLP scans the source file, the path resolves from both roots,
+and the heading produces a slug that both tools recognize. At LLP commit
+`651badc`, `ref-check` extracts ATX headings that start at column one and
+lowercases the raw heading text. Literate AI also recognizes Setext and
+indented ATX headings, extracts inline link labels, decodes HTML entities,
+and uses Unicode case folding. Even a unique ATX heading can therefore
+produce a different slug.
 
-| Case | `ref-check` result |
+| Case | `ref-check` result at `651badc` |
 | --- | --- |
-| Generated tree checked alone with `--root` | Every spec path reported missing |
-| Duplicate-heading suffix (`-1`) | Broken anchor |
+| `### Requirement: Exact integer discount calculation` with `#requirement-exact-integer-discount-calculation` | Resolves |
+| `### [API](api.md) usage` with Literate AI's `#api-usage` | Broken anchor. LLP derives `#apiapimd-usage` |
+| Setext heading `Overview` followed by `--------` with `#overview` | Broken anchor |
+| `### Maße` with Literate AI's `#masse` | Broken anchor. LLP derives `#maße` |
+| Generated tree checked alone with `--root`, with specifications elsewhere | Spec paths reported missing |
+| Suffix added solely to distinguish duplicate headings (`-1`) | Broken anchor. LLP derives no duplicate suffixes |
 | Doxygen `@ref MyClass` | Broken path |
 | Source under a directory named `build` or `dist` | Silently skipped |
 | Unknown relation | Accepted |
 
-So `litai` implements its own check. `ref-check` is an optional extra, not the
-gate, and `litai` does not vendor it.
+The proposed Literate AI checker governs admission. Projects can run the
+upstream `ref-check` separately on trees with shared references.
 
 ### 8.1 What is portable
 
-Path-form references are portable; specifications are not converted into a
-shared format.
-
 | Artifact | `litai` | LLP `ref-check` |
 | --- | --- | --- |
-| `@ref path#anchor` in source | Checked, may count toward coverage | Checked, within the limits above |
+| `@ref path#anchor` in source | Checked, may count toward coverage | Checked in scanned files using LLP's root and heading rules |
 | `@ref LLP NNNN#anchor` in source | Informational, not counted | Checked |
 | `component.md` | A Component specification | Only a markdown target for anchors |
 | `llp/` document | Only a markdown target for anchors | A corpus document with metadata and status |
@@ -304,7 +316,10 @@ described in `CONTRIBUTING.md`.
 - A Doxygen `@ref` produces no finding.
 - With `--ref-policy off`, generation identities are unchanged.
 - With no flag, the policy is `check`.
-- Path references emitted for `money-calculation` pass both checkers.
+- The `money-calculation` reference in §1 resolves in both checkers when
+  checked from a shared root with the source file in a scanned directory.
+  Literate AI resolves headings under §3.2 even when the pinned LLP checker
+  rejects the corresponding slug (§8).
 
 ### 10.1 Success metric
 
