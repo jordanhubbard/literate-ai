@@ -139,6 +139,7 @@ def _bind_renderer_guard():
             "_stage",
             "_command_cost",
             "_wrapper_recipe",
+            "_replace_make_driver",
             "_make_path_value",
         )
     )
@@ -456,14 +457,18 @@ def project_recorded_legacy_wrapper_authority(
             inventory, baseline, _workflow_template=workflow
         ).items()
     }
-    # Both canonical formats use lexical rendering only. Actual retained cwd/native
+    # Canonical formats use lexical rendering only. Actual retained cwd/native
     # namespace validation remains mandatory at the original source owner.
-    for include_documentation_targets in (True, False):
+    for (
+        include_documentation_targets,
+        resolve_make_driver,
+    ) in renderer.HARNESS_WRAPPER_RENDER_FORMATS:
         rendered["litai.harness.mk"] = _MAKE(
             inventory,
             legacy_directory=implementation_directory,
             legacy_root=None,
             _include_documentation_targets=include_documentation_targets,
+            _resolve_make_driver=resolve_make_driver,
         ).encode("utf-8")
         if rendered["litai.harness.mk"] == wrapper:
             break

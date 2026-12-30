@@ -275,9 +275,10 @@ class RetainedCommandRenewalE2ETests(unittest.TestCase):
         wrapper_text = (self.root / "litai" / "litai.harness.mk").read_text(
             encoding="utf-8"
         )
-        self.assertIn("make -f Makefile build-all", wrapper_text)
-        self.assertIn("make -f Makefile test", wrapper_text)
-        self.assertIn("make -f Makefile run", wrapper_text)
+        self.assertIn("$(LITAI_RETAINED_MAKE)", wrapper_text)
+        self.assertIn(" -f Makefile build-all", wrapper_text)
+        self.assertIn(" -f Makefile test", wrapper_text)
+        self.assertIn(" -f Makefile run", wrapper_text)
 
         # Verify the renewed build and run targets actually compile & run the executable
         # in a disposable copy without touching authored source or invoking setup.

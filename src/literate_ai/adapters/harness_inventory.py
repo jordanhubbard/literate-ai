@@ -30,7 +30,7 @@ from literate_ai.adapters._processes import (
     terminate_process_tree,
 )
 from literate_ai.adapters.builders.make import discover_make_toolchain
-from literate_ai.adapters.builders.python import BuildError
+from literate_ai.adapters.builders.python import BuildError, executable_file_digest
 from literate_ai.adapters.harness_test_discovery import (
     capture_repo_test_result_files,
     discover_retained_test_command,
@@ -62,6 +62,8 @@ HARNESS_BASELINE_SCHEMA = "literate-ai/legacy-harness-baseline@2"
 HARNESS_PARITY_SCHEMA = "literate-ai/legacy-wrapper-parity@2"
 RETAINED_HARNESS_RUN_SCHEMA = "literate-ai/retained-harness-run@1"
 HARNESS_WRAPPER_FILENAME = "litai.harness.mk"
+# (Include documentation targets, resolve bare Make through the wrapper.)
+HARNESS_WRAPPER_RENDER_FORMATS = ((True, True), (True, False), (False, False))
 MAX_HARNESS_OUTPUT_BYTES = 1024 * 1024
 MAX_HARNESS_DIAGNOSTIC_BYTES = 256 * 1024
 HARNESS_COMMAND_TIMEOUT_SECONDS = 1800
@@ -93,6 +95,7 @@ _STORAGE_FAILURE_PATTERN = re.compile(
 )
 
 _MAKEFILES = ("Makefile", "GNUMakefile", "GNUmakefile", "makefile")
+_MAKE_EXECUTABLES = ("make", "gmake", "bmake", "mingw32-make")
 _REPO_DRIVERS = ("repo.sh", "repo.bat")
 _REPO_BUILD_WRAPPERS = {"nt": "build.bat", "posix": "build.sh"}
 _SKIP_DIR_NAMES = frozenset(
@@ -602,23 +605,42 @@ def _python_module_from_command(command: str) -> str | None:
     return None
 
 
-def _stage_driver_available(command: str) -> bool:
-    """Return True when the recorded command's driver is importable or on PATH."""
+def _stage_driver(command: str, *, path: str | None) -> str | None:
+    """Resolve the first executable while leaving the recorded command intact."""
 
+    words = command.split(None, 1)
+    if not words:
+        return None
+    executable = words[0]
+    if executable in _MAKE_EXECUTABLES:
+        candidates = _MAKE_EXECUTABLES if executable == "make" else (executable,)
+        for candidate in candidates:
+            if found := shutil.which(candidate, path=path):
+                return found
+        return None
     module = _python_module_from_command(command)
     if module is not None:
         if module == "unittest":
-            return True
+            return executable
         try:
-            return importlib.util.find_spec(module) is not None
+            return executable if importlib.util.find_spec(module) is not None else None
         except (ModuleNotFoundError, ValueError):
-            return False
-    first = command.strip().split(None, 1)[0] if command.strip() else ""
-    if not first:
-        return False
-    if first.startswith("./") or first.startswith(".\\"):
-        return True
-    return shutil.which(first) is not None
+            return None
+    if executable.startswith(("./", ".\\")):
+        return executable
+    return shutil.which(executable, path=path)
+
+
+def _make_driver_evidence(executable: str) -> dict[str, str]:
+    path = Path(executable)
+    return {
+        "make_executor": path.name,
+        "make_executor_identity": executable_file_digest(path),
+    }
+
+
+def _replace_make_driver(command: str, replacement: str) -> str:
+    return re.sub(r"^\s*\S+", lambda _: replacement, command, count=1)
 
 
 _EXECUTABLE_BASELINE_PHASES = frozenset({"build", "test", "package", "ci"})
@@ -853,7 +875,7 @@ def validate_explicit_build_command(command: str, *, legacy_root: Path) -> str:
         )
     _require_not_environment_bound(normalized, legacy_root)
     executable = Path(tokens[0]).name
-    if executable in {"make", "gmake", "mingw32-make"}:
+    if executable in _MAKE_EXECUTABLES:
         selected_file, goals = _make_invocation_details(normalized)
         makefile_name = selected_file or next(
             (name for name in _MAKEFILES if (legacy_root / name).is_file()), None
@@ -931,7 +953,7 @@ def _explicit_build_evidence(
 ) -> str:
     tokens = shlex.split(command)
     executable = Path(tokens[0]).name if tokens else ""
-    if executable in {"make", "gmake", "mingw32-make"}:
+    if executable in _MAKE_EXECUTABLES:
         selected_file, _ = _make_invocation_details(command)
         if selected_file and (legacy_root / selected_file).is_file():
             return selected_file
@@ -1028,7 +1050,7 @@ def _require_not_environment_bound(command: str, legacy_root: Path) -> None:
     bound = command_is_environment_bound(command)
     if not bound:
         first = command.strip().split(None, 1)[0] if command.strip() else ""
-        if first in {"make", "gmake", "mingw32-make"}:
+        if first in _MAKE_EXECUTABLES:
             goal = _make_goal(command)
             bound = any(
                 makefile_recipe_is_environment_bound(legacy_root / name, goal=goal)
@@ -1086,7 +1108,7 @@ def stages_covered_by_root(inventory: dict[str, object]) -> frozenset[str]:
 
 
 def _partition_execution_stages(
-    inventory: dict[str, object], *, run_baseline: bool
+    inventory: dict[str, object], *, run_baseline: bool, path: str | None = None
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """Split executable stages into run vs recorded-skip lists."""
 
@@ -1104,9 +1126,12 @@ def _partition_execution_stages(
         if cost == "host-heavy" and not run_baseline:
             omitted.append({**stage, "reason": "host-heavy"})
             continue
-        if not _stage_driver_available(stage["command"]):
+        driver = _stage_driver(stage["command"], path=path)
+        if driver is None:
             omitted.append({**stage, "reason": "driver-unavailable"})
             continue
+        if stage["command"].split(None, 1)[0] in _MAKE_EXECUTABLES:
+            stage = {**stage, "make_driver": os.path.abspath(driver)}
         to_run.append(stage)
     return to_run, omitted
 
@@ -1617,6 +1642,19 @@ def _run_harness_command(
         environment.pop(key, None)
     if environment_overrides:
         environment.update(environment_overrides)
+    invocation = command if command_arguments is None else command_arguments
+    make_evidence: dict[str, str] = {}
+    if isinstance(make_driver := entry.get("make_driver"), str):
+        try:
+            make_evidence = _make_driver_evidence(make_driver)
+        except BuildError as exc:
+            raise HarnessBaselineError(
+                "project.convert_command_unavailable",
+                f"legacy {phase} Make executor could not be read",
+                {"schema": HARNESS_BASELINE_SCHEMA, "state": "failed", "phases": []},
+            ) from exc
+        quoted = f'"{make_driver}"' if os.name == "nt" else shlex.quote(make_driver)
+        invocation = _replace_make_driver(command, quoted)
     repo_test_results_before = (
         capture_repo_test_result_files(observed_root)
         if phase.split(".", 1)[0] == "test"
@@ -1627,9 +1665,8 @@ def _run_harness_command(
         tempfile.TemporaryFile() as stdout_file,
         tempfile.TemporaryFile() as stderr_file,
     ):
-        invocation = command if command_arguments is None else command_arguments
         trace_subprocess(
-            (command,) if command_arguments is None else command_arguments,
+            (invocation,) if isinstance(invocation, str) else invocation,
             cwd=working_directory,
             environment=environment,
         )
@@ -1744,6 +1781,7 @@ def _run_harness_command(
             0, int((datetime.now(UTC) - started).total_seconds() * 1000)
         ),
         "test_collection": test_collection,
+        **make_evidence,
         **tree_observation,
     }
     trace_subprocess(
@@ -1787,7 +1825,11 @@ def execute_harness_baseline(
             continue
         _require_recorded_stage(stage)
     ci_info = classify_ci(findings, commands)
-    to_run, omitted = _partition_execution_stages(inventory, run_baseline=run_baseline)
+    to_run, omitted = _partition_execution_stages(
+        inventory,
+        run_baseline=run_baseline,
+        path=(environment_overrides or {}).get("PATH"),
+    )
     omitted_records = [
         {
             "id": stage["id"],
@@ -1975,7 +2017,9 @@ def _execute_strict_harness(
                 "phases": [],
             },
         )
-    runnable = tuple(stages_requiring_execution(inventory, run_baseline=True))
+    runnable, _ = _partition_execution_stages(
+        inventory, run_baseline=True, path=(environment_overrides or {}).get("PATH")
+    )
     runnable_ids = {stage["id"] for stage in runnable}
     unavailable = tuple(
         stage["id"] for stage in admitted if stage["id"] not in runnable_ids
@@ -2219,12 +2263,45 @@ def execute_harness_wrapper_parity(
                         report,
                     )
                 require_wrapper_make()
+                retained_make = {}
+                make_override: tuple[str, ...] = ()
+                executor = baseline_phase.get("make_executor")
+                if isinstance(executor, str):
+                    found = (
+                        shutil.which(executor)
+                        if Path(executor).name == executor
+                        and Path(executor).stem.casefold() in _MAKE_EXECUTABLES
+                        else None
+                    )
+                    try:
+                        if found is not None:
+                            retained_make = _make_driver_evidence(found)
+                    except BuildError:
+                        pass
+                    if (
+                        found is None
+                        or not retained_make
+                        or any(
+                            baseline_phase.get(key) != value
+                            for key, value in retained_make.items()
+                        )
+                    ):
+                        report["state"] = "failed"
+                        raise HarnessBaselineError(
+                            "project.convert_make_executor_changed",
+                            f"legacy {phase} Make executor changed after baseline",
+                            report,
+                        )
+                    make_override = (
+                        f"LITAI_RETAINED_MAKE={_make_path_value(os.path.abspath(found))}",
+                    )
                 wrapper_argv = (
                     *wrapper_make.command,
                     "-f",
                     wrapper.as_posix(),
                     phase,
                     f"LITAI_LEGACY={_make_path_value(parity_root.as_posix())}",
+                    *make_override,
                 )
                 wrapper_entry = {
                     "command": (
@@ -2256,6 +2333,7 @@ def execute_harness_wrapper_parity(
                 parity_phases.append(
                     {
                         **observed,
+                        **retained_make,
                         "baseline_tree": baseline_phase.get("tree"),
                         "baseline_source_tree": baseline_phase.get("source_tree"),
                         # Build trees can embed temporary absolute paths, timestamps,
@@ -2519,11 +2597,11 @@ def render_harness_wrapper(
     legacy_directory: str,
     legacy_root: Path | None = None,
     _include_documentation_targets: bool = True,
+    _resolve_make_driver: bool = True,
 ) -> str:
     """Render the top-level literate-ai wrapper Makefile from inventory evidence.
 
-    The private flag reproduces canonical pre-documentation bytes for verification
-    only. New wrappers use the default format with documentation and fast targets.
+    The private flags reproduce earlier canonical bytes for verification.
     """
 
     commands: dict[str, object] = inventory.get("commands", {})  # type: ignore[arg-type]
@@ -2564,7 +2642,13 @@ def render_harness_wrapper(
             entry = stages_by_id.get(target)
         lines.append(f"{target}:")
         if isinstance(entry, dict) and entry.get("command"):
-            lines.append(_wrapper_recipe(entry, legacy_root=legacy_root))
+            lines.append(
+                _wrapper_recipe(
+                    entry,
+                    legacy_root=legacy_root,
+                    resolve_make_driver=_resolve_make_driver,
+                )
+            )
         else:
             lines.append(
                 f"\t$(error no {target} command was detected during conversion; "
@@ -2574,7 +2658,11 @@ def render_harness_wrapper(
     extra = [stage for stage in stages if stage["id"] not in emitted]
     for stage in extra:
         lines.append(f"{stage['id']}:")
-        lines.append(_wrapper_recipe(stage, legacy_root=legacy_root))
+        lines.append(
+            _wrapper_recipe(
+                stage, legacy_root=legacy_root, resolve_make_driver=_resolve_make_driver
+            )
+        )
         emitted.append(stage["id"])
     if _include_documentation_targets:
         for standard_target, standard_recipe in (
@@ -2600,9 +2688,18 @@ def _make_path_value(value: str) -> str:
 
 
 def _wrapper_recipe(
-    entry: dict[str, object], *, legacy_root: Path | None = None
+    entry: dict[str, object],
+    *,
+    legacy_root: Path | None,
+    resolve_make_driver: bool,
 ) -> str:
     command = str(entry["command"])
+    if resolve_make_driver and command.split(None, 1)[:1] == ["make"]:
+        selected = "$(or $(LITAI_RETAINED_MAKE),$(MAKE_COMMAND))"
+        quoted = (
+            f'"{selected}"' if os.name == "nt" else f"""'$(subst ','"'"',{selected})'"""
+        )
+        command = _replace_make_driver(command, quoted)
     relative = _legacy_relative_cwd(entry.get("cwd"), legacy_root=legacy_root)
     if relative is None:
         return (

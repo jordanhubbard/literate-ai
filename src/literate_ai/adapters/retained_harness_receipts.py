@@ -633,6 +633,7 @@ def run_retained_harness_receipt(
             getattr(exc, "code", "retained_receipt.execution_failed"),
             getattr(exc, "message", str(exc)),
         )
+    _require_baseline_make_executors(documents["baseline"]["value"], phases)
     tests = _strict_test_total(
         phases,
         project_revision=project_revision,
@@ -960,10 +961,29 @@ def _require_qualified_parity(documents: dict[str, dict[str, Any]]) -> None:
     parity = documents["parity"]["value"]
     lift_shift = documents["lift_shift"]["value"]
     if not isinstance(baseline, dict) or baseline.get("state") != "passed":
-        _error(
-            "retained_receipt.baseline_unqualified",
-            "retained harness direct baseline has not passed",
-        )
+        message = "retained harness direct baseline has not passed"
+        omitted = baseline.get("omitted") if isinstance(baseline, dict) else None
+        if isinstance(omitted, list):
+            stages = [
+                f"{stage['id']} ({stage['reason']})"
+                for stage in omitted
+                if isinstance(stage, dict)
+                and isinstance(stage.get("id"), str)
+                and isinstance(stage.get("reason"), str)
+            ]
+            if stages:
+                message += ". The baseline omitted " + ", ".join(stages)
+            if any(
+                isinstance(stage, dict)
+                and stage.get("reason") == "driver-unavailable"
+                and isinstance(stage.get("command"), str)
+                and stage["command"].split(None, 1)[:1] == ["make"]
+                for stage in omitted
+            ):
+                message += (
+                    ". Install gmake or put make on PATH, then rerun qualification."
+                )
+        _error("retained_receipt.baseline_unqualified", message)
     if (
         not isinstance(parity, dict)
         or parity.get("schema") != HARNESS_PARITY_SCHEMA
@@ -977,6 +997,43 @@ def _require_qualified_parity(documents: dict[str, dict[str, Any]]) -> None:
         _error(
             "retained_receipt.lift_shift_unqualified",
             "retained implementation lift-and-shift has not passed",
+        )
+
+
+def _require_baseline_make_executors(
+    baseline: dict[str, Any], phases: list[dict[str, object]]
+) -> None:
+    baseline_phases = baseline.get("phases")
+    if not isinstance(baseline_phases, list):
+        return
+    observed = {phase["phase"]: phase for phase in phases}
+    for phase in baseline_phases:
+        if (
+            not isinstance(phase, dict)
+            or not isinstance(phase.get("phase"), str)
+            or "make_executor" not in phase
+        ):
+            continue
+        phase_name = phase["phase"]
+        executor = phase["make_executor"]
+        current = observed.get(phase_name, {})
+        current_executor = current.get("make_executor")
+        baseline_identity = phase.get("make_executor_identity")
+        if (
+            isinstance(executor, str)
+            and isinstance(current_executor, str)
+            and current_executor.casefold().removesuffix(".exe")
+            == executor.casefold().removesuffix(".exe")
+        ) or (
+            baseline_identity is not None
+            and current.get("make_executor_identity") == baseline_identity
+        ):
+            continue
+        _error(
+            "retained_receipt.make_executor_changed",
+            f"retained {phase_name} used {current_executor!r}. "
+            f"The direct baseline used {executor!r}. "
+            "Restore the baseline executor or readmit the retained harness.",
         )
 
 

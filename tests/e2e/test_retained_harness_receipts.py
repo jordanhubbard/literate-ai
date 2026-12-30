@@ -129,6 +129,128 @@ class RetainedHarnessReceiptTests(unittest.TestCase):
             convert=True,
         )
 
+    @unittest.skipUnless(os.name == "posix", "exercises the FreeBSD Make lookup")
+    def test_make_alias_runs_conversion_and_retained_receipt(self):
+        gmake = shutil.which("gmake") or shutil.which("make")
+        self.assertIsNotNone(gmake)
+        which = shutil.which
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "converted"
+            _legacy_project(project)
+            bin_dir = root / "host tools"
+            bin_dir.mkdir()
+            alias = bin_dir / "gmake"
+            alias.symlink_to(gmake)
+            bare_make = bin_dir / "make"
+            bare_make.write_text("#!/bin/sh\nexit 99\n")
+            bare_make.chmod(0o755)
+            replacement = bin_dir / "bmake"
+            replacement.write_text(f'#!/bin/sh\nexec "{gmake}" "$@"\n')
+            replacement.chmod(0o755)
+
+            def lookup(executable, *args, **kwargs):
+                if executable in {"make", "gmake", "bmake", "mingw32-make"}:
+                    return str(alias) if executable == alias.name else None
+                return which(executable, *args, **kwargs)
+
+            candidate = root / "candidate.json"
+
+            def run_retained(output):
+                return _invoke(
+                    "project",
+                    "test-receipt",
+                    "run-retained",
+                    str(output),
+                    "--project",
+                    str(project),
+                )
+
+            # A bare shell invocation must fail even if the Linux host has make.
+            path = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+            with (
+                mock.patch.dict(os.environ, {"PATH": path}),
+                mock.patch("shutil.which", side_effect=lookup),
+            ):
+                initialized = _adapter().initialize(
+                    project,
+                    flavor_selectors=_selectors(project),
+                    source_intelligence_provider="none",
+                    convert=True,
+                )
+                self.assertEqual(initialized["harness_parity"]["state"], "passed")
+                baseline = json.loads(
+                    (
+                        project / "litai/.literate/legacy-harness-baseline.json"
+                    ).read_bytes()
+                )
+                self.assertEqual(baseline["state"], "passed")
+                self.assertEqual(
+                    [
+                        (phase["command"], phase["make_executor"])
+                        for phase in baseline["phases"]
+                    ],
+                    [
+                        ("make -f Makefile", "gmake"),
+                        ("make -f Makefile test", "gmake"),
+                        ("make -f Makefile package", "gmake"),
+                    ],
+                )
+                self.assertTrue(
+                    baseline["phases"][0]["make_executor_identity"].startswith(
+                        "sha256:"
+                    )
+                )
+                status, receipt = run_retained(candidate)
+                self.assertEqual(status, 0, receipt)
+                self.assertTrue(candidate.exists())
+
+                alias = replacement
+                changed_candidate = root / "changed-candidate.json"
+                status, refused = run_retained(changed_candidate)
+                self.assertEqual(status, 2, refused)
+                self.assertEqual(
+                    refused["error"]["code"], "retained_receipt.make_executor_changed"
+                )
+                self.assertFalse(changed_candidate.exists())
+
+    def test_skipped_baseline_diagnostic_names_unavailable_make_stages(self):
+        which = shutil.which
+
+        def lookup(executable, *args, **kwargs):
+            if executable in {"make", "gmake", "bmake", "mingw32-make"}:
+                return None
+            return which(executable, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "converted"
+            _legacy_project(project)
+            with mock.patch("shutil.which", side_effect=lookup):
+                _adapter().initialize(
+                    project,
+                    flavor_selectors=_selectors(project),
+                    source_intelligence_provider="none",
+                    convert=True,
+                )
+            candidate = root / "candidate.json"
+            status, refused = _invoke(
+                "project",
+                "test-receipt",
+                "run-retained",
+                str(candidate),
+                "--project",
+                str(project),
+            )
+            self.assertEqual(status, 2, refused)
+            self.assertEqual(
+                refused["error"]["code"], "retained_receipt.baseline_unqualified"
+            )
+            self.assertIn("build (driver-unavailable)", refused["error"]["message"])
+            self.assertIn("test (driver-unavailable)", refused["error"]["message"])
+            self.assertIn("Install gmake", refused["error"]["message"])
+            self.assertFalse(candidate.exists())
+
     def _registered_cache(self, project: Path) -> Path:
         child = project / "litai/.literate/native-projects/library"
         ProjectConfigurationStore(child).create(_definition(project_id="library"))

@@ -14,6 +14,7 @@ from .harness_inventory import (
     HARNESS_COMMAND_TIMEOUT_SECONDS,
     HARNESS_DIAGNOSTIC_CHARS,
     HARNESS_WRAPPER_FILENAME,
+    HARNESS_WRAPPER_RENDER_FORMATS,
     execute_harness_wrapper_parity,
     execute_strict_harness_baseline,
     render_harness_wrapper,
@@ -89,9 +90,10 @@ def capture_selected_harness_evidence(
         == render_harness_wrapper(
             inventory,
             legacy_directory=source.layout.implementation_directory,
-            _include_documentation_targets=include_documentation_targets,
+            _include_documentation_targets=include_docs,
+            _resolve_make_driver=resolve_make,
         ).encode("utf-8")
-        for include_documentation_targets in (True, False)
+        for include_docs, resolve_make in HARNESS_WRAPPER_RENDER_FORMATS
     ):
         raise ValueError("Selected harness wrapper differs from its recorded inventory")
     source.require_current()

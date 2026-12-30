@@ -234,7 +234,8 @@ class ConvertHarnessSliceTests(unittest.TestCase):
             )
             implementation_dir = result["lift_shift"]["implementation_directory"]
             self.assertIn(f"LITAI_LEGACY := {implementation_dir}", wrapper)
-            self.assertIn("make -f Makefile", wrapper)
+            self.assertIn("$(LITAI_RETAINED_MAKE)", wrapper)
+            self.assertIn(" -f Makefile", wrapper)
             self.assertTrue(result["lift_shift"]["quarantine_removed"])
             self.assertFalse((target / "_legacy").exists())
             self.assertTrue((target / result["lift_shift"]["adr"]).is_file())

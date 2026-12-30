@@ -5857,3 +5857,4 @@ but is not a universally hardened operating-system sandbox.
 - [2026-12-29T17:44:19Z] Preserve parent build preferences during specification promotion from converted projects. (task:01a2c2c5, by:Software Engineer/software_engineer)
 - [2026-12-29T17:59:27Z] Reconcile converted wrapper Flavor resolution and regression coverage with the integration branch. (task:01a2c2c5, by:Software Engineer/software_engineer)
 - [2026-12-30T01:57:23Z] Reconcile converted wrapper Flavor resolution with main and refresh the independently reviewed lifecycle-driver pin. (task:01a2c2c5, by:Software Engineer/software_engineer)
+- [2026-12-30T18:56:42Z] Resolve retained Make executors across conversion and receipt replay and explain unavailable baseline stages. (task:01a2c849, by:Software Engineer/software_engineer)
