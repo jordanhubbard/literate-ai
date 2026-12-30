@@ -5814,3 +5814,5 @@ but is not a universally hardened operating-system sandbox.
 - [2026-12-26T17:11:23Z] Record the v1.5.5 maintenance goal for the Darwin retained-root repair (task:01a2b352, by:Software Engineer/software_engineer)
 - [2026-12-26T18:43:44Z] Apply the audited documentation lock to the 1.5.5 maintenance scope (task:01a2b352, by:Software Engineer/software_engineer)
 - [2026-12-27T02:43:33Z] Record the qualified Darwin retained-root backport landing on release/1.5.x (task:01a2b352, by:Software Engineer/software_engineer)
+
+- [2026-12-30T01:54:37Z] Retry transient Windows release-manifest replacement failures during concurrent qualification. (task:01a2b352, by:Software Engineer/software_engineer)
