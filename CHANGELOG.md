@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Pi coding agent realization for the FreeBSD tuple:** Declare `pi` in the `os-base` coding-agent group (`flavors/os-base/toolchain.cdx.json` and its `project_template` copy) and realize it as the native `pkg` package `pi-coding-agent` on both FreeBSD tuples, so `CODING_CLI=pi` is selectable and automatic selection finds an installed Pi agent instead of resolving to an absent Codex. The FreeBSD tuple lock now records `{"codex", "pi"}`, while the ambient-provider and capability-closure refusals still fire for a tuple that realizes no coding agent (`tests/critical/test_freebsd_host_install.py`); `docs/user/installation.md` and `docs/architecture/pstack-comparison-assessment.md` now state the declared alternatives accurately.
 - Backport the Darwin retained-root device re-observation and its regression tests ([#764](https://github.com/jordanhubbard/literate-ai/issues/764)).
 
 ## 1.5.4 - 2026-12-20

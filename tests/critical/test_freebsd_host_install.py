@@ -51,7 +51,7 @@ class FreeBSDHostInstallTests(unittest.TestCase):
                 for p in self.sbom.packages
                 if p.capability in {a.capability for a in self.sbom.base.coding_agents}
             },
-            {"codex"},
+            {"codex", "pi"},
         )
 
     def test_missing_agent_or_non_alternative_capability_refuses(self):
@@ -61,19 +61,31 @@ class FreeBSDHostInstallTests(unittest.TestCase):
                 *host_install._load_flavor_toolchains(self.root / "flavors").values(),
             )
         )
-        for missing in ("codex", "git", "gmake"):
+        cases = (
+            # A tuple that realizes no coding agent must still refuse; realizing pi
+            # alongside codex is what makes either one an alternative for the rest.
+            ("coding-agent alternative", {"FreeBSD codex", "FreeBSD pi-coding-agent"}),
+            ("git", {"FreeBSD git"}),
+            ("gmake", {"FreeBSD gmake"}),
+        )
+        for label, names in cases:
             document = json.loads(self.path.read_bytes())
-            removed = next(
-                c for c in document["components"] if c["name"] == "FreeBSD " + missing
-            )
-            document["components"].remove(removed)
+            removed = [c for c in document["components"] if c["name"] in names]
+            self.assertTrue(removed)
+            for entry in removed:
+                document["components"].remove(entry)
             # Keep a valid exact graph so failure proves capability coverage.
+            gone = {entry["bom-ref"] for entry in removed}
             document["dependencies"] = [
-                d for d in document["dependencies"] if d["ref"] != removed["bom-ref"]
+                d for d in document["dependencies"] if d["ref"] not in gone
             ]
-            document["dependencies"][0]["dependsOn"].remove(removed["bom-ref"])
+            document["dependencies"][0]["dependsOn"] = [
+                ref
+                for ref in document["dependencies"][0]["dependsOn"]
+                if ref not in gone
+            ]
             with (
-                self.subTest(missing=missing),
+                self.subTest(missing=label),
                 self.assertRaisesRegex(HostInstallRequirementError, "does not close"),
             ):
                 parse_host_install_sbom(document, base=self.sbom.base, catalog=catalog)
@@ -162,7 +174,14 @@ class FreeBSDHostInstallTests(unittest.TestCase):
         )
         self.assertEqual(selected, "codex")
         self.assertTrue(visited)
-        self.assertTrue(all(command.startswith("codex") for command in visited))
+        # Only agents this tuple realizes are probed; the ambient-only ones are
+        # never dispatched.
+        probed = {
+            command.removesuffix(".cmd").removesuffix(".exe").split("-")[0]
+            for command in visited
+        }
+        self.assertLessEqual(probed, {"codex", "pi"})
+        self.assertTrue({"codex"} <= probed)
 
     def test_native_probe_uses_gmake_and_requires_pkg_provenance(self):
         requirement = next(p for p in self.sbom.packages if p.capability == "make")
@@ -421,6 +440,7 @@ class FreeBSDArm64HostInstallTests(FreeBSDHostInstallTests):
                         "git",
                         "git-lfs",
                         "codex",
+                        "pi",
                         "make",
                         "node",
                         "npm",
