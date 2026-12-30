@@ -205,6 +205,17 @@ class RetainedHarnessReceiptTests(unittest.TestCase):
                 self.assertEqual(status, 0, receipt)
                 self.assertTrue(candidate.exists())
 
+                alias.unlink()
+                alias.write_text(f'#!/bin/sh\nexec "{gmake}" "$@"\n')
+                alias.chmod(0o755)
+                same_name_candidate = root / "same-name-candidate.json"
+                status, refused = run_retained(same_name_candidate)
+                self.assertEqual(status, 2, refused)
+                self.assertEqual(
+                    refused["error"]["code"], "retained_receipt.make_executor_changed"
+                )
+                self.assertFalse(same_name_candidate.exists())
+
                 alias = replacement
                 changed_candidate = root / "changed-candidate.json"
                 status, refused = run_retained(changed_candidate)
@@ -213,6 +224,83 @@ class RetainedHarnessReceiptTests(unittest.TestCase):
                     refused["error"]["code"], "retained_receipt.make_executor_changed"
                 )
                 self.assertFalse(changed_candidate.exists())
+
+    @unittest.skipUnless(os.name == "posix", "exercises bmake on POSIX")
+    def test_bmake_only_conversion_runs_wrapper_parity_and_receipt(self):
+        bmake = shutil.which("bmake")
+        if bmake is None:
+            self.skipTest("requires bmake")
+        which = shutil.which
+
+        def lookup(executable, *args, **kwargs):
+            if executable in {"make", "gmake", "mingw32-make"}:
+                return None
+            return which(executable, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory(prefix="bmake 'workspace$ ") as directory:
+            root = Path(directory)
+            project = root / "converted"
+            candidate = root / "candidate.json"
+            _legacy_project(project)
+            makefile = project / "Makefile"
+            makefile.write_text(
+                ".if !defined(.MAKE)\n.error expected bmake\n.endif\n"
+                + makefile.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch("shutil.which", side_effect=lookup),
+                # This test can be launched by GNU Make. Model a standalone
+                # bmake host without the parent Make's flags and jobserver.
+                mock.patch.dict(
+                    os.environ, {"MAKE": "", "MAKEFLAGS": "", "MFLAGS": ""}
+                ),
+            ):
+                status, adopted = _invoke(
+                    "onboard",
+                    "adopt",
+                    str(project),
+                    "--profile",
+                    "convert",
+                    "--flavor",
+                    "python",
+                    "--source-intelligence-provider",
+                    "none",
+                    "--allow-unready",
+                    "--apply",
+                    "--acknowledge",
+                )
+                self.assertEqual(status, 0, adopted)
+                self.assertEqual(adopted["result"]["green_guard"]["status"], "green")
+                baseline = json.loads(
+                    (
+                        project / "litai/.literate/legacy-harness-baseline.json"
+                    ).read_bytes()
+                )
+                self.assertEqual(baseline["state"], "passed")
+                parity = json.loads(
+                    (
+                        project / "litai/.literate/legacy-wrapper-parity.json"
+                    ).read_bytes()
+                )
+                self.assertEqual(parity["state"], "passed")
+                self.assertEqual(
+                    [
+                        (phase["phase"], phase["make_executor"])
+                        for phase in parity["phases"]
+                    ],
+                    [("build", "bmake"), ("test", "bmake"), ("package", "bmake")],
+                )
+                status, receipt = _invoke(
+                    "project",
+                    "test-receipt",
+                    "run-retained",
+                    str(candidate),
+                    "--project",
+                    str(project),
+                )
+                self.assertEqual(status, 0, receipt)
+                self.assertTrue(candidate.exists())
 
     def test_skipped_baseline_diagnostic_names_unavailable_make_stages(self):
         which = shutil.which

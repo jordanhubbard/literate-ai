@@ -1020,19 +1020,14 @@ def _require_baseline_make_executors(
         current_executor = current.get("make_executor")
         baseline_identity = phase.get("make_executor_identity")
         if (
-            isinstance(executor, str)
-            and isinstance(current_executor, str)
-            and current_executor.casefold().removesuffix(".exe")
-            == executor.casefold().removesuffix(".exe")
-        ) or (
-            baseline_identity is not None
+            isinstance(baseline_identity, str)
             and current.get("make_executor_identity") == baseline_identity
         ):
             continue
         _error(
             "retained_receipt.make_executor_changed",
-            f"retained {phase_name} used {current_executor!r}. "
-            f"The direct baseline used {executor!r}. "
+            f"retained {phase_name} executor {current_executor!r} differs "
+            f"from the direct baseline executor {executor!r}. "
             "Restore the baseline executor or readmit the retained harness.",
         )
 

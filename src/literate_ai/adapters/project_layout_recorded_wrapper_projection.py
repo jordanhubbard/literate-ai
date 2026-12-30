@@ -140,6 +140,7 @@ def _bind_renderer_guard():
             "_command_cost",
             "_wrapper_recipe",
             "_replace_make_driver",
+            "_portable_make_quote",
             "_make_path_value",
         )
     )

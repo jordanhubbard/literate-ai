@@ -681,7 +681,8 @@ class RepoManConvertSliceTests(unittest.TestCase):
             quoted_root = (
                 '/d "$(LITAI_LEGACY)'
                 if os.name == "nt"
-                else "'$(subst ','\"'\"',$(LITAI_LEGACY))'"
+                else "${LITAI_LEGACY:Q}"
+                "$(if $(MAKE_VERSION),'$(subst ','\"'\"',$(LITAI_LEGACY))')"
             )
             closing_quote = '"' if os.name == "nt" else ""
             self.assertIn(

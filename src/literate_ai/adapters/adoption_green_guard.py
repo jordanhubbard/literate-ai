@@ -39,6 +39,7 @@ from literate_ai.adapters.builders.make import discover_make_toolchain
 from literate_ai.adapters.harness_inventory import (
     HARNESS_COMMAND_TIMEOUT_MAX_SECONDS,
     HARNESS_COMMAND_TIMEOUT_MIN_SECONDS,
+    _stage_driver,
     inspect_harness,
 )
 from literate_ai.diagnostics import redact_secrets
@@ -153,7 +154,7 @@ def _make_binary() -> str | None:
                 return str(command[0])
     except Exception:
         pass
-    return shutil.which("make") or shutil.which("gmake")
+    return _stage_driver("make", path=None)
 
 
 def _has_python_tests(root: Path) -> bool:
