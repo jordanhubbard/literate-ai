@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.6.1 - 2026-12-30
+
+[README.md](https://github.com/jordanhubbard/literate-ai/blob/v1.6.1/README.md)
+
 - **De-flake pure-flake suites and close top 10 TCB/CORE runtime coverage gaps (`TEST-EFFICACY-006`):** Stabilize deterministic timestamps, ambient environment isolation, resolved temporary roots, nested worker counts, and timeout budgets across `tests/smoke/test_remote_standard_toolchains.py`, `tests/critical/test_retained_receiver_planning.py`, `tests/critical/test_retained_project_execution.py`, `tests/smoke/test_cli_retained_cargo_v2.py`, and `tests/smoke/test_test_impact.py`; add fast deterministic contract suite `tests/critical/test_tcb_core_runtime_contracts.py` (15 tests in <1s) covering `cli/retained_unit_execution.py`, `adapters/lifecycle/local.py`, `cli/execution_workers.py`, `adapters/dependencies/python_install.py`, `cli/retained_unit_verification.py`, `application/receipt_evidence_matrix.py`, `application/receipt_evidence_pipeline.py`, `adapters/lifecycle/standard_mix.py`, `adapters/lifecycle/standard_local_service_acceptance.py`, and `adapters/lifecycle/standard_python.py`.
 - **Tier heavyweight zero-bug-signal test modules behind `litai test-impact` and nightly full matrix (`TEST-EFFICACY-005`):** Add `.github/ci-test-tiers.json` classifying 58 heavyweight (>=5 min 3P) test modules behind fail-closed `litai test-impact` on routine PRs (`src/literate_ai/test_impact.py`, `scripts/select_ci_profile.py`, `.github/workflows/ci.yml`, `Makefile` `PYTHON_TEST_TIER=full|impact` with `LITAI_RELEASE_GATE=1` forced `full`), upgrade scheduled CI full-matrix qualification to nightly (`0 7 * * *`), document override flags in `docs/user/troubleshooting.md`, and enforce policy via `tests/critical/test_test_tier_manifest.py`.
 - **Consolidate redundant `action_link` and `project_layout` test modules (`TEST-EFFICACY-004`):** Merge 14 redundant critical test modules (all 6 `test_action_link*.py` suites and 9 overlapping `test_project_layout*.py` suites) into 7 shared-fixture sibling suites while retaining all distinct assertions/error codes and pruning removed entries from `.github/ci-{,macos-}module-durations.json`.
