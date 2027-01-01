@@ -29,6 +29,7 @@ from typing import Any
 
 from literate_ai._filesystem import (
     UnsafeFilesystemPathError,
+    fsync_directory,
     path_is_link_or_reparse,
     require_safe_directory,
     stat_is_link_or_reparse,
@@ -113,17 +114,6 @@ def _recovery_journal_path(root: Path) -> Path:
     return project_lifecycle_lock_path(root).with_name("relocation-recovery.json")
 
 
-def _fsync_directory(directory: Path) -> None:
-    if os.name == "nt":
-        return
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
-    fd = os.open(directory, flags)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def _atomic_write_bytes(path: Path, content: bytes, *, mode: int = 0o644) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".litai-relocate-", dir=path.parent)
@@ -136,7 +126,7 @@ def _atomic_write_bytes(path: Path, content: bytes, *, mode: int = 0o644) -> Non
                 os.fchmod(handle.fileno(), mode)
             os.fsync(handle.fileno())
         os.replace(tmp_path, path)
-        _fsync_directory(path.parent)
+        fsync_directory(path.parent)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -1581,7 +1571,7 @@ def _rollback_from_journal(root: Path, journal: dict[str, Any]) -> list[dict[str
                 pass
             elif target.is_file() and _sha256_bytes(target.read_bytes()) == after_sha:
                 target.unlink()
-                _fsync_directory(target.parent)
+                fsync_directory(target.parent)
             else:
                 unresolved.append({"path": rel, "reason": "foreign_or_modified_file"})
         elif before_exists and not after_exists:
@@ -1635,8 +1625,8 @@ def _rollback_from_journal(root: Path, journal: dict[str, Any]) -> list[dict[str
                     src_path=dst_path,
                     dst_path=src_path,
                 )
-                _fsync_directory(dst_path.parent)
-                _fsync_directory(src_path.parent)
+                fsync_directory(dst_path.parent)
+                fsync_directory(src_path.parent)
         elif os.path.lexists(src_path):
             src_st = src_path.lstat()
             if (src_st.st_dev, src_st.st_ino) != expected_node:
@@ -1694,8 +1684,8 @@ def _rollback_from_journal(root: Path, journal: dict[str, Any]) -> list[dict[str
                     src_path=dst_path,
                     dst_path=src_path,
                 )
-                _fsync_directory(dst_path.parent)
-                _fsync_directory(src_path.parent)
+                fsync_directory(dst_path.parent)
+                fsync_directory(src_path.parent)
         elif os.path.lexists(src_path):
             src_st = src_path.lstat()
             if (src_st.st_dev, src_st.st_ino) != expected_node:
@@ -1757,7 +1747,7 @@ def recover_relocate_implementation(
                 },
             )
         journal_path.unlink(missing_ok=True)
-        _fsync_directory(journal_path.parent)
+        fsync_directory(journal_path.parent)
         return {
             "schema": RELOCATION_RESULT_SCHEMA,
             "operation": "recover",
@@ -1919,8 +1909,8 @@ def apply_relocate_implementation(
                         src_path=src_path,
                         dst_path=dst_path,
                     )
-                    _fsync_directory(src_path.parent)
-                    _fsync_directory(dst_path.parent)
+                    fsync_directory(src_path.parent)
+                    fsync_directory(dst_path.parent)
                     if _fault_injector is not None:
                         _fault_injector(
                             "after_source_move",
@@ -1963,8 +1953,8 @@ def apply_relocate_implementation(
                         src_path=src_path,
                         dst_path=dst_path,
                     )
-                    _fsync_directory(src_path.parent)
-                    _fsync_directory(dst_path.parent)
+                    fsync_directory(src_path.parent)
+                    fsync_directory(dst_path.parent)
                     if _fault_injector is not None:
                         _fault_injector(
                             "after_wrapper_move",
@@ -2010,7 +2000,7 @@ def apply_relocate_implementation(
                         )
                     else:
                         target.unlink()
-                        _fsync_directory(target.parent)
+                        fsync_directory(target.parent)
 
                     if _fault_injector is not None:
                         _fault_injector(
@@ -2052,7 +2042,7 @@ def apply_relocate_implementation(
                         },
                     )
                 journal_path.unlink(missing_ok=True)
-                _fsync_directory(journal_path.parent)
+                fsync_directory(journal_path.parent)
                 if isinstance(exc, RetainedRelocationError):
                     raise
                 _fail(
@@ -2062,7 +2052,7 @@ def apply_relocate_implementation(
 
             # Commit succeeded: remove the private recovery journal.
             journal_path.unlink(missing_ok=True)
-            _fsync_directory(journal_path.parent)
+            fsync_directory(journal_path.parent)
 
         quoted = str(root)
         return {
