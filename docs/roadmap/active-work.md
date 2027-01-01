@@ -2462,3 +2462,19 @@ After this goal closes, run the release plan and publication gates on `release/1
 - **Evidence:**
   - [x] Fresh `litai onboard adopt --profile convert` (both quarantine and `--implementation-directory .`), `litai onboard adopt --profile native`, `litai onboard create`, and `litai init` leave zero unapproved top-level Literate AI files or directories outside `litai/`, and pass verify/lock/plan/test/status/update checks.
   - [x] Migration and containment-cleanup tests prove stray top-level `.literate/` and Literate AI files consolidate safely into `litai/`, provenance-verified unmodified Literate AI-created `CLAUDE.md`/`AGENT.md`/`AGENTS.md`/`CHANGELOG.md`/`.cursor/rules/literate-ai.mdc` move into `litai/`, and project-owned or customized files are never moved or claimed.
+
+### [x] MAINTAINABILITY-AUDIT-162 — Maintainability, custody, lock/IO, process-runner, lifecycle, and target-handler architecture consolidation (F-01..F-14)
+
+- **Release target:** 1.6.2
+- **Priority:** P1
+- **Owner:** Framework core, adapters, application, CLI, scripts, and structural enforcers
+- **Direction:** Eliminate architectural plane inversions, import SCCs, duplicated lock/filesystem/process/Git/GitHub/SSH helpers, monolithic lifecycle/CLI/shadow modules, and Mix/Cargo MRO synthesis without changing external contracts or contaminating the `1.6.x` line with `1.7.0` features.
+- **Conclusion:** Backport all 23 maintainability and reuse audit commits (`F-01`..`F-14`, Batches 1–6 / Phases A–C) plus cross-platform CI regression fixes onto `release/1.6.x` with full structural enforcer, layout, TCB, and cross-platform CI qualification.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [x] Custody, containment, and structural enforcers (`F-01`, `F-07`, `F-08`): resolve verified framework metadata directory in selected harness evidence; unify `CODING_CLI_NAMES` and `CodingCliProviderSpec` registry; add coding-CLI, receipt evidence, contained `.literate`, and upward `cli` plane-inversion AST structural enforcers.
+  - [x] Lock, filesystem, process, Git, GitHub, and SSH primitives (`F-02`..`F-06`, `F-12`): deduplicate `_fsync_directory`, unify atomic file replacement in `_filesystem.py`, promote Win32 identity and `exclusive_file_lock` primitives aligned with `WINDOWS-LOCK-001`, extract `_bounded_process` and leaf `adapters/_git.py` (with explicit `allow_lazy_fetch` opt-in) and `adapters/_github_cli.py` (preserving canonical `gh` argv[0] for native `gh.exe` while resolving `.cmd`/`.bat` shims), centralize POSIX SSH login-shell helpers, and disambiguate finite JSON / secret redaction / `env_flag` / `CodedError`.
+  - [x] Release, CLI, shadow, scripts, and flavor-plane decomposition (`F-09`, `F-10`, `F-11`, `F-13`, `F-14`): extract `release_policy`, GitHub transport, and worker execution adapters breaking the release SCC; split CLI dispatch parsers with `CommandExecutionPolicy`; extract `project_update_orchestration` and `adapters/shadow/`; unify flavor-plane module manifest and flavor-neutral builder artifact publication; introduce `StandardTargetHandler` composition retiring Mix/Cargo MRO synthesis; decompose `StandardProjectLifecycleService.execute` via `standard_lifecycle_models` and `_LifecycleRunState` breaking the application SCC; extract shared stdlib harness helpers into `scripts/_harness.py`.
+- **Evidence:**
+  - [x] All 23 audit commits plus cross-platform regression fix (`47875c69c`) pass `ruff check`, `scripts/check_repository_layout.py`, `scripts/review_lifecycle_driver.py`, `scripts/review_test_runner.py`, `litai project validate .`, `litai skills check-enforcers`, and full Linux/macOS/FreeBSD/Windows Tier-3 release qualification.

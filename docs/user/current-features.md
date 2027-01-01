@@ -36,7 +36,9 @@ disposable SSH worker qualification, longitudinal SDLC performance telemetry,
 standalone `_build/index.html` observability, tracked external skill mixins,
 NFS-portable locking, pre-adoption green-tree guards, and Pi Coding Agent support)
 with `litai/` containment hardening, native macOS Xcode selection qualification,
-test-suite efficacy/tiering improvements, and TCB/CORE runtime coverage.
+test-suite efficacy/tiering improvements, TCB/CORE runtime coverage, and
+maintainability/reuse consolidation across custody, lock/IO, process-runner,
+Git/GitHub/SSH, lifecycle-service, and target-handler layers.
 Unchecked acceptance items on `main` (`1.7.0` development) are not release claims.
 
 The 1.5.x release line (and earlier 1.3.1 patch line) has its own published release
