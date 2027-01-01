@@ -10,7 +10,8 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from literate_ai._cache_lock import CacheLockError, _acquire, _release
+from literate_ai._cache_lock import CacheLockError
+from literate_ai._portable_lock import acquire_file_lock, release_file_lock
 from literate_ai.contracts import (
     ContentIdentity,
     ProjectInitializationBaseline,
@@ -444,8 +445,8 @@ def publish_initial_selected_evidence(
                 dir_fd=parent,
             )
             stack.callback(os.close, descriptor)
-            _acquire(descriptor, store / "publication.json", timeout_seconds=0)
-            stack.callback(_release, descriptor)
+            acquire_file_lock(descriptor, store / "publication.json", timeout_seconds=0)
+            stack.callback(release_file_lock, descriptor)
             os.fchmod(descriptor, 0o600)
             node = file_observation_stamp(os.fstat(descriptor))
             document["record_node"] = [node[i] for i in (0, 1, 2, 7, 8)]

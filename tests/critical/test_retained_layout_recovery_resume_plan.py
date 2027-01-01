@@ -11,7 +11,8 @@ import unittest
 from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
 
-from literate_ai._cache_lock import _acquire, _release
+from literate_ai._portable_lock import acquire_file_lock as _acquire
+from literate_ai._portable_lock import release_file_lock as _release
 from literate_ai.adapters.exclusive_directory import (
     publish_directory_between_owned_parents_exclusive,
 )

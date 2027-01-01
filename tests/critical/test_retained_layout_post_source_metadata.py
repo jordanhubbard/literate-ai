@@ -8,7 +8,9 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-from literate_ai._cache_lock import CacheLockError, _acquire, _release
+from literate_ai._cache_lock import CacheLockError
+from literate_ai._portable_lock import acquire_file_lock as _acquire
+from literate_ai._portable_lock import release_file_lock as _release
 from literate_ai.adapters import retained_layout_post_source_metadata as plans
 from literate_ai.adapters import (
     retained_layout_post_source_metadata_execution as actions,
