@@ -21,6 +21,8 @@ dist/
 /generated/
 /.litai-cache-locks/
 /.litai-locks/
+/.literate/tasks/ledger.json
+/.literate/tasks/ledger.lock
 .component.*.write.lock
 .literate.project.json.write.lock
 .literate.project.json.write.lock

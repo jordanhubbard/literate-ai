@@ -5816,3 +5816,4 @@ but is not a universally hardened operating-system sandbox.
 - [2026-12-27T02:43:33Z] Record the qualified Darwin retained-root backport landing on release/1.5.x (task:01a2b352, by:Software Engineer/software_engineer)
 
 - [2026-12-30T01:54:37Z] Retry transient Windows release-manifest replacement failures during concurrent qualification. (task:01a2b352, by:Software Engineer/software_engineer)
+- [2027-01-01T17:26:24Z] Keep local maintenance task checkpoints and their lock out of source control. (task:01a2b352, by:Software Engineer/software_engineer)
